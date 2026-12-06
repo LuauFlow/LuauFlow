@@ -1,0 +1,551 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#include "p1a7_acceptance.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+
+namespace acceptance
+{
+namespace
+{
+constexpr std::string_view Echo = R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local function echo(ctx, payload)
+    assert(LF.emitSignal(ctx, payload.Name, payload.Param, payload.Other))
+end
+HFSM.register(LF.name("Echo"), HFSM.define({
+    name = "Echo", initial = "Active", stateNames = { "Active" },
+    states = { Active = { on = { Signal = echo }, eventNames = { "Signal" } } },
+}))
+LF.name("EchoSignal")
+)lua";
+
+void DespawnClearsPooledActionAndWait()
+{
+    World world;
+    world.SetFixture("despawn_pool.luau");
+    world.Boot();
+    const auto first = world.Spawn("PoolAction", 1);
+    world.Begin(1);
+    const auto firstAction = FrameReader(world.Vm.GetOutboundView()).Next();
+    REQUIRE(firstAction.Target.GetEntityId() == first.GetEntityId());
+    REQUIRE(Payload<Core::EmitSignal>(firstAction).Param == 1);
+    world.Vm.EndStep();
+
+    REQUIRE(world.Vm.DestroyEntity(first, 0));
+    world.Begin(1);
+    const auto cancel = FrameReader(world.Vm.GetOutboundView()).Next();
+    REQUIRE(cancel.Target.GetEntityId() == first.GetEntityId());
+    REQUIRE(Payload<Core::CancelAction>(cancel).Token == 1);
+    world.Vm.EndStep();
+
+    const auto second = world.Spawn("PoolAction", 2);
+    REQUIRE(second.GetEntityId() != first.GetEntityId());
+    world.Begin(1);
+    const auto replacement = FrameReader(world.Vm.GetOutboundView()).Next();
+    REQUIRE(replacement.Target.GetEntityId() == second.GetEntityId());
+    REQUIRE(Payload<Core::EmitSignal>(replacement).Param == 1);
+    world.Vm.EndStep();
+}
+
+void SchedulerWithoutPresentationAndZeroGC()
+{
+    World world;
+    world.Config.GCStepBudgetKB = 0;
+    world.SetFixture("scheduler.luau");
+    world.Boot();
+    const auto entity = world.Spawn("SchedulerOnly");
+    world.Begin(1);
+    REQUIRE(Payload<Core::EmitSignal>(FrameReader(world.Vm.GetOutboundView()).Next()).Param == 2);
+    world.Vm.EndStep();
+
+    constexpr std::uint32_t warmup = 100;
+    constexpr std::uint32_t steady = 600;
+    std::uint64_t before = 0;
+    for (std::uint32_t cycle = 0; cycle < warmup + steady; ++cycle)
+    {
+        if (cycle == warmup)
+            before = world.Vm.GetStats().AllocatedBytes;
+        world.Signal(entity, "FinishSkill", static_cast<std::int32_t>(cycle % 2 ? Result::Failed : Result::Cancelled));
+        world.Begin(1);
+        FrameReader reader(world.Vm.GetOutboundView());
+        const auto message = reader.Next();
+        const auto expected = 2 * (cycle + 2);
+        REQUIRE(message.Target.GetEntityId() == entity.GetEntityId());
+        REQUIRE(Payload<Core::EmitSignal>(message).Param == static_cast<std::int32_t>(expected));
+        reader.ExpectEnd();
+        world.Vm.EndStep();
+    }
+    const auto bytes = world.Vm.GetStats().AllocatedBytes - before;
+    std::printf("Core.SchedulerWithoutPresentationAndZeroGC: %llu bytes / %u steady frames\n",
+        static_cast<unsigned long long>(bytes), steady);
+    REQUIRE(bytes == 0);
+
+    world.Signal(entity, "FinishSkill", static_cast<std::int32_t>(Result::Interrupted));
+    world.Begin(1);
+    const auto cancelled = Payload<Core::CancelAction>(FrameReader(world.Vm.GetOutboundView()).Next());
+    REQUIRE(cancelled.Token == 2 * (warmup + steady + 1));
+    world.Vm.DispatchOutbound();
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {}); // A control without async_token_field never synthesizes a receipt.
+    world.Vm.EndStep();
+
+    DespawnClearsPooledActionAndWait();
+}
+
+void MultiFrameWithGC()
+{
+    World world;
+    world.SetEntry(Echo);
+    world.Boot();
+    const auto entity = world.Spawn("Echo");
+    for (int i = 1; i <= 8; ++i)
+    {
+        world.Signal(entity, "EchoSignal", -i);
+        world.Begin(1);
+        const auto message = FrameReader(world.Vm.GetOutboundView()).Next();
+        REQUIRE(message.Target.GetEntityId() == entity.GetEntityId());
+        REQUIRE(Payload<Core::EmitSignal>(message).Param == -i);
+        world.Vm.EndStep();
+        REQUIRE(world.Vm.CollectGarbage());
+    }
+}
+
+void GrowTwiceAndExactOverflow()
+{
+    World world(true);
+    Presentation::RegisterSchema(world.Vm.GetSchemaRegistry());
+    world.Config.InitialOutboundBytes = 32;
+    world.Config.MaxBufferBytes = 128;
+    world.SetFixture("growth.luau");
+    world.Boot();
+    const auto first = world.Spawn("Growth", 1);
+    const auto migrating = world.Spawn("Growth", 2);
+    // Each write consumes 28 bytes. 32 -> 64 -> 128 preserves the existing prefix.
+    world.Begin(3);
+    REQUIRE(world.Vm.GetOutboundCapacity() == 128);
+    FrameReader growth(world.Vm.GetOutboundView());
+    for (int i = 1; i <= 3; ++i)
+    {
+        const auto message = growth.Next();
+        const auto signal = Payload<Core::EmitSignal>(message);
+        REQUIRE(signal.Param == i && signal.Name == world.Vm.GetNameTable().Find("GrowthMarker"));
+        REQUIRE(message.Target.GetEntityId() == (i == 1 ? first : migrating).GetEntityId());
+    }
+    growth.ExpectEnd();
+    world.Vm.EndStep();
+
+    // 32 header bytes + 13 prefix bytes + 22 action bytes are one byte above budget.
+    // This second VM exercises a first emission and then a reemission at that limit.
+    World limited(true);
+    Presentation::RegisterSchema(limited.Vm.GetSchemaRegistry());
+    limited.Config.InitialOutboundBytes = 32;
+    limited.Config.MaxBufferBytes = 66;
+    limited.SetFixture("overflow.luau");
+    limited.Boot();
+    const auto rejected = limited.Spawn("Overflow", 1);
+    limited.Begin(1);
+    REQUIRE(FrameReader(limited.Vm.GetOutboundView()).Next().MessageId == Core::RequestDespawn::MessageId);
+    REQUIRE(limited.Vm.GetStats().OverflowCount == 1);
+    limited.Vm.EndStep();
+    const auto active = limited.Spawn("Overflow", 2);
+    limited.Begin(1);
+    const auto original = limited.Acquire();
+    REQUIRE(original.Handle == active && original.Token == 1);
+    limited.Vm.EndStep();
+    REQUIRE(limited.Vm.DestroyEntity(rejected, 0));
+    limited.Step(); // Free the only lifecycle event in this frame.
+    limited.Rebind(active, HostType::Mass, Handoff::Reemit);
+    limited.Begin(1);
+    REQUIRE(FrameReader(limited.Vm.GetOutboundView()).Next().MessageId == Core::RequestDespawn::MessageId);
+    REQUIRE(limited.Vm.GetStats().OverflowCount == 2);
+    limited.Vm.EndStep();
+    limited.Step();
+
+    // Both initial mirrors were dirty while the Outbound prefix took their space.
+    world.Begin(2);
+    FrameReader retry(world.Vm.GetOutboundView());
+    const auto firstMirror = retry.Next();
+    const auto secondMirror = retry.Next();
+    REQUIRE(firstMirror.Target.GetEntityId() == first.GetEntityId());
+    REQUIRE(secondMirror.Target.GetEntityId() == migrating.GetEntityId());
+    REQUIRE(Payload<Presentation::SetSyncedState>(firstMirror).Stance == 1);
+    REQUIRE(Payload<Presentation::SetSyncedState>(secondMirror).Stance == 2);
+    retry.ExpectEnd();
+    world.Vm.EndStep();
+    world.Step();
+}
+
+void FrameErrorFaultsRuntime()
+{
+    for (const bool invalidWire : {false, true})
+    {
+        World world;
+        world.SetEntry(invalidWire ? R"lua(
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+Step.onPostStep(function()
+    assert(Core.write_DebugLog(Wire.out, 0, 1, 1, 1))
+    buffer.writeu16(Wire.out.buf, 32, 65535)
+end)
+)lua" : std::string(Echo) + R"lua(
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+Step.onPostStep(function()
+    assert(Wire.out.count == 1)
+    error("acceptance frame hook failed")
+end)
+)lua");
+        world.Boot();
+        if (!invalidWire)
+            world.Signal(world.Spawn("Echo"), "EchoSignal", 123);
+        REQUIRE(world.Vm.BeginStep(0.01, 1).Status == StepStatus::Faulted);
+        REQUIRE(world.Vm.GetState() == RuntimeState::Faulted);
+        REQUIRE(world.Vm.GetOutboundView().Data == nullptr && world.Vfs.Observed == 0);
+        REQUIRE(world.Vm.BeginStep(0.01, 2).Status == StepStatus::Faulted);
+        REQUIRE(world.Vfs.Log.find(invalidWire ? "Invalid outbound frame" : "acceptance frame hook failed")
+            != std::string::npos);
+    }
+}
+
+void BufferRoundtrip10K()
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr std::uint32_t count = 10000;
+    constexpr auto bytes = 32 + count * (12 + Core::Signal::WireSize);
+    World world;
+    world.SetEntry(Echo);
+    world.Config.InitialInboundBytes = world.Config.InitialOutboundBytes = bytes;
+    world.Config.MaxBufferBytes = bytes;
+    world.Boot();
+    const auto subject = world.Spawn("Echo");
+    const auto other = world.Spawn("Echo");
+    world.Step();
+    const auto name = world.Vm.GetNameTable().Find("EchoSignal");
+
+    const auto roundtrip = [&] {
+        const auto start = Clock::now();
+        for (std::uint32_t i = 0; i < count; ++i)
+            world.Send(subject, Core::Signal{name, -static_cast<std::int32_t>(i), other});
+        world.Begin(count);
+        const auto input = RuntimeTestAccess::Inbound(world.Vm);
+        const auto output = world.Vm.GetOutboundView();
+        REQUIRE(input.Size == bytes && output.Size == bytes);
+        FrameReader incoming(input), outgoing(output);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const auto sent = incoming.Next();
+            const auto received = outgoing.Next();
+            const auto in = Payload<Core::Signal>(sent);
+            const auto out = Payload<Core::EmitSignal>(received);
+            REQUIRE(sent.Target == subject && received.Target.Raw == subject.GetEntityId());
+            REQUIRE(in.Name == name && out.Name == name);
+            REQUIRE(in.Param == -static_cast<std::int32_t>(i) && out.Param == in.Param);
+            REQUIRE(ReadUnaligned<Handle>(sent.Payload + offsetof(Core::Signal, Other)) == other);
+            REQUIRE(ReadUnaligned<Handle>(received.Payload + offsetof(Core::EmitSignal, Other)).Raw == other.GetEntityId());
+        }
+        incoming.ExpectEnd();
+        outgoing.ExpectEnd();
+        world.Vm.EndStep();
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    roundtrip(); // Prime all buffers and the ticket table with the measured workload.
+    while (world.Frame < 600)
+        world.Step();
+
+    std::array<double, 30> times{};
+    double total = 0;
+    for (auto& time : times)
+    {
+        time = roundtrip();
+        total += time;
+    }
+    std::sort(times.begin(), times.end());
+    const auto p95 = times[(times.size() * 95 + 99) / 100 - 1];
+    std::printf("Core.BufferRoundtrip10K: %u inbound + %u outbound, %zu samples, "
+        "mean %.3f ms, P95 %.3f ms end-to-end\n", count, count, times.size(), total / times.size(), p95);
+}
+
+void GhostTokenAndConcurrentWait()
+{
+    World world;
+    world.SetFixture("waiters.luau");
+    world.Boot();
+    const auto first = world.Spawn("Waiters", 1);
+    const auto survivor = world.Spawn("Waiters", 2);
+    world.Step();
+    world.Step(); // Deliver the valid result and enter both event waits.
+    world.Signal(first, "PrivatePayload", 111);
+    world.Signal(survivor, "PrivatePayload", 222);
+    world.Begin(2);
+    FrameReader both(world.Vm.GetOutboundView());
+    REQUIRE(Payload<Core::EmitSignal>(both.Next()).Param == 111);
+    REQUIRE(Payload<Core::EmitSignal>(both.Next()).Param == 222);
+    both.ExpectEnd();
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.DestroyEntity(first, 0));
+    world.Signal(first, "PrivatePayload", 111);
+    world.Signal(survivor, "PrivatePayload", 222);
+    world.Begin(1);
+    REQUIRE(Payload<Core::EmitSignal>(FrameReader(world.Vm.GetOutboundView()).Next()).Param == 222);
+    world.Vm.EndStep();
+    world.Step();
+}
+
+void WatchdogAndErrorIsolation()
+{
+    World world;
+    world.Config.WatchdogMs = 50;
+    world.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Step = require("@luauflow/step")
+local bad, spinning, healthy
+local function spin()
+    while true do end
+end
+local function swallowTimeouts()
+    while true do pcall(spin) end
+end
+local function run(ctx)
+    if ctx.spawnFlags == 1 then
+        bad = ctx
+        error("entity failed in run")
+    elseif ctx.spawnFlags == 2 then
+        spinning = ctx
+        swallowTimeouts()
+    end
+    healthy = ctx
+end
+HFSM.register(LF.name("Isolation"), HFSM.define({
+    name = "Isolation", initial = "Active", stateNames = { "Active" },
+    states = { Active = { run = run } },
+}))
+local marker = LF.name("Healthy")
+Step.onPostStep(function()
+    assert(bad._faulted and string.find(bad._error, "entity failed in run", 1, true))
+    assert(spinning._faulted and string.find(spinning._error, "Watchdog exceeded", 1, true))
+    assert(not healthy._faulted)
+    assert(LF.emitSignal(healthy, marker, LF.frame()))
+    if LF.frame() == 4 then
+        swallowTimeouts()
+    end
+end)
+)lua");
+    world.Boot();
+    world.Spawn("Isolation", 1);
+    world.Spawn("Isolation", 2);
+    const auto healthy = world.Spawn("Isolation", 3);
+    for (std::uint32_t i = 1; i <= 3; ++i)
+    {
+        world.Begin(1);
+        const auto message = FrameReader(world.Vm.GetOutboundView()).Next();
+        REQUIRE(message.Target.GetEntityId() == healthy.GetEntityId());
+        REQUIRE(Payload<Core::EmitSignal>(message).Param == static_cast<std::int32_t>(i));
+        world.Vm.EndStep();
+    }
+    REQUIRE(world.Vm.BeginStep(0.01, 4).Status == StepStatus::Faulted);
+    REQUIRE(world.Vm.GetOutboundView().Data == nullptr);
+    REQUIRE(world.Vfs.Log.find("Watchdog exceeded") != std::string::npos);
+
+    World bootTimeout;
+    bootTimeout.Config.WatchdogMs = 50;
+    bootTimeout.SetEntry(R"lua(
+local function spin()
+    while true do end
+end
+while true do pcall(spin) end
+)lua");
+    REQUIRE(!bootTimeout.Vm.Boot(bootTimeout.Config));
+    REQUIRE(bootTimeout.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(bootTimeout.Vfs.Log.find("Watchdog exceeded") != std::string::npos);
+}
+
+void Soak10MinGC()
+{
+    World world;
+    world.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Scheduler = require("@luauflow/scheduler")
+local Step = require("@luauflow/step")
+local ticks = 0
+local function run(ctx)
+    Scheduler.waitFrames(ctx, ctx.spawnFlags + 1)
+    while true do
+        ticks += 1
+        Scheduler.waitFrames(ctx, 120)
+    end
+end
+HFSM.register(LF.name("Soak"), HFSM.define({
+    name = "Soak", initial = "Active", stateNames = { "Active" },
+    states = { Active = { run = run } },
+}))
+Step.onPostStep(function()
+    if LF.frame() == 36600 then
+        assert(ticks == 30500, "Every entity must execute its scheduled work")
+    end
+end)
+)lua");
+    world.Boot();
+    for (std::uint32_t i = 0; i < 100; ++i)
+        world.Spawn("Soak", i);
+    for (std::uint32_t i = 0; i < 600; ++i)
+        world.Step();
+    REQUIRE(world.Vm.CollectGarbage());
+    const auto baseline = world.Vm.GetStats();
+    constexpr std::size_t samples = 36000;
+    std::vector<std::uint64_t> times;
+    times.reserve(samples);
+    for (std::size_t i = 0; i < samples; ++i)
+    {
+        const auto priorGC = world.Vm.GetStats().GCNanoseconds;
+        world.Step();
+        times.push_back(world.Vm.GetStats().GCNanoseconds - priorGC);
+    }
+    const double bytesPerFrame = static_cast<double>(world.Vm.GetStats().AllocatedBytes - baseline.AllocatedBytes)
+        / static_cast<double>(samples);
+    std::sort(times.begin(), times.end());
+    const auto millis = [](std::uint64_t ns) { return static_cast<double>(ns) / 1000000.0; };
+    const auto p95 = millis(times[(samples * 95 + 99) / 100 - 1]);
+    const auto p99 = millis(times[(samples * 99 + 99) / 100 - 1]);
+    const auto maximum = millis(times.back());
+    std::printf("Core.Soak10MinGC: 100 entities, 600 warmup + %zu measured, GC budget %u KiB, "
+        "%.3f B/frame, GC P95 %.4f ms (%s), P99 %.4f ms, max %.4f ms\n",
+        samples, world.Config.GCStepBudgetKB, bytesPerFrame, p95, p95 < 0.10 ? "target met" : "above target", p99, maximum);
+    REQUIRE(bytesPerFrame < 1024 && p99 < 0.15 && maximum < 0.50 && times.back() > 0);
+    REQUIRE(world.Vm.CollectGarbage());
+    REQUIRE(world.Vm.GetStats().VMBytes <= baseline.VMBytes);
+    world.Vm.Shutdown();
+    REQUIRE(world.Vfs.Bytes == 0);
+}
+}
+
+void OomProtectedBoundary()
+{
+    constexpr auto noFailure = (std::numeric_limits<std::size_t>::max)();
+    World startup;
+    startup.SetEntry("");
+    startup.Vfs.FailAt = 1;
+    REQUIRE(!startup.Vm.Boot(startup.Config) && startup.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(startup.Vfs.Log.find("VM allocation failed") != std::string::npos && startup.Vfs.Bytes == 0);
+    bool hitTrampoline = false;
+    for (std::size_t attempt = 2; attempt <= 32 && !hitTrampoline; ++attempt)
+    {
+        startup.Vfs.Allocations = 0;
+        startup.Vfs.FailAt = attempt;
+        startup.Vfs.Log.clear();
+        startup.Vm.Boot(startup.Config);
+        hitTrampoline = startup.Vfs.Log.find("trampoline allocation failed") != std::string::npos;
+        if (hitTrampoline)
+            REQUIRE(startup.Vm.GetState() == RuntimeState::Faulted);
+        startup.Vm.Shutdown();
+        REQUIRE(startup.Vfs.Bytes == 0);
+    }
+    REQUIRE(hitTrampoline);
+
+    startup.Vfs.FailAt = noFailure;
+    startup.Vfs.FailOnRead = "@luauflow/boot.luau";
+    REQUIRE(!startup.Vm.Boot(startup.Config) && startup.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(startup.Vm.GetStats().AllocationFailures > 0 && startup.Vfs.Bytes == 0);
+    startup.Vfs.FailOnRead = {};
+    startup.Vfs.RejectSize = noFailure;
+    startup.Boot();
+    startup.Step();
+
+    World growing;
+    growing.Config.InitialInboundBytes = 32;
+    growing.Config.InitialOutboundBytes = 2048;
+    growing.SetEntry(R"lua(
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+HFSM.register(LF.name("OOM"), HFSM.define({
+    name = "OOM", initial = "Active", stateNames = { "Active" }, states = { Active = {} },
+}))
+Step.onPostStep(function()
+    if LF.frame() > 2 then return end
+    local count = 0
+    for i = 1, 180 do
+        local old = Wire.out.buf
+        local cursor = Wire.out.cursor
+        if not Core.write_DebugLog(Wire.out, 0, 1, i, 1) then
+            assert(LF.frame() == 1 and count == 80)
+            assert(Wire.out.buf == old and Wire.out.cursor == cursor and Wire.out.cap == 2048)
+            break
+        end
+        count += 1
+    end
+    assert(count == (if LF.frame() == 1 then 80 else 180))
+end)
+)lua");
+    growing.Boot();
+    growing.Vfs.RejectSize = 4096;
+    for (const auto expected : {80u, 180u})
+    {
+        growing.Begin(expected);
+        FrameReader reader(growing.Vm.GetOutboundView());
+        for (std::uint32_t i = 1; i <= expected; ++i)
+            REQUIRE(Payload<Core::DebugLog>(reader.Next()).Text == i);
+        reader.ExpectEnd();
+        growing.Vm.EndStep();
+        REQUIRE(growing.Vm.GetStats().AllocationFailures > 0);
+        growing.Vfs.RejectSize = noFailure;
+        REQUIRE(growing.Vm.CollectGarbage());
+    }
+    const auto failures = growing.Vm.GetStats().AllocationFailures;
+    const auto* inbound = RuntimeTestAccess::InboundData(growing.Vm);
+    for (int i = 0; i < 180; ++i)
+        growing.Spawn("OOM");
+    growing.Vfs.RejectSize = 4096;
+    REQUIRE(growing.Vm.BeginStep(0.01, 3).Status == StepStatus::Faulted);
+    REQUIRE(growing.Vm.GetStats().AllocationFailures > failures);
+    REQUIRE(growing.Vm.GetState() == RuntimeState::Faulted && growing.Vm.GetOutboundView().Data == nullptr);
+    REQUIRE(growing.Vfs.Log.find("Could not seal inbound frame") != std::string::npos);
+    REQUIRE(RuntimeTestAccess::InboundData(growing.Vm) == inbound &&
+        RuntimeTestAccess::InboundCapacity(growing.Vm) == 32);
+    growing.Vm.Shutdown();
+    REQUIRE(growing.Vfs.Bytes == 0);
+}
+}
+
+int main(int argc, char** argv)
+{
+    using namespace acceptance;
+    const std::pair<std::string_view, void (*)()> tests[] = {
+        {"Protocol.FullCoreSchema", FullCoreSchema},
+        {"Protocol.CrossLangBinaryFixture", CrossLangBinaryFixture},
+        {"Core.SchedulerWithoutPresentationAndZeroGC", SchedulerWithoutPresentationAndZeroGC},
+        {"Core.CompletionAuthorityMatrix", CompletionAuthorityMatrix},
+        {"Core.ConfigValidationAndPresets", ConfigValidationAndPresets},
+        {"Core.MultiFrameWithGC", MultiFrameWithGC},
+        {"Core.GrowTwiceAndExactOverflow", GrowTwiceAndExactOverflow},
+        {"Core.FrameErrorFaultsRuntime", FrameErrorFaultsRuntime},
+        {"Core.SyncFailureReceiptInDispatch", SyncFailureReceiptInDispatch},
+        {"Core.CAbiSmoke", CAbiSmoke},
+        {"Core.OomProtectedBoundary", OomProtectedBoundary},
+        {"Core.BufferRoundtrip10K", BufferRoundtrip10K},
+        {"Core.SchemaHashPolicies", SchemaHashPolicies},
+        {"Core.HotReloadAtomicTransaction", HotReloadAtomicTransaction},
+        {"Core.DebuggerPausedThreadStack", DebuggerPausedThreadStack},
+        {"Core.HandleGenerationAndPayload", HandleGenerationAndPayload},
+        {"Core.GhostTokenAndConcurrentWait", GhostTokenAndConcurrentWait},
+        {"Core.WatchdogAndErrorIsolation", WatchdogAndErrorIsolation},
+        {"Core.Soak10MinGC", Soak10MinGC},
+    };
+    if (argc == 2)
+        for (const auto& [name, run] : tests)
+            if (name == argv[1])
+            {
+                run();
+                return 0;
+            }
+    std::fputs("Expected a registered Phase 1A acceptance test name\n", stderr);
+    return 1;
+}

@@ -1,0 +1,657 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#include "p1a7_acceptance.hpp"
+
+#include "luauflow/c_api.h"
+
+#include <array>
+
+namespace acceptance
+{
+namespace
+{
+struct ActionWorld : World
+{
+    explicit ActionWorld(bool realtime = false) : World(true)
+    {
+        if (realtime)
+            Realtime::RegisterSchema(Vm.GetSchemaRegistry());
+        else
+            Presentation::RegisterSchema(Vm.GetSchemaRegistry());
+        SetFixture("actions.luau");
+    }
+
+    ActionTicket Start(std::uint32_t flags = 0)
+    {
+        const auto subject = Spawn("OneAction", flags);
+        Begin(1);
+        const auto ticket = Acquire();
+        REQUIRE(ticket.Handle == subject && ticket.Token == 1 && ticket.StartEpoch == 1);
+        Vm.EndStep();
+        return ticket;
+    }
+
+    void ExpectResult(Handle subject, Result result)
+    {
+        const auto message = FrameReader(Vm.GetOutboundView()).Next();
+        REQUIRE(message.Target.GetEntityId() == subject.GetEntityId());
+        REQUIRE(Payload<Core::RequestDespawn>(message).Reason == static_cast<std::uint8_t>(result));
+    }
+};
+
+struct Executor final : IBufferDispatcher
+{
+    Runtime& Vm;
+    bool Accept;
+    unsigned Calls = 0;
+    ActionTicket Last;
+
+    Executor(Runtime& runtime, bool accept) : Vm(runtime), Accept(accept) {}
+
+    bool Dispatch(const MessageView& message, Handle target, const ActionTicket* ticket) override
+    {
+        REQUIRE(message.Target == target);
+        ++Calls;
+        if (!ticket)
+        {
+            REQUIRE(message.MessageId == Realtime::StopMove::MessageId);
+            return true;
+        }
+        REQUIRE(message.MessageId == Realtime::MoveToEntity::MessageId);
+        REQUIRE(ticket->Handle == target && ticket->Token == 1 && ticket->StartEpoch == 1);
+        REQUIRE(ReadUnaligned<Handle>(message.Payload + offsetof(Realtime::MoveToEntity, GoalEntity)) == target);
+        Last = *ticket;
+        if (Accept)
+            REQUIRE(Vm.SubmitActionDone(*ticket, Result::Failed) == BufferStatus::Ok);
+        return Accept;
+    }
+};
+
+struct SimulationQueue final : IBufferDispatcher
+{
+    ActionCatalog LocalCatalog;
+    ActionTicket Queued;
+    unsigned MissingAssets = 0;
+    unsigned Rejected = 0;
+
+    bool Dispatch(const MessageView& message, Handle target, const ActionTicket* ticket) override
+    {
+        REQUIRE(ticket && ticket->Handle == target);
+        const auto action = Payload<Presentation::PlayAction>(message);
+        if (!LocalCatalog.FindByNameId(action.Action))
+            ++MissingAssets;
+        if (Queued.Token != 0)
+        {
+            ++Rejected;
+            return false;
+        }
+        Queued = *ticket;
+        return true;
+    }
+};
+
+void HostRejection()
+{
+    for (const bool hasDispatcher : {false, true})
+    {
+        ActionWorld world(true);
+        Executor unsupported(world.Vm, false);
+        if (hasDispatcher)
+            REQUIRE(world.Vm.RegisterHostDispatcher(HostType::Actor, &unsupported));
+        world.Boot();
+        const auto entity = world.Spawn("OneAction");
+        world.Begin(1);
+        const auto* slot = world.Vm.GetHandleRegistry().FindInFlight(entity);
+        REQUIRE(slot && slot->ActiveToken == 1 && slot->ActiveEpoch == 1 && !slot->bCompleted);
+        world.Vm.DispatchOutbound();
+        REQUIRE(unsupported.Calls == static_cast<unsigned>(hasDispatcher));
+        world.Vm.EndStep();
+        world.Begin(1);
+        world.ExpectResult(entity, Result::Failed);
+        ExpectInbound(world, {Core::Id::ActionDone});
+        world.Vm.EndStep();
+        world.Step();
+    }
+}
+
+void ExternalCompletion()
+{
+    // The Phase 1A contract supports externally acquired tickets. Exercise
+    // ProjectSimulation and CoreDeterministicSim via their host-side queues.
+    for (const bool deterministic : {false, true})
+    {
+        ActionWorld world;
+        SimulationQueue simulation;
+        REQUIRE(world.Vm.RegisterHostDispatcher(HostType::Actor, &simulation));
+        if (deterministic)
+            world.EnableDeterministicExecution();
+        world.Boot();
+        const auto a = world.Spawn("OneAction");
+        const auto b = world.Spawn("OneAction");
+        world.Begin(2);
+        world.Vm.DispatchOutbound();
+        REQUIRE(simulation.Queued.Handle == a && simulation.Queued.Token == 1);
+        REQUIRE(simulation.MissingAssets == 2 && simulation.Rejected == 1);
+        world.Vm.EndStep();
+        // Only the rejected command produces a receipt. The unavailable
+        // presentation asset for the accepted one cannot complete it.
+        world.Begin(1);
+        ExpectInbound(world, {Core::Id::ActionDone});
+        world.ExpectResult(b, Result::Failed);
+        const auto* slot = world.Vm.GetHandleRegistry().FindInFlight(a);
+        REQUIRE(slot && !slot->bCompleted);
+        world.Vm.EndStep();
+
+        world.Complete(simulation.Queued);
+        world.Begin(1);
+        ExpectInbound(world, {Core::Id::ActionDone});
+        world.ExpectResult(a, Result::Succeeded);
+        world.Vm.EndStep();
+        REQUIRE(world.Vm.SubmitActionDone(simulation.Queued, Result::Succeeded) == BufferStatus::InvalidTicket);
+        world.Step();
+    }
+}
+
+void BackloggedReplacement()
+{
+    for (const bool hadOldAction : {false, true})
+    {
+        ActionWorld world;
+        world.Config.MaxBufferBytes = 58;
+        world.Boot();
+        ActionTicket old;
+        Handle entity;
+        if (hadOldAction)
+        {
+            old = world.Start(4);
+            entity = old.Handle;
+        }
+        else
+        {
+            entity = world.Spawn("OneAction", 2);
+            world.Step();
+        }
+        world.Spawn("Passive");
+        if (hadOldAction)
+            world.Spawn("Passive");
+        ActionTicket migratedOld;
+        const auto migrated = world.Rebind(entity, HostType::Mass,
+            hadOldAction ? Handoff::ContinueExisting : Handoff::Reemit, hadOldAction ? &migratedOld : nullptr);
+        if (hadOldAction)
+        {
+            REQUIRE(migratedOld.Token == old.Token);
+            world.Complete(migratedOld);
+            world.Begin(1);
+            ExpectInbound(world, {Core::Id::EntitySpawned});
+            const auto cancel = Payload<Core::CancelAction>(FrameReader(world.Vm.GetOutboundView()).Next());
+            REQUIRE(cancel.Token == old.Token);
+            world.Vm.EndStep();
+        }
+        world.Begin(1);
+        ExpectInbound(world, {Core::Id::EntitySpawned});
+        const auto replacement = world.Acquire();
+        REQUIRE(replacement.Handle == migrated && replacement.StartEpoch == 2);
+        REQUIRE(replacement.Token == (hadOldAction ? 2u : 1u));
+        world.Vm.EndStep();
+
+        world.Begin(0);
+        ExpectInbound(world, {Core::Id::HostMigrated});
+        const auto migration = Payload<Core::HostMigrated>(FrameReader(RuntimeTestAccess::Inbound(world.Vm)).Next());
+        REQUIRE(migration.ActiveToken == replacement.Token && migration.HandoffPolicy == Handoff::ContinueExisting);
+        world.Vm.EndStep();
+        if (hadOldAction)
+        {
+            world.Begin(0);
+            ExpectInbound(world, {Core::Id::ActionDone});
+            const auto oldReceipt = Payload<Core::ActionDone>(FrameReader(RuntimeTestAccess::Inbound(world.Vm)).Next());
+            REQUIRE(oldReceipt.Token == old.Token && oldReceipt.HostEpoch == 2);
+            const auto* slot = world.Vm.GetHandleRegistry().FindInFlight(migrated);
+            REQUIRE(slot && slot->ActiveToken == replacement.Token && !slot->bTerminalDeliveredToLuau);
+            world.Vm.EndStep();
+        }
+        world.Complete(replacement);
+        world.Begin(1);
+        world.ExpectResult(migrated, Result::Succeeded);
+        world.Vm.EndStep();
+        world.Step();
+    }
+}
+
+void ControlFifo()
+{
+    ActionWorld clamp;
+    clamp.Config.InitialInboundBytes = 64;
+    clamp.Config.MaxBufferBytes = 90;
+    clamp.Boot();
+    clamp.Spawn("Passive");
+    clamp.Spawn("Passive");
+    clamp.Begin(0);
+    ExpectInbound(clamp, {Core::Id::EntitySpawned, Core::Id::EntitySpawned});
+    REQUIRE(RuntimeTestAccess::Inbound(clamp.Vm).Size == 84);
+    REQUIRE(RuntimeTestAccess::InboundCapacity(clamp.Vm) == 90);
+    clamp.Vm.EndStep();
+
+    ActionWorld world;
+    world.Config.MaxBufferBytes = 70;
+    world.Boot();
+    const std::array tickets{world.Start(), world.Start(), world.Start(), world.Start()};
+    const auto subject = world.Spawn("Passive");
+    world.Step();
+
+    world.Complete(tickets[0]);
+    const auto moved = world.Rebind(subject, HostType::Mass, Handoff::ContinueExisting);
+    for (std::size_t i = 1; i < tickets.size(); ++i)
+        world.Complete(tickets[i]);
+    REQUIRE(world.Vm.DestroyEntity(moved, 17));
+    world.Signal(tickets[0].Handle, "SupplyGoal");
+
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::ActionDone}); // 19 bytes remain, but the 23-byte migration is next.
+    world.ExpectResult(tickets[0].Handle, Result::Succeeded);
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {Core::Id::HostMigrated});
+    world.Vm.EndStep();
+    world.Begin(2);
+    ExpectInbound(world, {Core::Id::ActionDone, Core::Id::ActionDone});
+    FrameReader receipts(RuntimeTestAccess::Inbound(world.Vm));
+    REQUIRE(receipts.Next().Target == tickets[1].Handle);
+    REQUIRE(receipts.Next().Target == tickets[2].Handle);
+    world.Vm.EndStep();
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::ActionDone, Core::Id::EntityDespawned});
+    world.ExpectResult(tickets[3].Handle, Result::Succeeded);
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {Core::Id::Signal});
+    world.Vm.EndStep();
+
+    const auto fresh = world.Spawn("Passive");
+    const auto freshMoved = world.Rebind(fresh, HostType::Mass, Handoff::ContinueExisting);
+    world.Signal(freshMoved, "SupplyGoal");
+    world.Begin(0);
+    ExpectInbound(world, {Core::Id::EntitySpawned});
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {Core::Id::HostMigrated});
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {Core::Id::Signal});
+    world.Vm.EndStep();
+}
+
+void TerminalMerge()
+{
+    for (const bool deterministic : {false, true})
+        for (const bool completeAfterFirstMove : {false, true})
+            for (const auto handoff : {Handoff::Reemit, Handoff::Cancel})
+            {
+                ActionWorld world;
+                if (deterministic)
+                    world.EnableDeterministicExecution();
+                world.Boot();
+                ActionTicket ticket = world.Start();
+                auto subject = ticket.Handle;
+                if (completeAfterFirstMove)
+                    subject = world.Rebind(subject, HostType::Mass, Handoff::ContinueExisting, &ticket);
+                world.Complete(ticket);
+                const auto final = world.Rebind(subject, HostType::Virtual, handoff);
+                world.Begin(1);
+                world.ExpectResult(final, Result::Succeeded);
+                const auto mergeFirst = deterministic || completeAfterFirstMove;
+                if (mergeFirst)
+                    ExpectInbound(world, {Core::Id::HostMigrated, Core::Id::ActionDone});
+                else
+                    ExpectInbound(world, {Core::Id::ActionDone, Core::Id::HostMigrated});
+                FrameReader inbound(RuntimeTestAccess::Inbound(world.Vm));
+                auto message = inbound.Next();
+                if (!mergeFirst)
+                    message = inbound.Next();
+                const auto migration = Payload<Core::HostMigrated>(message);
+                REQUIRE(migration.ActiveToken == ticket.Token && migration.HandoffPolicy == Handoff::ContinueExisting);
+                world.Vm.EndStep();
+                world.Step();
+            }
+}
+
+void ExternalHostBoundary()
+{
+    ActionWorld world;
+    REQUIRE(!world.Vm.DrainStagingForMigration());
+    world.Boot();
+    const auto ticket = world.Start();
+    REQUIRE(world.Vm.GetActiveActionToken(ticket.Handle) == ticket.Token);
+    REQUIRE(world.Vm.GetActiveActionToken({}) == 0);
+    REQUIRE(world.Vm.GetInboundStaging().PushReceiptCandidate(0, ticket, Result::Succeeded) == BufferStatus::Ok);
+    REQUIRE(world.Vm.DrainStagingForMigration());
+    const auto* slot = world.Vm.GetHandleRegistry().FindInFlight(ticket.Handle);
+    REQUIRE(slot && slot->bCompleted && !slot->bTerminalDeliveredToLuau);
+
+    const auto moved = world.Rebind(ticket.Handle, HostType::Mass, Handoff::ContinueExisting);
+    REQUIRE(world.Vm.GetActiveActionToken(ticket.Handle) == 0);
+    REQUIRE(world.Vm.GetActiveActionToken(moved) == ticket.Token);
+    world.Begin(1);
+    world.ExpectResult(moved, Result::Succeeded);
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.GetActiveActionToken(moved) == 0);
+
+    std::thread worker([&] {
+        REQUIRE(world.Vm.GetActiveActionToken(moved) == 0);
+        REQUIRE(!world.Vm.DrainStagingForMigration());
+        world.Vm.FaultExternal("worker cannot fault the VM");
+    });
+    worker.join();
+    REQUIRE(world.Vm.GetState() == RuntimeState::Running);
+    world.Vm.FaultExternal("Mass deferred commands did not drain");
+    REQUIRE(world.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(world.Vm.BeginStep(0, 3).Status == StepStatus::Faulted);
+}
+
+void WorkerCompletionBurst()
+{
+    ActionWorld world;
+    world.Boot();
+    constexpr std::uint32_t entityCount = 2048;
+    for (std::uint32_t i = 0; i < entityCount; ++i)
+        world.Spawn("OneAction", 0, HostType::Mass);
+    world.Begin(entityCount);
+    std::vector<ActionTicket> tickets;
+    tickets.reserve(entityCount);
+    for (std::uint32_t i = 0; i < entityCount; ++i)
+        tickets.push_back(world.Acquire(i));
+    world.Vm.EndStep();
+
+    auto& staging = world.Vm.GetInboundStaging();
+    std::thread worker([&] {
+        for (const auto& ticket : tickets)
+            REQUIRE(staging.PushReceiptCandidate(0, ticket, Result::Succeeded) == BufferStatus::Ok);
+    });
+    worker.join();
+    world.Begin(entityCount);
+    FrameReader results(world.Vm.GetOutboundView());
+    for (const auto& ticket : tickets)
+    {
+        const auto message = results.Next();
+        REQUIRE(message.Target.GetEntityId() == ticket.Handle.GetEntityId());
+        REQUIRE(Payload<Core::RequestDespawn>(message).Reason == static_cast<std::uint8_t>(Result::Succeeded));
+    }
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.GetState() == RuntimeState::Running && world.Vm.GetStats().OverflowCount == 0);
+}
+
+void CoalescedRebind()
+{
+    for (const auto handoff : {Handoff::Reemit, Handoff::Cancel})
+    {
+        ActionWorld world;
+        world.Config.MaxBufferBytes = 74;
+        world.Boot();
+        const auto blocker = world.Start();
+        const auto action = world.Start();
+        world.Complete(blocker);
+        const auto b = world.Rebind(action.Handle, HostType::Mass, Handoff::Reemit);
+        const auto c = world.Rebind(b, HostType::Virtual, handoff);
+        REQUIRE(world.Vm.SubmitActionDone(action, Result::Succeeded) == BufferStatus::InvalidTicket);
+        world.Begin(2);
+        ExpectInbound(world, {Core::Id::ActionDone, Core::Id::HostMigrated});
+        FrameReader input(RuntimeTestAccess::Inbound(world.Vm));
+        input.Next();
+        const auto migration = Payload<Core::HostMigrated>(input.Next());
+        REQUIRE(migration.PrevEpoch == 1 && migration.NewEpoch == 3);
+        REQUIRE(migration.ActiveToken == action.Token && migration.HandoffPolicy == handoff);
+        FrameReader output(world.Vm.GetOutboundView());
+        bool sentToFinal = false;
+        for (std::uint32_t index = 0; index < 2; ++index)
+        {
+            const auto message = output.Next();
+            if (message.Target.GetEntityId() == c.GetEntityId())
+            {
+                REQUIRE(!sentToFinal);
+                sentToFinal = true;
+                if (handoff == Handoff::Reemit)
+                {
+                    REQUIRE(message.MessageId == Presentation::PlayAction::MessageId);
+                    const auto finalTicket = world.Acquire(index);
+                    REQUIRE(finalTicket.Handle == c && finalTicket.Token == action.Token && finalTicket.StartEpoch == 3);
+                    world.Complete(finalTicket);
+                }
+                else
+                    REQUIRE(Payload<Core::RequestDespawn>(message).Reason == static_cast<std::uint8_t>(Result::Cancelled));
+            }
+            else
+                REQUIRE(message.Target.GetEntityId() == blocker.Handle.GetEntityId() &&
+                    Payload<Core::RequestDespawn>(message).Reason == static_cast<std::uint8_t>(Result::Succeeded));
+        }
+        REQUIRE(sentToFinal);
+        output.ExpectEnd();
+        world.Vm.EndStep();
+        world.Step(handoff == Handoff::Reemit ? 1 : 0);
+        world.Step();
+    }
+}
+
+void ControlQueueFull()
+{
+    ActionWorld world;
+    world.Boot();
+    const auto ticket = world.Start();
+    const auto name = world.Vm.GetNameTable().Find("Passive");
+    constexpr std::size_t runtimeControlSlots = 65'536;
+    for (std::size_t i = 0; i < runtimeControlSlots; ++i)
+        REQUIRE(!world.Vm.CreateEntity(HostType::Virtual, name, 0, 0).IsZero());
+    REQUIRE(world.Vm.SubmitActionDone(ticket, Result::Succeeded) == BufferStatus::Overflow);
+    REQUIRE(world.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(world.Vm.BeginStep(0.01, 2).Status == StepStatus::Faulted);
+    REQUIRE(world.Vfs.Log.find("Could not queue authoritative ActionDone") != std::string::npos);
+}
+}
+
+void CompletionAuthorityMatrix()
+{
+    HostRejection();
+    ExternalCompletion();
+    SchemaRegistry schema;
+    Core::RegisterSchema(schema);
+    REQUIRE(schema.Finalize(false) == SchemaStatus::Ok);
+    HandleRegistry handles;
+    InboundBuffer raw(schema, handles, 1, 58, 1, false);
+    REQUIRE(raw.Write(Handle{}, Core::ActionDone{1, 1, Result::Succeeded}) == BufferStatus::ForbiddenMessage);
+    // The four C acquisition statuses and C raw-write rejection are also
+    // exercised in Core.CAbiSmoke using the real framework and generated writers.
+    BackloggedReplacement();
+    ControlFifo();
+    TerminalMerge();
+    ExternalHostBoundary();
+    WorkerCompletionBurst();
+    CoalescedRebind();
+    ControlQueueFull();
+}
+
+void SyncFailureReceiptInDispatch()
+{
+    ActionWorld world(true);
+    Executor executor(world.Vm, true);
+    REQUIRE(world.Vm.RegisterHostDispatcher(HostType::Actor, &executor));
+    world.Boot();
+    const auto entity = world.Spawn("OneAction");
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::EntitySpawned});
+    world.Vm.DispatchOutbound();
+    REQUIRE(executor.Calls == 1 && executor.Last.Handle == entity);
+    ExpectInbound(world, {Core::Id::EntitySpawned});
+    world.Vm.EndStep();
+    world.Begin(1);
+    world.ExpectResult(entity, Result::Failed);
+    ExpectInbound(world, {Core::Id::ActionDone});
+    world.Vm.EndStep();
+    world.Step();
+}
+
+void HandleGenerationAndPayload()
+{
+    ActionWorld world(true);
+    Executor executor(world.Vm, true);
+    REQUIRE(world.Vm.RegisterHostDispatcher(HostType::Actor, &executor));
+    world.Boot();
+    const auto stale = world.Spawn("OneAction");
+    world.Begin(1);
+    REQUIRE(world.Vm.DestroyEntity(stale, 0));
+    const auto recycled = world.Spawn("Passive");
+    REQUIRE(stale.GetSlot() == recycled.GetSlot() && stale.GetGeneration() != recycled.GetGeneration());
+    REQUIRE(world.Vm.GetHandleRegistry().ResolveById(stale.GetEntityId()).Handle.IsZero());
+    ActionTicket unused;
+    REQUIRE(world.Vm.AcquireActionTicket(0, unused) == lf::LF_TICKET_INVALID);
+    world.Vm.DispatchOutbound();
+    REQUIRE(executor.Calls == 0);
+    world.Vm.EndStep();
+    const auto live = world.Spawn("OneAction", 3);
+    world.Begin(1); // Despawning the stale Lua context emits its unticketed CancelAction.
+    ExpectInbound(world, {Core::Id::EntityDespawned, Core::Id::EntitySpawned, Core::Id::EntitySpawned});
+    REQUIRE(FrameReader(world.Vm.GetOutboundView()).Next().MessageId == Core::CancelAction::MessageId);
+    world.Vm.EndStep();
+    const auto event = world.Vm.GetNameTable().Find("SupplyGoal");
+    world.Send(live, Core::Signal{event, 0, stale});
+    world.Begin(1);
+    const auto move = FrameReader(world.Vm.GetOutboundView()).Next();
+    REQUIRE(move.MessageId == Realtime::MoveToEntity::MessageId);
+    REQUIRE(ReadUnaligned<Handle>(move.Payload + offsetof(Realtime::MoveToEntity, GoalEntity)).Raw == stale.GetEntityId());
+    REQUIRE(world.Vm.AcquireActionTicket(0, unused) == lf::LF_TICKET_INVALID);
+    world.Vm.DispatchOutbound();
+    REQUIRE(executor.Calls == 0);
+    world.Vm.EndStep();
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::ActionDone});
+    world.ExpectResult(live, Result::Failed);
+    world.Vm.EndStep();
+}
+
+void CAbiSmoke()
+{
+    Host host;
+    LoadFrameworkScripts(host, true);
+    host.Scripts.emplace(Entry, R"lua(
+local boot = require("@luauflow/boot")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local Realtime = require("@luauflow-gen/CoreRealtime.buffer.gen")
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+local Scheduler = require("@luauflow/scheduler")
+local subject, stale
+local function enter(ctx)
+    if ctx.spawnFlags == 0 then subject = ctx else stale = ctx.id end
+end
+local function emit(ctx, token)
+    assert(Realtime.write_MoveToEntity(Wire.out, ctx.id, token, ctx.id, 3, 2))
+    return Realtime.write_MoveToEntity(Wire.out, ctx.id, token, ctx.id, 3, 2)
+end
+local function run(ctx)
+    if ctx.spawnFlags == 0 then
+        local result = Scheduler.runAction(ctx, emit, nil)
+        assert(result == Core.ActionResult.Succeeded)
+        assert(LF.requestDespawn(ctx, 77))
+    end
+end
+HFSM.register(LF.name("CAbi"), HFSM.define({
+    name = "CAbi", initial = "Active", stateNames = { "Active" },
+    states = { Active = { enter = enter, run = run } },
+}))
+Step.onPostStep(function()
+    assert(not subject._faulted, subject._error)
+    if LF.frame() == 2 then
+        assert(Realtime.write_StopMove(Wire.out, subject.id))
+        assert(Realtime.write_StopMove(Wire.out, stale))
+    end
+end)
+return boot
+)lua");
+    LfRuntimeConfigC config;
+    lf_runtime_config_init(&config);
+    config.EnableNativeCodegen = 0;
+    config.EntryModule = "@acceptance/entry";
+    config.UserData = &host;
+    config.ReadScript = [](void* context, const char* path, std::uint8_t** data, std::size_t* size,
+                            std::uint8_t* bytecode, LfVfsFreeFn* release) -> std::int32_t {
+        bool native = *bytecode != 0;
+        const bool found = Host::Read(context, path, data, size, &native, release);
+        *bytecode = static_cast<std::uint8_t>(native);
+        return found;
+    };
+    auto* runtime = lf_runtime_create(&config);
+    REQUIRE(runtime && lf_runtime_register_script_root(runtime, "acceptance", ".") == 0);
+    REQUIRE(lf_runtime_register_core_schemas(runtime, LF_CORE_SCHEMA_REALTIME) == 0);
+    REQUIRE(lf_runtime_boot(runtime) == 0);
+    const auto name = lf_intern_name(runtime, "CAbi");
+    REQUIRE(name != 0);
+    const auto entity = lf_entity_create(runtime, 1, name, 0, 0);
+    const auto destroyed = lf_entity_create(runtime, 1, name, 1, 0);
+    REQUIRE(entity && destroyed);
+    LfBufferSlice slice{};
+    REQUIRE(lf_outbound_view(runtime, &slice) != 0);
+    REQUIRE(lf_runtime_begin_step(runtime, 0.01, 1) == 0);
+    REQUIRE(lf_outbound_view(runtime, &slice) == 0 && slice.MessageCount == 2);
+    FrameReader first({slice.Data, slice.Size});
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto message = first.Next();
+        REQUIRE(message.Target.GetEntityId() == Handle{entity}.GetEntityId());
+        REQUIRE(Payload<Realtime::MoveToEntity>(message).Token == 1);
+    }
+    first.ExpectEnd();
+    LfActionTicketC ticket{}, unused{};
+    REQUIRE(lf_acquire_action_ticket(runtime, 0, &ticket) == ::LF_TICKET_OK);
+    REQUIRE(ticket.Handle == entity && ticket.Token == 1 && ticket.StartEpoch == 1);
+    REQUIRE(lf_acquire_action_ticket(runtime, 1, &unused) == ::LF_TICKET_DUPLICATE_SKIP);
+    const Core::ActionDone raw{1, 1, Result::Succeeded};
+    REQUIRE(lf_inbound_write_raw(runtime, 0x0010, entity, &raw, Core::ActionDone::WireSize) != 0);
+    lf_runtime_end_step(runtime);
+#ifndef NDEBUG
+    // The backing buffer is still allocated here. Only test code inspects its poison.
+    for (std::uint32_t i = 0; i < slice.Size; ++i)
+        REQUIRE(slice.Data[i] == 0xDD);
+#endif
+    REQUIRE(lf_outbound_view(runtime, &slice) != 0 && slice.Data == nullptr);
+    REQUIRE(lf_submit_action_done(runtime, &ticket, static_cast<std::uint8_t>(Result::Succeeded)) == 0);
+    REQUIRE(lf_submit_action_done(runtime, &ticket, static_cast<std::uint8_t>(Result::Succeeded)) != 0);
+    lf_entity_destroy(runtime, destroyed, 0);
+    REQUIRE(lf_runtime_begin_step(runtime, 0.01, 2) == 0);
+    REQUIRE(lf_outbound_view(runtime, &slice) == 0 && slice.MessageCount == 3);
+    REQUIRE(lf_acquire_action_ticket(runtime, 1, &unused) == ::LF_TICKET_NO_TICKET_VALID && unused.Token == 0);
+    REQUIRE(lf_acquire_action_ticket(runtime, 2, &unused) == ::LF_TICKET_INVALID);
+    REQUIRE(Payload<Core::RequestDespawn>(FrameReader({slice.Data, slice.Size}).Next()).Reason == 77);
+    lf_runtime_end_step(runtime);
+    unsigned calls = 0;
+    REQUIRE(lf_runtime_step_with_callback(runtime, 0.01, 3,
+        [](void* context, const LfBufferSlice* view, std::uint32_t frame) {
+            REQUIRE(frame == 3 && view->Data && view->Size == sizeof(FrameHeader) && view->MessageCount == 0);
+            ++*static_cast<unsigned*>(context);
+        }, &calls) == 0);
+    REQUIRE(calls == 1 && lf_outbound_view(runtime, &slice) != 0);
+    lf_runtime_destroy(runtime);
+
+    ActionWorld cpp(true);
+    Executor executor(cpp.Vm, true);
+    REQUIRE(cpp.Vm.RegisterHostDispatcher(HostType::Actor, &executor));
+    cpp.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Realtime = require("@luauflow-gen/CoreRealtime.buffer.gen")
+local Wire = require("@luauflow/wire")
+HFSM.register(LF.name("Control"), HFSM.define({
+    name = "Control", initial = "Active", stateNames = { "Active" },
+    states = { Active = { enter = function(ctx) assert(Realtime.write_StopMove(Wire.out, ctx.id)) end } },
+}))
+)lua");
+    cpp.Boot();
+    cpp.Spawn("Control");
+    cpp.Begin(1);
+    ActionTicket control;
+    REQUIRE(cpp.Vm.AcquireActionTicket(0, control) == lf::LF_TICKET_NO_TICKET_VALID);
+    cpp.Vm.DispatchOutbound();
+    REQUIRE(executor.Calls == 1);
+    cpp.Vm.EndStep();
+    cpp.Begin(0);
+    ExpectInbound(cpp, {});
+    cpp.Vm.EndStep();
+}
+}

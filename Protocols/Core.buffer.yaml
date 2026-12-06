@@ -1,0 +1,91 @@
+schema: 1
+module: Core
+id_range: [0x0001, 0x00FF]
+deterministic: true
+imports: []
+targets: [cpp, luau, csharp]
+
+enums:
+  ActionResult:
+    type: u8
+    values: [Succeeded, Failed, Cancelled, Interrupted]
+  MigrationHandoffPolicy:
+    type: u8
+    values: [Cancel, ContinueExisting, Reemit]
+
+messages:
+  - name: EntitySpawned
+    id: 0x0001
+    dir: in
+    fields:
+      - { name: Script, type: name }
+      - { name: SpawnFlags, type: u32 }
+      - { name: Seed, type: u32 }
+      - { name: HostEpoch, type: u16 }
+  - name: EntityDespawned
+    id: 0x0002
+    dir: in
+    fields:
+      - { name: Reason, type: u8 }
+  - name: HostMigrated
+    id: 0x0003
+    dir: in
+    fields:
+      - { name: PrevHost, type: u8 }
+      - { name: NewHost, type: u8 }
+      - { name: PrevEpoch, type: u16 }
+      - { name: NewEpoch, type: u16 }
+      - { name: ActiveToken, type: u32 }
+      - { name: HandoffPolicy, type: MigrationHandoffPolicy }
+  - name: ActionDone
+    id: 0x0010
+    dir: in
+    fields:
+      - { name: Token, type: u32 }
+      - { name: HostEpoch, type: u16 }
+      - { name: Result, type: ActionResult }
+  - name: Perceived
+    id: 0x0012
+    dir: in
+    fields:
+      - { name: Other, type: handle }
+      - { name: Sense, type: u8 }
+      - { name: Gained, type: bool }
+  - name: Signal
+    id: 0x0013
+    dir: in
+    fields:
+      - { name: Name, type: name }
+      - { name: Param, type: i32 }
+      - { name: Other, type: handle }
+  - name: CancelAction
+    id: 0x0085
+    dir: out
+    fields:
+      - { name: Token, type: u32 }
+  - name: RequestDespawn
+    id: 0x0086
+    dir: out
+    fields:
+      - { name: Reason, type: u8 }
+  - name: EmitSignal
+    id: 0x0087
+    dir: out
+    fields:
+      - { name: Name, type: name }
+      - { name: Param, type: i32 }
+      - { name: Other, type: handle }
+  - name: DebugStateChanged
+    id: 0x00F0
+    dir: out
+    fields:
+      - { name: From, type: name }
+      - { name: To, type: name }
+      - { name: Event, type: name }
+  - name: DebugLog
+    id: 0x00F1
+    dir: out
+    fields:
+      - { name: Level, type: u8 }
+      - { name: Text, type: name }
+      - { name: Value, type: fixed }

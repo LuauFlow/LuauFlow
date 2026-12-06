@@ -1,0 +1,108 @@
+# LuauFlow
+
+[English](./README.md) | **简体中文**
+
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](./CMakeLists.txt)
+[![Luau](https://img.shields.io/badge/Luau-0.748-blueviolet.svg)](./Tools/luau_version.json)
+[![Unreal Engine](https://img.shields.io/badge/UE%20Plugin-5.8-313131.svg)](./UserGuide/zh-CN/05-UE-Integration.md)
+[![.NET Standard](https://img.shields.io/badge/.NET%20Standard-2.1%20Protocol-512BD4.svg)](./csharp/LuauFlow.Protocol)
+
+> **基于二进制 Buffer 协议的跨引擎 Luau 行为驱动与脚本集成内核 —— 提供高性能 Luau ↔ C++20 批量二进制通信协议、`--!strict` HFSM/协程运行时、确定性锁步子系统与三端代码生成器。**
+
+LuauFlow 以**高性能 Luau ↔ C++ 二进制通信协议**为底座，通过清晰的三层职责划分将**行为编排**、**宿主接入**与**项目动作执行**彻底解耦，可统一驱动玩家动作、NPC AI、载具控制、技能流程、Mass 大规模单位与各类仿真实体：
+
+- **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（`include/luauflow/c_api.h`）+ Luau 0.748 VM + `*.buffer.yaml` 三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 确定性锁步子系统。
+- **Unreal Engine 插件套件（`LuauFlowUEPlugin`，`https://github.com/LuauFlow/LuauFlowUEPlugin`）**：面向 Unreal Engine 5.8（兼容 5.4–5.8）的模块化插件（`LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，及可选扩展 `LuauFlowActorGAS`、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
+- **项目执行层**：定义自定义项目通信协议（`0x8000..0xFFFF`），由实体绑定的执行器解释高层意图（移动、动作、技能、载具操控、场景交互等）并提交不可变回执凭据。
+
+---
+
+## 核心特性
+
+- **高性能 Luau ↔ C++ 双向二进制 Buffer 通信协议**：在 `*.buffer.yaml` 单点定义跨边界事件（`Inbound`）与意图（`Outbound`），自动生成 `#pragma pack(1)` C++20 头文件、Luau `buffer` 编解码模块与零 GC `Span<byte>` C#（`.NET Standard 2.1`）代码，内置 64 位 FNV-1a `SchemaHash` 一致性校验。
+- **每帧单次跨边界批量步进**：通过双向二进制 Buffer，每个逻辑帧仅执行一次 `lua_resume` 完成整批实体逻辑，彻底消除逐实体 FFI/反射调用开销，稳态 Luau GC 分配 `< 1 KB/帧`。
+- **通用实体行为驱动（HFSM 与解耦协程调度器）**：内置 `--!strict` `@luauflow/hfsm` 与 `@luauflow/scheduler`，提供协程对象池、单调 `ActionToken` + `HostEpoch` 幽灵事件拦截、退出状态自动取消在途动作，以及可选 16 字节 POD 表现状态镜像（`@luauflow/presentation`），同一套脚本可复用于玩家、NPC、载具、技能与 Mass 单位。
+- **跨平台逐比特确定性与回放**：内置可选确定性沙盒（AST 静态护栏、53 位定点数学库、每实体 Xoshiro256\*\* PRNG、1,024 帧 FNV-1a Hash 环、二进制录像回放与分叉转储），实测 Win64 MSVC 与 Linux GCC 连续 **10,000 帧逐比特一致**。
+- **独立 C++/C 嵌入与 UE 插件同步**：既可通过 CMake / C ABI 嵌入任意引擎，也可通过 `Tools/BuildLuau.py` 与 `Tools/SyncToUE.py` 与 `LuauFlowUEPlugin` 仓库协同使用。
+
+---
+
+## 快速开始
+
+### 1. 独立构建与测试 C++20 通用核心
+
+**前置依赖**：CMake 3.24+、C++20 编译器（MSVC / GCC / Clang）、Python 3.10+，以及可选 .NET SDK（用于运行 C# 协议测试）。
+
+```powershell
+# 克隆仓库
+git clone https://github.com/LuauFlow/LuauFlow
+cd LuauFlow
+
+# 1. 校验 / 生成三端 Buffer 协议代码（C++ / Luau / C#）
+python Tools/LuauFlowBufferGen.py --scan Protocols --check
+
+# 2. 编译 LuauFlow C++20 内核并运行无引擎单元测试
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+
+# 3. （可选）运行 Python 生成器测试与 C# .NET Standard 2.1 往返测试
+pytest Tools/tests
+dotnet test csharp/LuauFlow.Protocol.Tests
+```
+
+### 2. 配合 Unreal Engine 插件（`LuauFlowUEPlugin`）使用
+
+1. 拉取配套 UE 插件仓库（`https://github.com/LuauFlow/LuauFlowUEPlugin`）放入 `<YourUEProject>/Plugins/`。
+2. 编译预编译 Luau 静态库并同步通用核心至 `LuauFlowCore`：
+   ```powershell
+   # 开发模式（Windows 目录联接 Junction）
+   python Tools/BuildLuau.py --output "<YourUEProject>/Plugins/LuauFlowCore/Source/LuauThirdParty/Win64"
+   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore"
+
+   # 或打包自包含副本（适合独立分发或提交至 Fab）
+   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundle
+   ```
+
+完整分步教程、自定义 Buffer 协议定义与最小代码示例请参阅 **[用户指南 · 快速开始](./UserGuide/zh-CN/03-Getting-Started.md)**。
+
+---
+
+## 用户指南
+
+查看 **[用户指南总入口](./UserGuide/README.md)** 或直接跳转对应章节：
+
+| 章节 | 标题 | 内容摘要 |
+| --- | --- | --- |
+| 01 | [概览](./UserGuide/zh-CN/01-Overview.md) | 核心理念、功能清单、适用场景与核心术语 |
+| 02 | [架构设计](./UserGuide/zh-CN/02-Architecture.md) | 三层职责边界、模块依赖关系、单帧流程、线程与生命周期模型 |
+| 03 | [快速开始](./UserGuide/zh-CN/03-Getting-Started.md) | 独立 Core 构建、UE 插件接入、自定义 Buffer 协议与代码生成、最小守卫巡逻示例 |
+| 04 | [Luau 脚本编写](./UserGuide/zh-CN/04-Luau-Scripting.md) | HFSM 状态机、协程调度器、动作封装、可选表现镜像与零 GC 最佳实践 |
+| 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`、Actor↔Mass 重绑与 GAS 扩展 |
+| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入、联机与确定性锁步回放、编辑器工具链与 `.luauc` 打包 |
+
+---
+
+## 开源协议与署名说明
+
+LuauFlow 采用 **Apache License 2.0** 协议开源（免费且可商用），详见 [`LICENSE`](./LICENSE) 与 [`NOTICE`](./NOTICE)。
+
+根据 **Apache License 2.0 第 4(d) 条**，分发包含 LuauFlow 的产品或衍生作品（含商业游戏）时，请保留 `NOTICE` 文件或在文档、第三方开源许可列表、游戏内 Credits / 关于界面中注明以下信息：
+
+```text
+本产品使用了 LuauFlow（Copyright 2026 TXH Cat, https://github.com/LuauFlow/LuauFlow），
+遵循 Apache License 2.0 开源协议。
+LuauFlow 内嵌了 Luau（MIT License, Copyright (c) Roblox Corporation）。
+```
+
+---
+
+## 参与贡献
+
+欢迎通过 `https://github.com/LuauFlow/LuauFlow` 提交 Issue 或 Pull Request。提交前请确认：
+
+1. 本仓库保持严格引擎无关（C++20、零异常、零 RTTI、不引入任何 UE/Unity/Godot 头文件）。
+2. 禁止手改任何 `*.buffer.gen.*` 文件——请修改对应 `*.buffer.yaml` 后运行 `python Tools/LuauFlowBufferGen.py --scan Protocols --check`。
+3. 确保 `ctest`、`pytest Tools/tests` 与 `dotnet test csharp/LuauFlow.Protocol.Tests` 全部通过。
+4. 向本仓库提交的所有贡献默认遵循 Apache License 2.0（第 5 条）。

@@ -1,0 +1,21 @@
+# Luau cache, CMake build tree, and prebuilt Luau libraries.
+/.cache/
+/build/
+/build-linux/
+/thirdparty/prebuilt/
+
+# Python bytecode and pytest cache.
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# .NET build outputs.
+/csharp/**/bin/
+/csharp/**/obj/
+
+# IDE and local build artifacts.
+.vscode/
+.vs/
+*.sln
+*.pdb
+*.user

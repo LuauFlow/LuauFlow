@@ -1,0 +1,903 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#include "luauflow/runtime.hpp"
+#include "luauflow/replay.hpp"
+
+#include "luauflow/generated/CoreDeterminism.buffer.gen.hpp"
+#include "luauflow/generated/CorePresentation.buffer.gen.hpp"
+#include "luauflow/generated/CoreRealtime.buffer.gen.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <new>
+
+namespace lf
+{
+namespace
+{
+namespace Core = gen::Core;
+constexpr std::uint32_t MinBufferBytes = sizeof(FrameHeader) + sizeof(MessageHeader) + Core::EntitySpawned::WireSize;
+constexpr std::size_t ControlCapacity = 65536;
+constexpr bool IsDebugMessage(std::uint16_t id) { return id >= 0x00F0 && id <= 0x00FF; }
+bool IsRngStateValid(const det::RngState& state)
+{
+    return std::any_of(state.begin(), state.end(), [](auto word) { return word != 0; });
+}
+std::atomic<std::uint64_t> NextRuntimeId{1};
+}
+
+Runtime::Runtime() : m_Owner(std::this_thread::get_id()), m_Names(std::make_unique<NameTable>())
+{
+    RegisterScriptRoot("luauflow", "Scripts/LuauFlow");
+    RegisterScriptRoot("luauflow-gen", "Scripts/Generated");
+    RegisterOutboundHandleField(Core::EmitSignal::MessageId, offsetof(Core::EmitSignal, Other));
+    RegisterOutboundHandleField(gen::CorePresentation::SetSyncedState::MessageId,
+        offsetof(gen::CorePresentation::SetSyncedState, LookAt));
+    RegisterOutboundHandleField(gen::CoreRealtime::MoveToEntity::MessageId,
+        offsetof(gen::CoreRealtime::MoveToEntity, GoalEntity), true);
+    RegisterOutboundHandleField(gen::CoreDeterminism::MoveToEntityFixed::MessageId,
+        offsetof(gen::CoreDeterminism::MoveToEntityFixed, GoalEntity), true);
+}
+
+Runtime::~Runtime() { Close(); }
+
+bool Runtime::IsOwner() const { return std::this_thread::get_id() == m_Owner; }
+
+bool Runtime::CanRegister() const
+{
+    return IsOwner() && m_Phase == FramePhase::Idle &&
+        (m_State == RuntimeState::Uninitialized || m_State == RuntimeState::Faulted);
+}
+
+bool Runtime::CanWrite() const
+{
+    return IsOwner() && m_State == RuntimeState::Running && m_Phase != FramePhase::Ending;
+}
+
+SchemaRegistry& Runtime::GetSchemaRegistry() { return m_Schema; }
+const HandleRegistry& Runtime::GetHandleRegistry() const { return m_Handles; }
+const NameTable& Runtime::GetNameTable() const { return *m_Names; }
+InboundStaging& Runtime::GetInboundStaging() { return *m_Staging; }
+RuntimeState Runtime::GetState() const { return m_State; }
+std::uint64_t Runtime::GetRuntimeId() const { return m_RuntimeId; }
+std::uint64_t Runtime::GetLastFrameHash() const { return m_LastFrameHash; }
+const RuntimeStats& Runtime::GetStats() const { return m_Stats; }
+
+bool Runtime::GetFrameHash(std::uint32_t frameIndex, std::uint64_t& outHash) const
+{
+    if (!IsOwner())
+        return false;
+    for (std::size_t age = 1; age <= m_FrameHashCount; ++age)
+    {
+        const auto& entry = m_FrameHashes[(m_FrameHashNext + m_FrameHashes.size() - age) % m_FrameHashes.size()];
+        if (entry.Index == frameIndex)
+        {
+            outHash = entry.Hash;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Runtime::GetGlobalRngState(det::RngState& outState) const
+{
+    if (!IsOwner() || !m_Config.DeterministicExecution || m_State != RuntimeState::Running)
+        return false;
+    outState = m_MatchRng.State;
+    return true;
+}
+
+bool Runtime::SetGlobalRngState(const det::RngState& state)
+{
+    if (!IsOwner() || m_Phase != FramePhase::Idle || !m_Config.DeterministicExecution ||
+        m_State != RuntimeState::Running || !IsRngStateValid(state))
+        return false;
+    m_MatchRng.State = state;
+    return true;
+}
+
+bool Runtime::GetEntityRngState(std::uint64_t entityId, det::RngState& outState) const
+{
+    if (!IsOwner() || m_State != RuntimeState::Running)
+        return false;
+    const auto found = m_EntityRngs.find(entityId);
+    if (found == m_EntityRngs.end())
+        return false;
+    outState = found->second.State;
+    return true;
+}
+
+bool Runtime::SetEntityRngState(std::uint64_t entityId, const det::RngState& state)
+{
+    if (!IsOwner() || m_Phase != FramePhase::Idle || m_State != RuntimeState::Running || !IsRngStateValid(state))
+        return false;
+    const auto found = m_EntityRngs.find(entityId);
+    if (found == m_EntityRngs.end())
+        return false;
+    found->second.State = state;
+    return true;
+}
+
+std::vector<std::uint64_t> Runtime::GetEntityRngIds() const
+{
+    std::vector<std::uint64_t> ids;
+    if (IsOwner() && m_State == RuntimeState::Running)
+    {
+        ids.reserve(m_EntityRngs.size());
+        for (const auto& entry : m_EntityRngs)
+            ids.push_back(entry.first);
+    }
+    return ids;
+}
+
+det::CoreDeterministicSim* Runtime::GetDeterministicSim()
+{
+    return IsOwner() ? m_DeterministicSim.get() : nullptr;
+}
+
+const det::CoreDeterministicSim* Runtime::GetDeterministicSim() const
+{
+    return IsOwner() ? m_DeterministicSim.get() : nullptr;
+}
+
+bool Runtime::RegisterScriptRoot(std::string_view alias, std::string_view baseDir)
+{
+    if (alias.starts_with('@'))
+        alias.remove_prefix(1);
+    if (!CanRegister() || alias.empty() ||
+        alias.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string_view::npos ||
+        baseDir.empty() || baseDir.find('\0') != std::string_view::npos)
+        return false;
+    m_Roots.insert_or_assign(std::string(alias), baseDir);
+    return true;
+}
+
+bool Runtime::RegisterHostDispatcher(HostType type, IBufferDispatcher* dispatcher)
+{
+    if (!CanRegister() || type == HostType::Invalid || !dispatcher)
+        return false;
+    auto& slot = m_HostDispatchers[static_cast<std::uint8_t>(type)];
+    if (slot)
+        return false;
+    slot = dispatcher;
+    return true;
+}
+
+bool Runtime::RegisterRangeDispatcher(std::uint16_t minId, std::uint16_t maxId, IBufferDispatcher* dispatcher)
+{
+    if (!CanRegister() || !dispatcher || minId > maxId)
+        return false;
+    const auto position = std::lower_bound(m_RangeDispatchers.begin(), m_RangeDispatchers.end(), minId,
+        [](const Range& range, std::uint16_t id) { return range.Last < id; });
+    if (position != m_RangeDispatchers.end() && position->First <= maxId)
+        return false;
+    m_RangeDispatchers.insert(position, {minId, maxId, dispatcher});
+    return true;
+}
+
+bool Runtime::RegisterDebugDispatcher(IBufferDispatcher* dispatcher)
+{
+    if (!CanRegister() || !dispatcher || m_DebugDispatcher)
+        return false;
+    m_DebugDispatcher = dispatcher;
+    return true;
+}
+
+bool Runtime::RegisterOutboundHandleField(std::uint16_t messageId, std::uint16_t offset, bool required)
+{
+    if (!CanRegister())
+        return false;
+    auto& fields = m_HandleFields[messageId];
+    if (std::any_of(fields.begin(), fields.end(), [offset](HandleField existing) {
+            return std::abs(int(offset) - int(existing.Offset)) < int(sizeof(Handle));
+        }))
+        return false;
+    fields.push_back({offset, required});
+    return true;
+}
+
+bool Runtime::RegisterQueryProvider(IQueryProvider* provider)
+{
+    if (!CanRegister() || !provider)
+        return false;
+    std::size_t count = 0;
+    const auto* functions = provider->GetFunctions(count);
+    if (count == 0)
+        return true;
+    if (!functions)
+        return false;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto& query = functions[i];
+        if (!query.Name || !*query.Name || !query.Signature || !query.Function)
+            return false;
+        const auto hasName = [&query](const NativeFnMeta& entry) { return std::strcmp(query.Name, entry.Name) == 0; };
+        if (std::any_of(m_Queries.begin(), m_Queries.end(), hasName) ||
+            std::any_of(functions, functions + i, hasName))
+            return false;
+    }
+    m_Queries.reserve(m_Queries.size() + count);
+    for (std::size_t i = 0; i < count; ++i)
+        m_Queries.push_back(functions[i]);
+    return true;
+}
+
+bool Runtime::RegisterDeterministicScriptValidator(DeterministicScriptValidatorFn validator, void* userData)
+{
+    if (!CanRegister() || !validator)
+        return false;
+    m_ValidateDeterministicScript = validator;
+    m_ScriptValidatorData = userData;
+    return true;
+}
+
+bool Runtime::RegisterDeterministicManifest(std::string_view manifestText)
+{
+    if (!CanRegister())
+        return false;
+    std::string error;
+    if (!m_DeterministicManifest.Parse(manifestText, error))
+    {
+        Log(LogLevel::Error, error.c_str());
+        return false;
+    }
+    m_ManifestInjected = true;
+    return true;
+}
+
+void Runtime::Log(LogLevel level, const char* message) const
+{
+    if (m_Config.Log)
+        m_Config.Log(m_Config.UserData, level, message);
+    else
+        std::fprintf(stderr, "LuauFlow: %s\n", message);
+}
+
+void Runtime::Fault(const char* message)
+{
+    ClearDebugPause();
+    m_State = RuntimeState::Faulted;
+    Log(LogLevel::Error, message);
+}
+
+void Runtime::RecordBufferFailure(BufferStatus status, const char* message, bool fatal)
+{
+    if (status == BufferStatus::Overflow)
+        ++m_Stats.OverflowCount;
+    if (fatal)
+    {
+        char diagnostic[256];
+        std::snprintf(diagnostic, sizeof(diagnostic), "%s (BufferStatus %u)", message, unsigned(status));
+        Fault(diagnostic);
+    }
+}
+
+bool Runtime::Boot(const RuntimeConfig& config)
+{
+    if (!CanRegister())
+        return false;
+
+    // The configuration may refer to the entry name retained by this instance.
+    {
+        const std::string entry = config.EntryModule ? config.EntryModule : "";
+        const RuntimeConfig nextConfig = config;
+        Close();
+        m_Config = nextConfig;
+        m_EntryModule = entry;
+        m_Config.EntryModule = m_EntryModule.c_str();
+    }
+    m_State = RuntimeState::Booting;
+    m_RuntimeId = NextRuntimeId.fetch_add(1, std::memory_order_relaxed);
+    m_Stats = {};
+
+    if (m_Config.DeterministicExecution && m_Config.BytecodeOnly && m_ValidateDeterministicScript)
+    {
+        Fault("Deterministic BytecodeOnly boot cannot run the registered script validator without source");
+        return false;
+    }
+
+    const auto schemaStatus = m_Schema.Finalize(m_Config.DeterministicExecution);
+    // Luau 0.748 caps buffer objects at 1 GiB.
+    if (schemaStatus != SchemaStatus::Ok || m_EntryModule.empty() ||
+        (m_Config.EnableCoreDeterministicSim && !m_Config.DeterministicExecution) ||
+        m_Config.MaxBufferBytes < MinBufferBytes || m_Config.MaxBufferBytes > (1u << 30))
+    {
+        char diagnostic[160];
+        std::snprintf(diagnostic, sizeof(diagnostic), "Invalid boot configuration (SchemaStatus %u)", unsigned(schemaStatus));
+        Fault(diagnostic);
+        return false;
+    }
+    if (m_Config.DeterministicExecution)
+    {
+        if (!LoadDeterministicManifest())
+        {
+            Fault("Could not load the deterministic bytecode manifest");
+            return false;
+        }
+        m_MatchRng.Seed(m_Config.MatchSeed);
+    }
+    if (m_Config.EnableCoreDeterministicSim)
+    {
+        m_DeterministicSim.reset(new (std::nothrow) det::CoreDeterministicSim(*this));
+        if (!m_DeterministicSim)
+        {
+            Fault("Could not allocate deterministic simulator");
+            return false;
+        }
+    }
+
+    std::size_t largestPayload = 0;
+    for (const auto& [id, fields] : m_HandleFields)
+        if (const auto* meta = m_Schema.FindMessageMeta(id))
+        {
+            for (const auto field : fields)
+                if (meta->Dir != BufferDir::Outbound || std::size_t{field.Offset} + sizeof(Handle) > meta->WireSize)
+                {
+                    Fault("Invalid outbound handle field offset");
+                    return false;
+                }
+            largestPayload = (std::max)(largestPayload, std::size_t{meta->WireSize});
+        }
+    m_DispatchPayload.resize(largestPayload);
+
+    const auto inboundBytes = std::clamp(m_Config.InitialInboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
+    const auto outboundBytes = std::clamp(m_Config.InitialOutboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
+    m_Inbound.reset(new (std::nothrow) InboundBuffer(m_Schema, m_Handles, m_RuntimeId,
+        m_Config.MaxBufferBytes, ControlCapacity, m_Config.DeterministicExecution, inboundBytes,
+        m_Config.InboundAllocation));
+    if (!m_Inbound || !m_Inbound->IsControlQueueReady())
+    {
+        Close();
+        Fault("Could not allocate pending inbound control queue");
+        return false;
+    }
+    m_Outbound.reset(new (std::nothrow) OutboundBuffer(outboundBytes, m_Config.MaxBufferBytes));
+    // Each worker shard can absorb a full 2,000-entity completion burst before the next step.
+    m_Staging.reset(new (std::nothrow) InboundStaging(32, 2048));
+    if (!m_Outbound || !m_Staging ||
+        m_Inbound->FrontStorage().Capacity() != inboundBytes || m_Outbound->Storage().Capacity() != outboundBytes ||
+        m_Staging->Drain(nullptr, nullptr, nullptr) != BufferStatus::Ok)
+    {
+        Close();
+        Fault("Runtime boot failed");
+        return false;
+    }
+    auto previousNames = CopyNamesForBoot();
+    m_Names.swap(previousNames);
+    if (!BootVm())
+    {
+        Close();
+        m_Names.swap(previousNames);
+        Fault("Runtime boot failed");
+        return false;
+    }
+    if (m_Config.DeterministicExecution)
+        m_Names->Freeze();
+    if (m_Config.ActionCatalog)
+        m_Config.ActionCatalog->Freeze();
+    m_State = RuntimeState::Running;
+    return true;
+}
+
+void Runtime::Close()
+{
+    m_DeterministicSim.reset();
+    m_PendingRngDespawns = 0;
+    m_Inbound.reset();
+    m_Outbound.reset();
+    CloseVm();
+    m_Staging.reset();
+    m_Handles = HandleRegistry{};
+    m_Tickets.reset();
+    m_TicketCapacity = 0;
+    m_TicketCount = 0;
+    m_Phase = FramePhase::Idle;
+    m_HasFrame = false;
+    m_Dispatched = false;
+    m_ControlSequence = 0;
+    m_LastFrameHash = 0;
+    m_FrameHashNext = 0;
+    m_FrameHashCount = 0;
+    m_FrameIndex = 0;
+    m_LogicalTime = 0;
+    m_EntityRngs.clear();
+    m_DeterministicInterrupts = 0;
+    m_DeterministicBudgetExceeded = false;
+    m_DeterministicDtMs = 0;
+}
+
+void Runtime::Shutdown()
+{
+    if (!IsOwner() || m_State == RuntimeState::Booting ||
+        (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
+        return;
+    Close();
+    m_State = RuntimeState::Uninitialized;
+}
+
+bool Runtime::Reboot()
+{
+    if (!IsOwner() || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
+        (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
+        return false;
+    Shutdown();
+    return Boot(m_Config);
+}
+
+NameId Runtime::InternName(std::string_view name)
+{
+    if (!IsOwner())
+        return 0;
+    return m_Reload ? m_Names->Find(name) : m_Names->Intern(name);
+}
+
+std::unique_ptr<NameTable> Runtime::CopyNamesForBoot() const
+{
+    auto names = std::make_unique<NameTable>();
+    for (NameId id = 1; id != 0; ++id)
+    {
+        const auto name = m_Names->GetName(id);
+        if (name.empty())
+            break;
+        names->Intern(name);
+    }
+    return names;
+}
+
+ProducerKey Runtime::NextControlProducer()
+{
+    // Each control gets its own deterministic lifecycle source in FIFO order.
+    return ProducerKey::Make(ProducerDomain::SystemLifecycle, ++m_ControlSequence, 1);
+}
+
+Handle Runtime::CreateEntity(HostType type, NameId script, std::uint32_t spawnFlags,
+    std::uint64_t hostUserData, std::uint32_t seed)
+{
+    if (!CanWrite() || script == 0 || m_Names->GetName(script).empty())
+        return {};
+    const auto handle = m_Handles.Allocate(type, hostUserData, script);
+    if (handle.IsZero())
+        return {};
+    const auto status = m_Inbound->QueueSpawn(handle, {script, spawnFlags, seed, 1}, NextControlProducer());
+    if (status == BufferStatus::Ok)
+    {
+        if (m_Config.DeterministicExecution)
+            m_EntityRngs.try_emplace(handle.GetEntityId(), seed);
+        if (m_DeterministicSim)
+            m_DeterministicSim->m_Entities.try_emplace(handle.GetEntityId());
+        return handle;
+    }
+    m_Handles.Destroy(handle);
+    RecordBufferFailure(status, "Could not queue EntitySpawned", true);
+    return {};
+}
+
+bool Runtime::CanDestroyEntity(Handle handle) const
+{
+    return CanWrite() && m_Handles.IsValidExact(handle);
+}
+
+bool Runtime::DestroyEntity(Handle handle, std::uint8_t reason)
+{
+    if (!CanDestroyEntity(handle))
+        return false;
+    const auto status = m_Inbound->QueueDespawn(handle, {reason}, NextControlProducer());
+    if (status == BufferStatus::Ok)
+    {
+        if (m_Config.DeterministicExecution)
+            ++m_PendingRngDespawns;
+        if (m_DeterministicSim)
+            m_DeterministicSim->m_Entities.erase(handle.GetEntityId());
+        return m_Handles.Destroy(handle);
+    }
+    RecordBufferFailure(status, "Could not queue EntityDespawned", true);
+    return false;
+}
+
+std::uint32_t Runtime::GetActiveActionToken(Handle handle) const
+{
+    if (!IsOwner() || m_State != RuntimeState::Running)
+        return 0;
+    const auto* slot = m_Handles.FindInFlight(handle);
+    return slot && !slot->bTerminalDeliveredToLuau && !slot->bCancelledByScript ? slot->ActiveToken : 0;
+}
+
+bool Runtime::DrainStagingForMigration()
+{
+    if (!CanWrite())
+        return false;
+    const auto status = DrainStaging();
+    if (status != BufferStatus::Ok && m_State != RuntimeState::Faulted)
+        RecordBufferFailure(status, "Could not drain staged inputs before Rebind", true);
+    return status == BufferStatus::Ok && m_State == RuntimeState::Running;
+}
+
+void Runtime::FaultExternal(const char* reason)
+{
+    if (IsOwner() && (m_State == RuntimeState::Running || m_State == RuntimeState::DebugPaused))
+    {
+        if (m_State == RuntimeState::DebugPaused && m_Phase == FramePhase::Preparing)
+            DiscardFrame();
+        Fault(reason ? reason : "External host fault");
+    }
+}
+
+bool Runtime::Rebind(Handle handle, HostType newHost, std::uint64_t newUserData,
+    Core::MigrationHandoffPolicy policy, Handle& outNewHandle, std::uint16_t& outNewEpoch,
+    ActionTicket& outNewTicket, bool& outIssuedNewTicket)
+{
+    outNewHandle = {};
+    outNewEpoch = 0;
+    outNewTicket = {};
+    outIssuedNewTicket = false;
+    if (!CanWrite() || !m_Handles.IsValidExact(handle) || newHost == HostType::Invalid ||
+        policy > Core::MigrationHandoffPolicy::Reemit)
+        return false;
+    if (!DrainStagingForMigration())
+        return false;
+    const auto previousEpoch = m_Handles.ResolveById(handle.GetEntityId()).HostEpoch;
+    const auto* slot = m_Handles.FindInFlight(handle);
+    const auto activeToken = slot->ActiveToken;
+    if (!m_DeterministicSim && policy == Core::MigrationHandoffPolicy::ContinueExisting && activeToken != 0 && !slot->bCompleted)
+    {
+        for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+        {
+            const auto& entry = m_Tickets[i];
+            if (entry.Status != LF_TICKET_OK || entry.HandedOff || entry.Ticket.Handle != handle ||
+                entry.Ticket.StartEpoch != slot->ActiveEpoch || entry.Ticket.Token != activeToken)
+                continue;
+            // BeginStep reserved the ticket but had yet to deliver the command.
+            policy = Core::MigrationHandoffPolicy::Reemit;
+            break;
+        }
+    }
+    MigrationResult migration;
+    const auto status = m_Inbound->Rebind(handle, newHost, newUserData, policy, migration, NextControlProducer());
+    if (status != BufferStatus::Ok)
+    {
+        RecordBufferFailure(status, "Could not queue HostMigrated", true);
+        return false;
+    }
+    outNewHandle = migration.NewHandle;
+    outNewEpoch = migration.NewEpoch;
+    outNewTicket = migration.ReplacementTicket;
+    outIssuedNewTicket = outNewTicket.Token != 0;
+    if (m_DeterministicSim)
+    {
+        auto& action = m_DeterministicSim->m_Entities.find(handle.GetEntityId())->second.Active;
+        if (outIssuedNewTicket && action.Ticket.Token == outNewTicket.Token)
+            action.Ticket = outNewTicket;
+        else
+            action = {};
+        // The replacement credential stays with the simulation authority.
+        outNewTicket = {};
+        outIssuedNewTicket = false;
+    }
+    if (m_ActiveDispatchTicket && m_ActiveDispatchTicket->Handle == handle &&
+        m_ActiveDispatchTicket->StartEpoch == previousEpoch && m_ActiveDispatchTicket->Token == activeToken)
+        *m_ActiveDispatchTicket = outNewTicket;
+    return true;
+}
+
+BufferStatus Runtime::WriteInboundRaw(std::uint16_t msgId, Handle target, const void* payload,
+    std::uint16_t size, ProducerKey producer)
+{
+    if (msgId == Core::Id::ActionDone)
+        return BufferStatus::ForbiddenMessage;
+    if (!CanWrite())
+        return BufferStatus::Busy;
+    const auto status = m_Inbound->WriteRaw(msgId, target, {static_cast<const std::uint8_t*>(payload), size}, producer);
+    const bool fatal = m_Config.DeterministicExecution &&
+        (status == BufferStatus::Overflow || status == BufferStatus::OutOfMemory);
+    RecordBufferFailure(status, "Deterministic inbound event exceeds input capacity", fatal);
+    return status;
+}
+
+BufferStatus Runtime::SubmitActionDone(const ActionTicket& ticket, Core::ActionResult result)
+{
+    if (!IsOwner())
+        return BufferStatus::Busy;
+    if (m_DeterministicSim)
+        return BufferStatus::ForbiddenMessage;
+    return SubmitActionDone(ticket, result, {});
+}
+
+BufferStatus Runtime::SubmitActionDone(const ActionTicket& ticket, Core::ActionResult result, ProducerKey producer)
+{
+    if (!CanWrite())
+        return BufferStatus::Busy;
+    if (result > Core::ActionResult::Interrupted)
+        return BufferStatus::InvalidArgument;
+    if (producer.LocalSeq == 0)
+        producer = NextControlProducer();
+    const auto status = m_Inbound->SubmitActionDone(ticket, result, producer);
+    if (status == BufferStatus::InvalidTicket)
+        ++m_Stats.GhostDrops;
+    else if (status != BufferStatus::Ok && status != BufferStatus::InvalidProducerKey)
+        RecordBufferFailure(status, "Could not queue authoritative ActionDone", true);
+    return status;
+}
+
+BufferStatus Runtime::DrainStaging()
+{
+    return m_Staging->Drain(this,
+        [](void* context, MessageView message, ProducerKey producer) {
+            return static_cast<Runtime*>(context)->WriteInboundRaw(message.MessageId, message.Target,
+                message.Payload, message.PayloadSize, producer);
+        },
+        [](void* context, ReceiptCandidate candidate) {
+            auto& runtime = *static_cast<Runtime*>(context);
+            if (runtime.m_DeterministicSim)
+                return BufferStatus::Ok; // Local worker completions have no authority in this mode.
+            if (runtime.m_Config.DeterministicExecution && candidate.Producer.LocalSeq == 0)
+                return BufferStatus::InvalidProducerKey;
+            const auto status = runtime.SubmitActionDone(candidate.Ticket, candidate.Result, candidate.Producer);
+            return status == BufferStatus::InvalidTicket ? BufferStatus::Ok : status;
+        });
+}
+
+bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destination) const
+{
+    const auto fields = m_HandleFields.find(message.MessageId);
+    if (fields == m_HandleFields.end())
+        return true;
+    if (destination)
+        std::memcpy(destination, message.Payload, message.PayloadSize);
+    for (const auto field : fields->second)
+    {
+        const auto wire = ReadUnaligned<Handle>(message.Payload + field.Offset);
+        const auto resolved = m_Handles.ResolveById(wire.GetEntityId()).Handle;
+        if ((field.Required || wire.GetEntityId() != 0) && resolved.IsZero())
+            return false;
+        if (destination)
+            std::memcpy(destination + field.Offset, &resolved, sizeof(resolved));
+    }
+    return true;
+}
+
+void Runtime::BuildTickets(std::uint32_t messageCount)
+{
+    if (messageCount > m_TicketCapacity)
+    {
+        const auto maxCount = static_cast<std::uint32_t>((m_Config.MaxBufferBytes - sizeof(FrameHeader)) /
+            sizeof(MessageHeader));
+        const auto capacity = std::clamp(m_TicketCapacity * 2, messageCount, maxCount);
+        std::unique_ptr<TicketEntry[]> tickets(new (std::nothrow) TicketEntry[capacity]);
+        if (!tickets)
+        {
+            Fault("Could not allocate outbound ticket table");
+            return;
+        }
+        m_Tickets = std::move(tickets);
+        m_TicketCapacity = capacity;
+    }
+    m_TicketCount = messageCount;
+    std::size_t offset = sizeof(FrameHeader);
+    MessageView message;
+    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+    {
+        auto& entry = m_Tickets[i];
+        entry = {};
+        entry.MessageOffset = static_cast<std::uint32_t>(offset);
+        m_Outbound->ReadNext(offset, message);
+        const auto* meta = m_Schema.FindMessageMeta(message.MessageId);
+        const auto subject = m_Handles.ResolveById(message.Target.GetEntityId());
+        entry.Target = subject.Handle;
+        const bool allowsZeroTarget = !meta->HasAsyncToken &&
+            (meta->Dispatch == DispatchMode::Range || IsDebugMessage(message.MessageId));
+        if (entry.Target.IsZero() && (!message.Target.IsZero() || !allowsZeroTarget))
+        {
+            ++m_Stats.GhostDrops;
+            continue;
+        }
+        if (!meta->HasAsyncToken)
+        {
+            if (ResolvePayload(message, nullptr))
+                entry.Status = LF_TICKET_NO_TICKET_VALID;
+            else
+                ++m_Stats.GhostDrops;
+            continue;
+        }
+        const auto token = ReadUnaligned<std::uint32_t>(message.Payload + meta->TokenOffset);
+        if (token == 0)
+            continue;
+        auto& slot = *m_Handles.FindInFlight(entry.Target);
+        // Action tokens progress monotonically, including wraparound from UINT32_MAX to 1.
+        const std::uint32_t advance = token - slot.ActiveToken;
+        if (slot.LastDispatchedEpoch == subject.HostEpoch && (advance == 0 || advance >= (1u << 31)))
+        {
+            entry.Status = LF_TICKET_DUPLICATE_SKIP;
+            continue;
+        }
+        slot = {token, entry.Target, subject.HostEpoch, subject.HostEpoch, false, false};
+        entry.Ticket = {m_RuntimeId, entry.Target, token, subject.HostEpoch, 0};
+        m_Inbound->AlignPendingMigration(entry.Target);
+        if (ResolvePayload(message, nullptr))
+            entry.Status = LF_TICKET_OK;
+        else
+        {
+            ++m_Stats.GhostDrops;
+            if (!m_DeterministicSim && SubmitActionDone(entry.Ticket, Core::ActionResult::Failed) != BufferStatus::Ok)
+                return;
+        }
+    }
+
+    // Only the final token for an entity owns its in-flight slot when the frame opens.
+    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+    {
+        auto& entry = m_Tickets[i];
+        if (entry.Status == LF_TICKET_OK && m_Handles.FindInFlight(entry.Target)->ActiveToken != entry.Ticket.Token)
+            entry.Status = LF_TICKET_INVALID;
+    }
+}
+
+BufferSlice Runtime::GetOutboundView() const
+{
+    return IsOwner() && m_State == RuntimeState::Running &&
+        (m_Phase == FramePhase::Ready || m_Phase == FramePhase::Dispatching) ? m_Outbound->View() : BufferSlice{};
+}
+
+BufferSlice Runtime::GetInboundView() const
+{
+    if (!GetOutboundView().Data)
+        return {};
+    const auto& storage = m_Inbound->FrontStorage();
+    return {storage.Data(), storage.Size()};
+}
+
+void Runtime::AdvanceDeterministicSim()
+{
+    if (!m_DeterministicSim)
+        return;
+    std::size_t offset = sizeof(FrameHeader);
+    MessageView message;
+    for (std::uint32_t i = 0; i < m_TicketCount && m_State == RuntimeState::Running; ++i)
+    {
+        m_Outbound->ReadNext(offset, message);
+        const auto& entry = m_Tickets[i];
+        if (entry.Status == LF_TICKET_OK || entry.Status == LF_TICKET_NO_TICKET_VALID)
+            m_DeterministicSim->Consume(message, entry.Target, entry.Status == LF_TICKET_OK ? &entry.Ticket : nullptr);
+        else if (entry.Ticket.Token != 0 && m_Handles.FindInFlight(entry.Target)->ActiveToken == entry.Ticket.Token)
+            SubmitActionDone(entry.Ticket, Core::ActionResult::Failed,
+                ProducerKey::Make(ProducerDomain::DeterministicSimEntity, entry.Target.GetEntityId(), 1));
+    }
+    if (m_State == RuntimeState::Running)
+        m_DeterministicSim->Advance(m_DeterministicDtMs);
+}
+
+std::uint32_t Runtime::GetOutboundCapacity() const
+{
+    return GetOutboundView().Data ? static_cast<std::uint32_t>(m_Outbound->Storage().Capacity()) : 0;
+}
+
+TicketAcquireStatus Runtime::AcquireActionTicket(std::uint32_t outboundMsgIndex, ActionTicket& outTicket)
+{
+    outTicket = {};
+    if (!GetOutboundView().Data || outboundMsgIndex >= m_TicketCount)
+        return LF_TICKET_INVALID;
+    auto& entry = m_Tickets[outboundMsgIndex];
+    const auto subject = m_Handles.ResolveById(entry.Target.GetEntityId());
+    if (!entry.Target.IsZero() && subject.Handle.IsZero())
+        return LF_TICKET_INVALID;
+    if (entry.Status != LF_TICKET_OK && entry.Status != LF_TICKET_NO_TICKET_VALID)
+        return entry.Status;
+    if (!m_DeterministicSim && entry.Status == LF_TICKET_OK &&
+        (entry.Ticket.Handle != subject.Handle || entry.Ticket.StartEpoch != subject.HostEpoch))
+        return LF_TICKET_INVALID;
+
+    auto offset = std::size_t{entry.MessageOffset};
+    MessageView message;
+    m_Outbound->ReadNext(offset, message);
+    if (!ResolvePayload(message, nullptr))
+    {
+        ++m_Stats.GhostDrops;
+        if (!m_DeterministicSim && entry.Status == LF_TICKET_OK && !entry.HandedOff)
+            SubmitActionDone(entry.Ticket, Core::ActionResult::Failed);
+        entry.Status = LF_TICKET_INVALID;
+        return LF_TICKET_INVALID;
+    }
+    if (entry.Status == LF_TICKET_OK)
+    {
+        if (m_DeterministicSim)
+            return LF_TICKET_NO_TICKET_VALID;
+        outTicket = entry.Ticket;
+        entry.HandedOff = true;
+    }
+    return entry.Status;
+}
+
+void Runtime::DispatchMessage(MessageView message, TicketEntry& entry)
+{
+    if (entry.Status != LF_TICKET_OK && entry.Status != LF_TICKET_NO_TICKET_VALID)
+        return;
+    const auto subject = m_Handles.ResolveById(entry.Target.GetEntityId());
+    const auto* ticket = !m_DeterministicSim && entry.Status == LF_TICKET_OK ? &entry.Ticket : nullptr;
+    if ((!entry.Target.IsZero() && subject.Handle.IsZero()) ||
+        (ticket && (ticket->Handle != subject.Handle || ticket->StartEpoch != subject.HostEpoch)))
+    {
+        ++m_Stats.GhostDrops;
+        return;
+    }
+    const auto* meta = m_Schema.FindMessageMeta(message.MessageId);
+    IBufferDispatcher* dispatcher = nullptr;
+    if (IsDebugMessage(message.MessageId))
+        dispatcher = m_DebugDispatcher;
+    else if (meta->Dispatch == DispatchMode::HostExecutor)
+        dispatcher = m_HostDispatchers[static_cast<std::uint8_t>(subject.Handle.GetHostType())];
+    else if (meta->Dispatch == DispatchMode::Range)
+    {
+        const auto position = std::lower_bound(m_RangeDispatchers.begin(), m_RangeDispatchers.end(), message.MessageId,
+            [](const Range& range, std::uint16_t id) { return range.Last < id; });
+        if (position != m_RangeDispatchers.end() && position->First <= message.MessageId)
+            dispatcher = position->Dispatcher;
+    }
+    bool accepted = false;
+    ActionTicket rejectionTicket = ticket ? *ticket : ActionTicket{};
+    if (dispatcher && m_HandleFields.contains(message.MessageId))
+    {
+        if (ResolvePayload(message, m_DispatchPayload.data()))
+            message.Payload = m_DispatchPayload.data();
+        else
+        {
+            ++m_Stats.GhostDrops;
+            dispatcher = nullptr;
+        }
+    }
+    if (dispatcher)
+    {
+        message.Target = subject.Handle;
+        entry.HandedOff = ticket != nullptr;
+        // Rebind can replace the rejection credential while this executor runs.
+        m_ActiveDispatchTicket = ticket ? &rejectionTicket : nullptr;
+        accepted = dispatcher->Dispatch(message, subject.Handle, ticket);
+        m_ActiveDispatchTicket = nullptr;
+    }
+    if (!accepted && rejectionTicket.Token != 0)
+        SubmitActionDone(rejectionTicket, Core::ActionResult::Failed);
+}
+
+void Runtime::NotifyOutbound()
+{
+    if (m_Config.OnOutboundReady && m_State == RuntimeState::Running)
+    {
+        const auto view = m_Outbound->View();
+        m_Config.OnOutboundReady(m_Config.UserData, view.Data, static_cast<std::uint32_t>(view.Size),
+            m_TicketCount, m_FrameIndex);
+    }
+}
+
+void Runtime::DispatchOutbound()
+{
+    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Ready || m_Dispatched)
+        return;
+    m_Phase = FramePhase::Dispatching;
+    m_Dispatched = true;
+    std::size_t offset = sizeof(FrameHeader);
+    MessageView message;
+    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+    {
+        if (m_State != RuntimeState::Running)
+            break;
+        m_Outbound->ReadNext(offset, message);
+        if (!m_Tickets[i].HandedOff)
+            DispatchMessage(message, m_Tickets[i]);
+    }
+    NotifyOutbound();
+    m_Phase = FramePhase::Ready;
+}
+
+StepResult Runtime::Step(double dt, std::uint32_t frameIndex)
+{
+    auto result = BeginStep(dt, frameIndex);
+    if (result.Status == StepStatus::Ok)
+    {
+        DispatchOutbound();
+        EndStep();
+        if (m_State == RuntimeState::Faulted)
+            return {StepStatus::Faulted};
+    }
+    return result;
+}
+}

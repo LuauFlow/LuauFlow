@@ -1,0 +1,160 @@
+--!strict
+-- Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+local Host = require("@luauflow/host")
+
+local Wire = {}
+local U32 = 4294967296
+local FIXED_LIMIT = 9007199254740992
+local HANDLE_LIMIT = 281474976710655
+local MAGIC = 0x4642464C
+local VERSION = 1
+local FRAME_SIZE = 32
+local MESSAGE_SIZE = 12
+
+export type Writer = {
+    buf: buffer,
+    cap: number,
+    cursor: number,
+    count: number,
+    grow: Host.Grow?,
+}
+
+function Wire.newWriter(grow: Host.Grow?): Writer
+    return { buf = buffer.create(0), cap = 0, cursor = FRAME_SIZE, count = 0, grow = grow }
+end
+
+local bindings = Host.bindings
+Wire.out = Wire.newWriter(if bindings then bindings.native.growOutbound else nil)
+Wire.FrameSize = FRAME_SIZE
+Wire.MessageSize = MESSAGE_SIZE
+
+function Wire.readBool(b: buffer, o: number): boolean
+    return buffer.readu8(b, o) ~= 0
+end
+
+function Wire.writeBool(b: buffer, o: number, value: boolean)
+    buffer.writeu8(b, o, if value then 1 else 0)
+end
+
+function Wire.readHandle(b: buffer, o: number): number
+    return buffer.readu32(b, o) + buffer.readu16(b, o + 4) * U32
+end
+
+function Wire.writeHandle(b: buffer, o: number, id: number)
+    assert(id >= 0 and id <= HANDLE_LIMIT and id == math.floor(id), "Invalid EntityId")
+    buffer.writeu32(b, o, id % U32)
+    buffer.writeu32(b, o + 4, math.floor(id / U32))
+end
+
+function Wire.readFixed(b: buffer, o: number): number
+    local lo = buffer.readu32(b, o)
+    local hi = buffer.readi32(b, o + 4)
+    assert((hi >= -0x00200000 and hi < 0x00200000) or (hi == 0x00200000 and lo == 0), "Fixed value out of range")
+    return hi * U32 + lo
+end
+
+function Wire.writeFixed(b: buffer, o: number, value: number)
+    assert(value >= -FIXED_LIMIT and value <= FIXED_LIMIT and value == math.floor(value), "Invalid fixed value")
+    if value == 0 then
+        value = 0
+    end
+    buffer.writeu32(b, o, value % U32)
+    buffer.writei32(b, o + 4, math.floor(value / U32))
+end
+
+function Wire.readVec3(b: buffer, o: number): vector
+    return vector.create(buffer.readf32(b, o), buffer.readf32(b, o + 4), buffer.readf32(b, o + 8))
+end
+
+function Wire.writeVec3(b: buffer, o: number, value: vector)
+    buffer.writef32(b, o, value.x)
+    buffer.writef32(b, o + 4, value.y)
+    buffer.writef32(b, o + 8, value.z)
+end
+
+function Wire.readFixedVec3(b: buffer, o: number): (number, number, number)
+    return Wire.readFixed(b, o), Wire.readFixed(b, o + 8), Wire.readFixed(b, o + 16)
+end
+
+function Wire.writeFixedVec3(b: buffer, o: number, x: number, y: number, z: number)
+    Wire.writeFixed(b, o, x)
+    Wire.writeFixed(b, o + 8, y)
+    Wire.writeFixed(b, o + 16, z)
+end
+
+function Wire.bind(w: Writer, b: buffer, lo: number, hi: number, frame: number, flags: number)
+    local cap = buffer.len(b)
+    assert(cap >= FRAME_SIZE, "Frame buffer is too small")
+    w.buf, w.cap, w.cursor, w.count = b, cap, FRAME_SIZE, 0
+    buffer.writeu32(b, 0, MAGIC)
+    buffer.writeu16(b, 4, VERSION)
+    buffer.writeu16(b, 6, flags)
+    buffer.writeu32(b, 8, lo)
+    buffer.writeu32(b, 12, hi)
+    buffer.writeu32(b, 16, frame)
+    buffer.writeu32(b, 28, 0)
+end
+
+function Wire.bindOutbound(b: buffer, lo: number, hi: number, frame: number)
+    Wire.bind(Wire.out, b, lo, hi, frame, 1)
+end
+
+function Wire.reserve(w: Writer, msgId: number, payloadSize: number, target: number): (buffer?, number)
+    local cursor = w.cursor
+    local offset = cursor + MESSAGE_SIZE
+    local required = offset + payloadSize
+    if required > w.cap then
+        local grow = w.grow
+        if not grow then
+            return nil, 0
+        end
+        local grown, cap = grow(cursor, required)
+        if not grown then
+            return nil, 0
+        end
+        assert(cap == buffer.len(grown) and cap >= required, "Invalid grown buffer")
+        w.buf, w.cap = grown, cap
+    end
+    local b = w.buf
+    buffer.writeu16(b, cursor, msgId)
+    buffer.writeu16(b, cursor + 2, payloadSize)
+    Wire.writeHandle(b, cursor + 4, target)
+    return b, offset
+end
+
+function Wire.commit(w: Writer, payloadSize: number)
+    w.cursor += MESSAGE_SIZE + payloadSize
+    w.count += 1
+end
+
+function Wire.finish(w: Writer): (number, number)
+    buffer.writeu32(w.buf, 20, w.count)
+    buffer.writeu32(w.buf, 24, w.cursor - FRAME_SIZE)
+    return w.cursor, w.count
+end
+
+function Wire.finishOutbound(): (number, number)
+    return Wire.finish(Wire.out)
+end
+
+function Wire.readFrame(b: buffer, direction: number, totalBytes: number?): (number, number, number, number, number)
+    local cap = buffer.len(b)
+    assert(cap >= FRAME_SIZE, "Truncated frame header")
+    local stop = FRAME_SIZE + buffer.readu32(b, 24)
+    assert(stop <= cap and (totalBytes == nil or totalBytes == stop), "Invalid frame length")
+    assert(buffer.readu32(b, 0) == MAGIC and buffer.readu16(b, 4) == VERSION, "Invalid frame format")
+    assert(bit32.band(buffer.readu16(b, 6), 1) == direction and buffer.readu32(b, 28) == 0, "Invalid frame direction or reserved bits")
+    local count = buffer.readu32(b, 20)
+    assert(count <= (stop - FRAME_SIZE) // MESSAGE_SIZE, "Invalid message count")
+    return count, stop, buffer.readu32(b, 8), buffer.readu32(b, 12), buffer.readu32(b, 16)
+end
+
+function Wire.readMessage(b: buffer, cursor: number, stop: number): (number, number, number, number, number)
+    local remaining = stop - cursor
+    assert(remaining >= MESSAGE_SIZE, "Truncated message header")
+    local size = buffer.readu16(b, cursor + 2)
+    assert(remaining - MESSAGE_SIZE >= size, "Truncated message payload")
+    return buffer.readu16(b, cursor), size, Wire.readHandle(b, cursor + 4), buffer.readu8(b, cursor + 11), cursor + MESSAGE_SIZE
+end
+
+return Wire

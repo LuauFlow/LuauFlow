@@ -1,0 +1,7 @@
+{
+    "languageMode": "strict",
+    "aliases": {
+        "luauflow": "Scripts/LuauFlow",
+        "luauflow-gen": "Scripts/Generated"
+    }
+}

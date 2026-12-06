@@ -1,0 +1,1769 @@
+// Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+#include "luauflow/runtime.hpp"
+
+#include "lua.h"
+#include "lualib.h"
+#include "luauflow_thirdparty_bridge.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+
+namespace lf
+{
+namespace
+{
+bool OwnsLiveFrameworkState(std::string_view path);
+
+struct WatchdogRecovery
+{
+    const Runtime* Owner;
+    lua_State* TimedOutThread = nullptr;
+    bool WindowUsed = false;
+};
+
+thread_local WatchdogRecovery* ActiveWatchdogRecovery = nullptr;
+
+bool ReadUInt(lua_State* state, int index, double limit, double& value)
+{
+    if (lua_type(state, index) != LUA_TNUMBER)
+        return false;
+    value = lua_tonumber(state, index);
+    return value >= 0 && value <= limit && std::floor(value) == value;
+}
+
+std::uint64_t ReadEntityId(lua_State* state, int index)
+{
+    if (lua_type(state, index) == LUA_TLIGHTUSERDATA)
+        return Handle{reinterpret_cast<std::uintptr_t>(lua_tolightuserdata(state, index))}.GetEntityId();
+    double id = 0;
+    return ReadUInt(state, index, static_cast<double>(Handle::EntityIdMask), id)
+        ? static_cast<std::uint64_t>(id) : 0;
+}
+
+const char* ErrorText(lua_State* state)
+{
+    return lua_gettop(state) > 0 && lua_type(state, -1) == LUA_TSTRING ?
+        lua_tostring(state, -1) : "Luau operation failed";
+}
+
+int DeterministicToString(lua_State* state)
+{
+    const auto type = lua_type(state, 1);
+    if (type != LUA_TNIL && type != LUA_TBOOLEAN && type != LUA_TNUMBER && type != LUA_TSTRING)
+        luaL_error(state, "Deterministic tostring accepts only scalar values");
+    luaL_tolstring(state, 1, nullptr);
+    return 1;
+}
+
+int DeterministicFormat(lua_State* state)
+{
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(state, 1, &length);
+    const std::string_view format(text, length);
+    const int arguments = lua_gettop(state);
+    int argument = 1;
+    for (auto i = format.find('%'); i != format.npos; i = format.find('%', i + 1))
+    {
+        ++i;
+        if (i < length && format[i] == '%')
+            continue;
+
+        const auto flagStart = i;
+        while (i < length && std::string_view("-+ #0").find(format[i]) != format.npos)
+            ++i;
+        const auto flags = format.substr(flagStart, i - flagStart);
+        const auto widthStart = i;
+        while (i < length && format[i] >= '0' && format[i] <= '9')
+            ++i;
+        const auto width = i - widthStart;
+        const bool hasPrecision = i < length && format[i] == '.';
+        std::size_t precision = 0;
+        if (hasPrecision)
+        {
+            const auto precisionStart = ++i;
+            while (i < length && format[i] >= '0' && format[i] <= '9')
+                ++i;
+            precision = i - precisionStart;
+        }
+        if (i == length || flags.size() > 5 || width > 2 || precision > 2)
+            luaL_error(state, "invalid deterministic string.format conversion");
+
+        const char conversion = format[i];
+        std::string_view allowedFlags;
+        switch (conversion)
+        {
+        case 's': case 'c': allowedFlags = "-"; break;
+        case 'd': case 'i': allowedFlags = "-+ 0"; break;
+        case 'u': allowedFlags = "-0"; break;
+        case 'x': case 'X': allowedFlags = "-#0"; break;
+        case 'q': break;
+        default: luaL_error(state, "unsupported deterministic string.format conversion");
+        }
+        if (flags.find_first_not_of(allowedFlags) != format.npos || (conversion == 'c' && hasPrecision) ||
+            (conversion == 'q' && (width != 0 || hasPrecision)))
+            luaL_error(state, "invalid modifiers for deterministic string.format conversion");
+        if (++argument > arguments)
+            luaL_argerror(state, argument, "missing string.format argument");
+        if (conversion == 's' || conversion == 'q')
+            continue;
+
+        // Upstream casts the number to an integer before formatting it.
+        if (lua_type(state, argument) != LUA_TNUMBER)
+            luaL_argerror(state, argument, "expected a number for deterministic string.format");
+        const double value = lua_tonumber(state, argument);
+        const double least = conversion == 'c' ? 0.0 : static_cast<double>(Fixed::MinRaw);
+        const double greatest = conversion == 'c' ? 255.0 : static_cast<double>(Fixed::MaxRaw);
+        if (!(value >= least && value <= greatest) || std::trunc(value) != value)
+            luaL_argerror(state, argument, "expected an integer in range for deterministic string.format");
+    }
+    luaL_checkstack(state, 1, "string.format");
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_insert(state, 1);
+    lua_call(state, arguments, 1);
+    return 1;
+}
+
+int DeterministicSetMetatable(lua_State* state)
+{
+    luaL_checktype(state, 1, LUA_TTABLE);
+    const bool hasMetatable = lua_type(state, 2) == LUA_TTABLE;
+    luaL_argexpected(state, hasMetatable || lua_isnil(state, 2), 2, "nil or table");
+    if (luaL_getmetafield(state, 1, "__metatable"))
+        luaL_error(state, "cannot change a protected metatable");
+    lua_settop(state, 2);
+    if (hasMetatable)
+    {
+        lua_pushliteral(state, "__mode");
+        lua_rawget(state, 2);
+        if (!lua_isnil(state, -1))
+            luaL_argerror(state, 2, "__mode is forbidden in deterministic metatables");
+        lua_pop(state, 1);
+    }
+    lua_pushvalue(state, 2);
+    lua_setmetatable(state, 1);
+    // The GC reads __mode during traversal, so an attached metatable must stay readonly.
+    if (hasMetatable)
+        lua_setreadonly(state, 2, true);
+    lua_settop(state, 1);
+    return 1;
+}
+
+void KeepFields(lua_State* state, int index, std::initializer_list<std::string_view> allowed)
+{
+    lua_pushnil(state);
+    while (lua_next(state, index))
+    {
+        lua_pop(state, 1);
+        const char* name = lua_type(state, -1) == LUA_TSTRING ? lua_tostring(state, -1) : nullptr;
+        if (!name || std::find(allowed.begin(), allowed.end(), name) == allowed.end())
+        {
+            lua_pushvalue(state, -1);
+            lua_pushnil(state);
+            lua_rawset(state, index);
+        }
+    }
+}
+
+void KeepLibraryFields(lua_State* state, const char* library, std::initializer_list<std::string_view> allowed)
+{
+    lua_getglobal(state, library);
+    KeepFields(state, lua_absindex(state, -1), allowed);
+    lua_pop(state, 1);
+}
+
+void InstallDeterministicLibraries(lua_State* state)
+{
+    KeepFields(state, LUA_GLOBALSINDEX, {
+        "_G", "_VERSION", "assert", "error", "getmetatable", "ipairs", "pcall", "rawequal",
+        "rawget", "rawlen", "rawset", "select", "setmetatable", "tonumber", "tostring",
+        "type", "typeof", "unpack", "xpcall", "bit32", "buffer", "coroutine", "debug",
+        "math", "string", "table", "utf8"
+    });
+    KeepLibraryFields(state, "math", {
+        "abs", "ceil", "clamp", "floor", "huge", "isfinite", "isinf", "isnan", "max", "min", "modf", "round", "sign"
+    });
+    KeepLibraryFields(state, "table", {
+        "clear", "clone", "concat", "create", "find", "foreachi", "freeze", "getn", "insert",
+        "isfrozen", "maxn", "move", "pack", "remove", "sort", "unpack"
+    });
+    KeepLibraryFields(state, "buffer", {
+        "copy", "create", "fill", "fromstring", "len", "readbits", "readi8", "readi16", "readi32",
+        "readstring", "readu8", "readu16", "readu32", "tostring", "writebits", "writei8", "writei16",
+        "writei32", "writestring", "writeu8", "writeu16", "writeu32"
+    });
+    KeepLibraryFields(state, "string", {
+        "byte", "char", "find", "format", "gmatch", "gsub", "len", "lower", "match", "rep",
+        "reverse", "split", "sub", "upper"
+    });
+    KeepLibraryFields(state, "debug", {"traceback"});
+    // Default reference formatting exposes a VM-local encoded pointer.
+    lua_pushcfunction(state, DeterministicToString, "tostring");
+    lua_setglobal(state, "tostring");
+    lua_pushcfunction(state, DeterministicSetMetatable, "setmetatable");
+    lua_setglobal(state, "setmetatable");
+    lua_getglobal(state, "string");
+    lua_getfield(state, -1, "format");
+    lua_pushcclosure(state, DeterministicFormat, "format", 1);
+    lua_setfield(state, -2, "format");
+    lua_pop(state, 1);
+}
+
+std::int64_t ReadFixed(lua_State* state, int index)
+{
+    const auto raw = lua_tonumber(state, index);
+    if (lua_type(state, index) != LUA_TNUMBER || !(raw >= Fixed::MinRaw && raw <= Fixed::MaxRaw) ||
+        std::trunc(raw) != raw)
+        luaL_argerror(state, index, "expected a fixed integer in [-2^53, 2^53]");
+    return static_cast<std::int64_t>(raw);
+}
+
+template<bool (*Op)(std::int64_t, std::int64_t, std::int64_t&)>
+int FixedBinary(lua_State* state)
+{
+    const auto a = ReadFixed(state, 1);
+    const auto b = ReadFixed(state, 2);
+    std::int64_t result = 0;
+    if (!Op(a, b, result))
+        luaL_error(state, "Fixed arithmetic overflow or division by zero");
+    lua_pushnumber(state, static_cast<double>(result));
+    return 1;
+}
+
+int FixedRoot(lua_State* state)
+{
+    std::int64_t result = 0;
+    if (!det::FixedSqrt(ReadFixed(state, 1), result))
+        luaL_error(state, "Fixed square root requires a nonnegative value");
+    lua_pushnumber(state, static_cast<double>(result));
+    return 1;
+}
+
+template<std::int64_t (*Op)(std::int64_t)>
+int FixedTrig(lua_State* state)
+{
+    lua_pushnumber(state, static_cast<double>(Op(ReadFixed(state, 1))));
+    return 1;
+}
+
+int FixedAngle(lua_State* state)
+{
+    const auto y = ReadFixed(state, 1);
+    const auto x = ReadFixed(state, 2);
+    lua_pushnumber(state, static_cast<double>(det::FixedAtan2(y, x)));
+    return 1;
+}
+
+bool IsLocalFileWithin(const std::filesystem::path& root, const std::filesystem::path& file)
+{
+    auto part = file.begin();
+    for (auto rootPart = root.begin(); rootPart != root.end(); ++rootPart, ++part)
+        if (part == file.end() || *rootPart != *part)
+            return false;
+    return part != file.end();
+}
+
+std::FILE* OpenScript(const std::string& base, const std::string& relative)
+{
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto root = fs::canonical(fs::path(std::u8string(base.begin(), base.end())), error);
+    if (error)
+        return nullptr;
+    const auto file = fs::canonical(root / fs::path(relative), error);
+    if (error || !IsLocalFileWithin(root, file) || !fs::is_regular_file(file, error) || error)
+        return nullptr;
+#ifdef _WIN32
+    std::FILE* stream = nullptr;
+    return _wfopen_s(&stream, file.c_str(), L"rb") == 0 ? stream : nullptr;
+#else
+    return std::fopen(file.c_str(), "rb");
+#endif
+}
+}
+
+struct Runtime::ModuleLoad
+{
+    Runtime& Owner;
+    Module& Script;
+    std::uint8_t* Bytes = nullptr;
+    std::size_t Size = 0;
+    char* Compiled = nullptr;
+    bool Native = false;
+};
+
+struct Runtime::Reload
+{
+    NameTable Names;
+    HotReloadResult& Result;
+    std::map<std::string, Module, std::less<>> Modules;
+    std::vector<std::string> LoadOrder;
+    std::string Error;
+    bool Failed = false;
+};
+
+struct Runtime::ReloadCall
+{
+    Runtime& Owner;
+    const char* Hook;
+    bool Prepare = false;
+};
+
+Runtime& Runtime::FromVm(lua_State* state)
+{
+    return *static_cast<Runtime*>(lua_callbacks(state)->userdata);
+}
+
+void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, std::size_t newSize)
+{
+    auto& runtime = *static_cast<Runtime*>(context);
+    auto& stats = runtime.m_Stats;
+    const auto& config = runtime.m_Config;
+    const std::size_t previous = ptr ? oldSize : 0;
+    const std::uint64_t base = stats.VMBytes - previous;
+    if (newSize == 0)
+    {
+        if (config.Alloc)
+            config.Alloc(config.UserData, ptr, previous, 0);
+        else
+            std::free(ptr);
+        stats.VMBytes = base;
+        return nullptr;
+    }
+    const auto limit = std::uint64_t{config.MaxVMMemoryMB} * 1024 * 1024;
+    if (newSize > limit || base > limit - newSize)
+    {
+        ++stats.AllocationFailures;
+        return nullptr;
+    }
+    void* result = config.Alloc ? config.Alloc(config.UserData, ptr, previous, newSize) : std::realloc(ptr, newSize);
+    if (!result)
+    {
+        ++stats.AllocationFailures;
+        return nullptr;
+    }
+    stats.VMBytes = base + newSize;
+    if (newSize > previous)
+        stats.AllocatedBytes += newSize - previous;
+    if (stats.VMBytes > stats.PeakVMBytes)
+        stats.PeakVMBytes = stats.VMBytes;
+    return result;
+}
+
+void Runtime::Panic(lua_State* state, int)
+{
+    FromVm(state).Log(LogLevel::Fatal, ErrorText(state));
+}
+
+void Runtime::Interrupt(lua_State* state, int gc)
+{
+    auto& runtime = FromVm(state);
+    if (gc >= 0)
+        return;
+    if (runtime.m_Config.DeterministicExecution)
+    {
+        // Luau invokes this at interpreter safepoints. GC interrupts carry a nonnegative state.
+        const auto limit = runtime.m_Config.MaxDeterministicInstructions;
+        if (runtime.m_DeterministicInterrupts == limit)
+        {
+            runtime.m_DeterministicBudgetExceeded = true;
+            luaL_error(state, "LuauFlow deterministic instruction budget exceeded");
+        }
+        ++runtime.m_DeterministicInterrupts;
+        return;
+    }
+    if (!runtime.m_WatchdogActive)
+        return;
+
+    auto* recovery = ActiveWatchdogRecovery;
+    if (recovery && recovery->Owner != &runtime)
+        recovery = nullptr;
+    const auto now = Clock::now();
+    if (now >= runtime.m_Deadline || (recovery && recovery->TimedOutThread == state))
+    {
+        if (recovery && !recovery->WindowUsed && state != runtime.m_StepThread)
+        {
+            // Give the StepThread one bounded window to isolate the child.
+            // The same child stays over budget if it catches the error.
+            recovery->TimedOutThread = state;
+            recovery->WindowUsed = true;
+            runtime.m_Deadline = now + std::chrono::milliseconds(runtime.m_Config.WatchdogMs);
+        }
+        luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
+    }
+}
+
+int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void* context, std::string* error)
+{
+    if (!lua_checkstack(state, 2))
+    {
+        if (error && error->empty())
+            *error = "Could not reserve stack space for protected Luau call";
+        Log(LogLevel::Error, "Could not reserve stack space for protected Luau call");
+        return LUA_ERRMEM;
+    }
+    const int top = lua_gettop(state);
+    LuauProtectedOperation operation{fn, context};
+    lua_getref(state, m_TrampolineRef);
+    lua_pushlightuserdata(state, &operation);
+    const int status = lua_pcall(state, 1, 0, 0);
+    if (status != LUA_OK)
+    {
+        if (error && error->empty())
+            *error = ErrorText(state);
+        Log(LogLevel::Error, ErrorText(state));
+    }
+    lua_settop(state, top);
+    return status;
+}
+
+bool Runtime::BootVm()
+{
+    m_Lua = lua_newstate(AllocTrampoline, this);
+    if (!m_Lua)
+    {
+        Log(LogLevel::Error, "Luau VM allocation failed");
+        return false;
+    }
+    auto* callbacks = lua_callbacks(m_Lua);
+    callbacks->userdata = this;
+    callbacks->panic = Panic;
+    // WP-4 installs the same reusable trampoline also used by RawBuffer growth.
+    m_TrampolineRef = CreateLuauProtectedTrampoline(m_Lua);
+    if (m_TrampolineRef <= LUA_REFNIL)
+    {
+        Log(LogLevel::Error, "Luau protected trampoline allocation failed");
+        return false;
+    }
+    if (ProtectedCall(m_Lua, SetupVm, this) != LUA_OK)
+        return false;
+    if (m_Inbound->FrontStorage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok ||
+        m_Outbound->Storage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok)
+    {
+        Log(LogLevel::Error, "Luau frame buffer allocation failed");
+        return false;
+    }
+    if (!m_Config.DeterministicExecution && callbacks->interrupt)
+    {
+        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
+        m_WatchdogActive = true;
+    }
+    const bool ready = ProtectedCall(m_Lua, LoadEntry, this) == LUA_OK &&
+        ProtectedCall(m_Lua, CreateStepThread, this) == LUA_OK;
+    m_WatchdogActive = false;
+    if (m_DeterministicBudgetExceeded)
+        Log(LogLevel::Error, "LuauFlow deterministic instruction budget exceeded during Boot");
+    return ready && !m_DeterministicBudgetExceeded;
+}
+
+void Runtime::SetupVm(lua_State* state, void* context)
+{
+    auto& runtime = *static_cast<Runtime*>(context);
+    luaL_openlibs(state);
+    if (runtime.m_Config.DeterministicExecution)
+        InstallDeterministicLibraries(state);
+    InstallBindings(state, runtime);
+    luaL_sandbox(state);
+    lua_pushvalue(state, LUA_GLOBALSINDEX);
+    runtime.m_GlobalsRef = lua_ref(state, -1);
+    lua_pop(state, 1);
+    if (!runtime.m_Config.DeterministicExecution && runtime.m_Config.EnableNativeCodegen && luauflow_codegen_supported())
+    {
+        runtime.m_Codegen = luauflow_codegen_create_safe(state) == LUAUFLOW_THIRDPARTY_OK;
+        if (!runtime.m_Codegen)
+            runtime.Log(LogLevel::Warning, "Luau CodeGen initialization failed");
+    }
+    if (runtime.m_Config.DeterministicExecution)
+    {
+        if (runtime.m_Config.MaxDeterministicInstructions != 0)
+            lua_callbacks(state)->interrupt = Interrupt;
+    }
+    else if (runtime.m_Config.WatchdogMs != 0)
+    {
+        auto* callbacks = lua_callbacks(state);
+        callbacks->interrupt = Interrupt;
+        callbacks->userthread = [](lua_State* parent, lua_State* child) {
+            // GC can recycle the child's address before the StepThread yields.
+            auto* recovery = ActiveWatchdogRecovery;
+            if (!parent && recovery && recovery->TimedOutThread == child)
+                recovery->TimedOutThread = nullptr;
+        };
+    }
+}
+
+void Runtime::CloseVm()
+{
+    CloseDebugger();
+    if (m_Lua)
+        lua_close(m_Lua);
+    m_Lua = nullptr;
+    m_StepThread = nullptr;
+    m_TrampolineRef = m_GlobalsRef = m_EntryRef = m_StepThreadRef = LUA_NOREF;
+    m_Modules.clear();
+    m_Codegen = m_WatchdogActive = false;
+    m_DebugOutputEnabled = false;
+}
+
+std::string Runtime::NormalizeModule(std::string_view request, std::string_view importer) const
+{
+    if (request.empty() || request.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.@/") != std::string_view::npos)
+        return {};
+    std::string path;
+    if (request.starts_with('@'))
+        path = request;
+    else if (!importer.empty() && (request.starts_with("./") || request.starts_with("../")))
+    {
+        path = importer.substr(0, importer.rfind('/') + 1);
+        path += request;
+    }
+    else
+        return {};
+
+    const auto start = path.find('/');
+    if (start == std::string::npos || !m_Roots.contains(std::string_view(path).substr(1, start - 1)))
+        return {};
+    std::string canonical = path.substr(0, start);
+    const auto rootLength = canonical.size();
+    std::string_view remaining(path.data() + start + 1, path.size() - start - 1);
+    while (!remaining.empty())
+    {
+        const auto slash = remaining.find('/');
+        const auto part = remaining.substr(0, slash);
+        if (part == "..")
+        {
+            if (canonical.size() == rootLength)
+                return {};
+            canonical.resize(canonical.rfind('/'));
+        }
+        else if (part != ".")
+        {
+            if (part.empty() || part.back() == '.' || part.find('@') != std::string_view::npos)
+                return {};
+            canonical += '/';
+            canonical += part;
+        }
+        if (slash == std::string_view::npos)
+            break;
+        remaining.remove_prefix(slash + 1);
+        if (remaining.empty())
+            return {};
+    }
+    if (canonical.ends_with(".luauc"))
+        canonical.resize(canonical.size() - 6);
+    else if (canonical.ends_with(".luau"))
+        canonical.resize(canonical.size() - 5);
+    if (canonical.size() <= rootLength + 1 || canonical.back() == '/' || canonical.back() == '.')
+        return {};
+    return canonical;
+}
+
+Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request, std::string_view importer)
+{
+    const auto canonical = NormalizeModule(request, importer);
+    if (canonical.empty())
+        return nullptr;
+    const auto live = m_Modules.find(canonical);
+    if (m_Reload)
+    {
+        if (live == m_Modules.end() && OwnsLiveFrameworkState(canonical))
+        {
+            m_Reload->Failed = true;
+            if (m_Reload->Error.empty())
+                m_Reload->Error = canonical + ": restart PIE to initialize this framework module";
+            return nullptr;
+        }
+        auto candidate = m_Reload->Modules.find(canonical);
+        if (candidate != m_Reload->Modules.end() || live == m_Modules.end())
+        {
+            if (candidate == m_Reload->Modules.end())
+                candidate = m_Reload->Modules.try_emplace(canonical, Module{canonical}).first;
+            auto& module = candidate->second;
+            if (!module.Rejected && !LoadModule(caller, module))
+            {
+                m_Reload->Failed = true;
+                return nullptr;
+            }
+            if (!module.Rejected)
+                return &module;
+        }
+        return live != m_Modules.end() ? &live->second : nullptr;
+    }
+
+    const auto [position, inserted] = m_Modules.try_emplace(canonical, Module{canonical});
+    if (LoadModule(caller, position->second))
+        return &position->second;
+    if (inserted)
+        m_Modules.erase(position);
+    return nullptr;
+}
+
+Runtime::FileStatus Runtime::ReadScriptFile(
+    const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes, std::size_t& size)
+{
+    if (m_Config.ReadScript)
+    {
+        std::uint8_t* data = nullptr;
+        VfsFreeFn release = nullptr;
+        const bool found = m_Config.ReadScript(m_Config.UserData, virtualPath.c_str(), &data, &size, &bytecode, &release);
+        // A VFS can reuse its storage on the next call, including a nested require.
+        if (found && (data || size == 0))
+        {
+            bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
+            if (bytes && size != 0)
+                std::memcpy(bytes, data, size);
+        }
+        if (data && release)
+            release(m_Config.UserData, data);
+        return !found ? FileStatus::Missing : bytes ? FileStatus::Found : FileStatus::Failed;
+    }
+
+    const auto slash = virtualPath.find('/');
+    const auto& root = m_Roots.find(virtualPath.substr(1, slash - 1))->second;
+    std::FILE* file = OpenScript(root, virtualPath.substr(slash + 1));
+    if (!file)
+        return FileStatus::Missing;
+    const auto length = std::fseek(file, 0, SEEK_END) == 0 ? std::ftell(file) : -1L;
+    if (length >= 0 && std::fseek(file, 0, SEEK_SET) == 0)
+    {
+        size = static_cast<std::size_t>(length);
+        bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
+        if (bytes && std::fread(bytes, 1, size, file) != size)
+        {
+            std::free(bytes);
+            bytes = nullptr;
+        }
+    }
+    std::fclose(file);
+    return bytes ? FileStatus::Found : FileStatus::Failed;
+}
+
+bool Runtime::LoadDeterministicManifest()
+{
+    if (m_ManifestInjected)
+        return true;
+    bool bytecode = false;
+    std::uint8_t* bytes = nullptr;
+    std::size_t size = 0;
+    const auto status = ReadScriptFile("@luauflow-gen/det_verified.manifest", bytecode, bytes, size);
+    std::string error;
+    const auto text = bytes ? std::string_view(reinterpret_cast<const char*>(bytes), size) : std::string_view{};
+    const bool valid = status != FileStatus::Failed && (status == FileStatus::Missing || !bytecode) &&
+        m_DeterministicManifest.Parse(text, error);
+    std::free(bytes);
+    if (!error.empty())
+        Log(LogLevel::Error, error.c_str());
+    return valid;
+}
+
+bool Runtime::ReadModule(ModuleLoad& load)
+{
+    bool bytecode = !m_Reload;
+    auto virtualPath = load.Script.Path + (bytecode ? ".luauc" : ".luau");
+    auto read = ReadScriptFile(virtualPath, bytecode, load.Bytes, load.Size);
+    if (read == FileStatus::Missing && !m_Reload && !m_Config.BytecodeOnly)
+    {
+        bytecode = false;
+        virtualPath = load.Script.Path + ".luau";
+        read = ReadScriptFile(virtualPath, bytecode, load.Bytes, load.Size);
+    }
+    if (read != FileStatus::Found || (m_Reload && bytecode))
+    {
+        if (m_Reload && m_Reload->Error.empty())
+            m_Reload->Error = virtualPath + ": unable to read reload source";
+        return false;
+    }
+
+    const bool deterministic = m_Config.DeterministicExecution;
+    std::string error;
+    if ((deterministic || m_Config.BytecodeOnly) && bytecode != virtualPath.ends_with(".luauc"))
+    {
+        error = virtualPath + ": VFS bytecode flag does not match the file extension";
+        Log(LogLevel::Error, error.c_str());
+        return false;
+    }
+    if (bytecode)
+    {
+        if (deterministic && m_ValidateDeterministicScript)
+        {
+            error = virtualPath + ": deterministic bytecode cannot run the registered script validator without source";
+            Log(LogLevel::Error, error.c_str());
+            return false;
+        }
+        load.Native = true;
+        if (!deterministic || m_DeterministicManifest.Verify(virtualPath, {load.Bytes, load.Size}, error))
+            return true;
+        Log(LogLevel::Error, error.c_str());
+        return false;
+    }
+
+    const std::string_view source(reinterpret_cast<const char*>(load.Bytes), load.Size);
+    if (deterministic)
+    {
+        if (!det::ValidateSource(virtualPath, source, error))
+        {
+            Log(LogLevel::Error, error.c_str());
+            return false;
+        }
+        if (m_ValidateDeterministicScript &&
+            !m_ValidateDeterministicScript(m_ScriptValidatorData, virtualPath.c_str(), source.data(), source.size()))
+        {
+            error = virtualPath + ": script failed deterministic AST validation by the registered validator";
+            Log(LogLevel::Error, error.c_str());
+            return false;
+        }
+    }
+    load.Native = !deterministic &&
+        (source.starts_with("--!native") || source.find("\n--!native") != std::string_view::npos);
+    const auto status = deterministic
+        ? luauflow_compile_deterministic_safe(source.data(), source.size(), &load.Compiled, &load.Size)
+        : [&] {
+            const LuauFlowCompileOptions debugOptions{1, 2, 0, 0};
+            return luauflow_compile_safe(source.data(), source.size(), m_Config.EnableDebugger ? &debugOptions : nullptr,
+                &load.Compiled, &load.Size);
+        }();
+    if (status == LUAUFLOW_THIRDPARTY_OK)
+        return true;
+    error = load.Compiled ? virtualPath + std::string(load.Compiled, load.Size)
+                          : virtualPath + ": compiler failed to produce bytecode";
+    Log(LogLevel::Error, error.c_str());
+    if (m_Reload && m_Reload->Error.empty())
+        m_Reload->Error = std::move(error);
+    return false;
+}
+
+bool Runtime::LoadModule(lua_State* caller, Module& module)
+{
+    if (module.Loading)
+    {
+        if (m_Reload && m_Reload->Error.empty())
+            m_Reload->Error = module.Path + ": circular script require";
+        Log(LogLevel::Error, "Circular script require");
+        return false;
+    }
+    if (module.Reference > LUA_REFNIL)
+        return true;
+    // Each module runs on a new VM thread, so Luau's per-thread C call limit
+    // does not cover recursion across modules.
+    if (m_ModuleLoadDepth >= 64)
+    {
+        if (m_Reload && m_Reload->Error.empty())
+            m_Reload->Error = module.Path + ": maximum script require depth exceeded";
+        Log(LogLevel::Error, "Maximum script require depth exceeded");
+        return false;
+    }
+    ModuleLoad load{*this, module};
+    bool loaded = false;
+    if (ReadModule(load))
+    {
+        module.Loading = true;
+        ++m_ModuleLoadDepth;
+        Module* previous = m_ExecutingModule;
+        m_ExecutingModule = &module;
+        loaded = ProtectedCall(caller, CreateModuleThread, &load, m_Reload ? &m_Reload->Error : nullptr) == LUA_OK;
+        m_ExecutingModule = previous;
+        --m_ModuleLoadDepth;
+        module.Loading = false;
+    }
+    else
+        Log(LogLevel::Error, module.Path.c_str());
+    if (!loaded)
+        ReleaseModuleReferences(module);
+    luauflow_free_buffer(load.Compiled);
+    std::free(load.Bytes);
+    if (m_Reload && loaded && !module.Rejected)
+        m_Reload->LoadOrder.push_back(module.Path);
+    return loaded;
+}
+
+void Runtime::CreateModuleThread(lua_State* state, void* context)
+{
+    auto& load = *static_cast<ModuleLoad*>(context);
+    lua_State* thread = lua_newthread(state);
+    if (load.Owner.ProtectedCall(thread, ExecuteModule, context, load.Owner.m_Reload ? &load.Owner.m_Reload->Error : nullptr) != LUA_OK)
+        luaL_error(state, "Module failed: %s", load.Script.Path.c_str());
+    lua_pop(state, 1);
+}
+
+void Runtime::ExecuteModule(lua_State* state, void* context)
+{
+    auto& load = *static_cast<ModuleLoad*>(context);
+    lua_getref(state, load.Owner.m_GlobalsRef);
+    lua_replace(state, LUA_GLOBALSINDEX);
+    luaL_sandboxthread(state);
+    lua_pushlstring(state, load.Script.Path.data(), load.Script.Path.size());
+    lua_pushcclosure(state, Require, "require", 1);
+    lua_setglobal(state, "require");
+    lua_setreadonly(state, LUA_GLOBALSINDEX, true);
+
+    const char* bytes = load.Compiled ? load.Compiled : reinterpret_cast<const char*>(load.Bytes);
+    if (luau_load(state, load.Script.Path.c_str(), bytes, load.Size, 0) != LUA_OK)
+        lua_error(state);
+    if (load.Owner.m_Config.EnableDebugger && !load.Owner.m_Config.DeterministicExecution)
+    {
+        load.Script.DebugClosure = lua_ref(state, -1);
+        if (load.Owner.m_DebuggerAttached && !load.Owner.m_Reload)
+            load.Owner.ApplyDebugBreakpoints(state, load.Script, -1, true);
+    }
+    if (load.Native && load.Owner.m_Codegen && !load.Owner.m_DebuggerAttached &&
+        luauflow_codegen_compile_safe(state, -1) != LUAUFLOW_THIRDPARTY_OK)
+        load.Owner.Log(LogLevel::Warning, "Luau CodeGen compilation failed");
+    lua_call(state, 0, 1);
+    if (lua_isnil(state, -1))
+        luaL_error(state, "Module must return a non-nil value");
+    if (load.Owner.m_Reload && load.Script.Path.ends_with(".buffer.gen"))
+    {
+        auto& schema = load.Owner.m_Schema;
+        bool valid = false;
+        if (lua_istable(state, -1))
+        {
+            lua_rawgetfield(state, -1, "Module");
+            const char* name = lua_type(state, -1) == LUA_TSTRING ? lua_tostring(state, -1) : nullptr;
+            lua_rawgetfield(state, -2, "SchemaHashLo");
+            lua_rawgetfield(state, -3, "SchemaHashHi");
+            double lo = 0, hi = 0;
+            if (name && ReadUInt(state, -2, UINT32_MAX, lo) && ReadUInt(state, -1, UINT32_MAX, hi))
+            {
+                const auto hash = (static_cast<std::uint64_t>(hi) << 32) | static_cast<std::uint64_t>(lo);
+                for (std::size_t i = 0; i < schema.GetModuleCount(); ++i)
+                {
+                    const auto entry = schema.GetModule(i);
+                    valid |= entry.Name == name && entry.Hash == hash;
+                }
+            }
+            int previousRef = LUA_NOREF;
+            if (const auto previous = load.Owner.m_Modules.find(load.Script.Path); previous != load.Owner.m_Modules.end())
+                previousRef = previous->second.Reference;
+            if (valid && previousRef > LUA_REFNIL)
+            {
+                lua_getref(state, previousRef);
+                if (lua_istable(state, -1))
+                {
+                    lua_rawgetfield(state, -1, "Module");
+                    valid = lua_rawequal(state, -1, -5) != 0;
+                    lua_pop(state, 1);
+                }
+                lua_pop(state, 1);
+            }
+            lua_pop(state, 3);
+        }
+        if (!valid)
+        {
+            load.Script.Rejected = true;
+            auto& diagnostic = load.Owner.m_Reload->Result.Diagnostics.emplace_back(
+                load.Script.Path + ": SchemaHash mismatch with the enabled C++ schema; previous module retained");
+            load.Owner.Log(LogLevel::Warning, diagnostic.c_str());
+            return;
+        }
+    }
+    load.Script.Reference = lua_ref(state, -1);
+    lua_pop(state, 1);
+}
+
+int Runtime::Require(lua_State* state)
+{
+    std::size_t length = 0;
+    const char* request = luaL_checklstring(state, 1, &length);
+    std::size_t importerLength = 0;
+    const char* importer = lua_tolstring(state, lua_upvalueindex(1), &importerLength);
+    auto& runtime = FromVm(state);
+    auto* module = runtime.FindModule(state, {request, length},
+        importer ? std::string_view(importer, importerLength) : std::string_view{});
+    if (!module)
+        luaL_error(state, "Unable to require module '%s'", request);
+    if (runtime.m_ExecutingModule &&
+        (runtime.m_Reload || (importer && runtime.m_ExecutingModule->Path == importer)))
+    {
+        // A candidate can require through a function from a live module. The
+        // candidate's result still depends on the resolved module.
+        runtime.m_ExecutingModule->Dependencies.insert(module->Path);
+    }
+    else if (importer && !runtime.m_Reload)
+    {
+        const auto source = runtime.m_Modules.find(importer);
+        if (source != runtime.m_Modules.end())
+            source->second.Dependencies.insert(module->Path);
+    }
+    lua_getref(state, module->Reference);
+    return 1;
+}
+
+void Runtime::VerifyModuleHashes(lua_State* state, int index)
+{
+    if (!lua_istable(state, index))
+        luaL_error(state, "Entry module must return a schemaHashes table");
+    const int hashes = lua_absindex(state, index);
+    for (std::size_t i = 0; i < m_Schema.GetModuleCount(); ++i)
+    {
+        const auto module = m_Schema.GetModule(i);
+        lua_pushlstring(state, module.Name.data(), module.Name.size());
+        lua_rawget(state, hashes);
+        if (!lua_istable(state, -1))
+            luaL_error(state, "Missing SchemaHash for %s", module.Name.data());
+        lua_pushliteral(state, "SchemaHashLo");
+        lua_rawget(state, -2);
+        lua_pushliteral(state, "SchemaHashHi");
+        lua_rawget(state, -3);
+        double lo = 0, hi = 0;
+        if (!ReadUInt(state, -2, UINT32_MAX, lo) || !ReadUInt(state, -1, UINT32_MAX, hi))
+            luaL_error(state, "Malformed SchemaHash for %s", module.Name.data());
+        const auto actual = (static_cast<std::uint64_t>(hi) << 32) | static_cast<std::uint64_t>(lo);
+        if (actual != module.Hash)
+        {
+            char diagnostic[192];
+            std::snprintf(diagnostic, sizeof(diagnostic), "SchemaHash mismatch for %s, expected %016llX, got %016llX",
+                module.Name.data(), static_cast<unsigned long long>(module.Hash), static_cast<unsigned long long>(actual));
+            luaL_error(state, "%s", diagnostic);
+        }
+        lua_pop(state, 3);
+    }
+    std::size_t count = 0;
+    lua_pushnil(state);
+    while (lua_next(state, hashes))
+    {
+        ++count;
+        lua_pop(state, 1);
+    }
+    if (count != m_Schema.GetModuleCount())
+        luaL_error(state, "Entry returned SchemaHashes for modules not enabled in this Runtime");
+}
+
+namespace
+{
+// These modules own live registries, hooks, queues or the running step loop.
+// Hold their identity across project and stateless-library reloads.
+bool OwnsLiveFrameworkState(std::string_view path)
+{
+    constexpr std::string_view modules[] = {
+        "@luauflow/boot", "@luauflow/step", "@luauflow/core", "@luauflow/entity", "@luauflow/hfsm",
+        "@luauflow/actions", "@luauflow/scheduler", "@luauflow/clock", "@luauflow/debug", "@luauflow/host", "@luauflow/inbound",
+        "@luauflow/presentation", "@luauflow/schema", "@luauflow/timer", "@luauflow/wire"
+    };
+    return std::ranges::find(modules, path) != std::end(modules);
+}
+}
+
+void Runtime::CallReloadHook(lua_State* state, void* context)
+{
+    auto& call = *static_cast<ReloadCall*>(context);
+    auto& reload = *call.Owner.m_Reload;
+    auto framework = call.Owner.m_Modules.find("@luauflow/step");
+    if (framework == call.Owner.m_Modules.end())
+        framework = call.Owner.m_Modules.find("@luauflow/hfsm");
+    if (framework == call.Owner.m_Modules.end())
+        return;
+    lua_getref(state, framework->second.Reference);
+    lua_rawgetfield(state, -1, call.Hook);
+    if (!call.Prepare)
+    {
+        lua_call(state, 0, 0);
+        return;
+    }
+    lua_newtable(state);
+    lua_newtable(state);
+    lua_newtable(state);
+    int protocolCount = 0;
+    for (std::size_t i = 0; i < reload.LoadOrder.size(); ++i)
+    {
+        const auto& path = reload.LoadOrder[i];
+        lua_pushlstring(state, path.data(), path.size());
+        lua_pushboolean(state, true);
+        lua_rawset(state, -5);
+        const int newRef = reload.Modules.find(path)->second.Reference;
+        if (path.ends_with(".buffer.gen"))
+        {
+            lua_getref(state, newRef);
+            lua_rawseti(state, -2, ++protocolCount);
+        }
+        int oldRef = LUA_NOREF;
+        if (const auto old = call.Owner.m_Modules.find(path); old != call.Owner.m_Modules.end())
+            oldRef = old->second.Reference;
+        if (oldRef > LUA_REFNIL)
+        {
+            lua_getref(state, oldRef);
+            if (lua_istable(state, -1))
+            {
+                lua_getref(state, newRef);
+                lua_rawset(state, -4);
+            }
+            else
+                lua_pop(state, 1);
+        }
+    }
+    lua_call(state, 3, 1);
+    reload.Result.MigratedEntities = static_cast<std::size_t>(lua_tonumber(state, -1));
+}
+
+HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModules, HotReloadResult& result)
+{
+    result = {};
+    const auto started = Clock::now();
+    const auto finish = [&](HotReloadStatus status) {
+        result.ElapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
+        return result.Status = status;
+    };
+    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle || m_Reload)
+        return finish(HotReloadStatus::InvalidState);
+    if (m_Config.DeterministicExecution)
+    {
+        result.Diagnostics.emplace_back("Hot reload is disabled in deterministic execution");
+        return finish(HotReloadStatus::DisabledInDeterministic);
+    }
+
+    std::set<std::string, std::less<>> changed;
+    for (const auto request : changedModules)
+    {
+        auto path = NormalizeModule(request, {});
+        if (path.empty())
+        {
+            result.Diagnostics.emplace_back(std::string(request) + ": invalid script path");
+            return finish(HotReloadStatus::Failed);
+        }
+        if (OwnsLiveFrameworkState(path))
+        {
+            result.Diagnostics.emplace_back(path + ": restart PIE to reload this live framework module");
+            return finish(HotReloadStatus::RestartRequired);
+        }
+        if (m_Modules.contains(path))
+            changed.insert(std::move(path));
+    }
+    if (changed.empty())
+        return finish(HotReloadStatus::Ok);
+
+    Reload reload{m_Names->CreateCandidate(), result, {}, {}, {}};
+    m_Reload = &reload;
+    m_Phase = FramePhase::Ending;
+    m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
+    m_WatchdogActive = lua_callbacks(m_Lua)->interrupt != nullptr;
+    ReloadCall hook{*this, "beginReload"};
+    const auto invoke = [&] { return ProtectedCall(m_Lua, CallReloadHook, &hook, &reload.Error) == LUA_OK; };
+    reload.Failed = !invoke();
+
+    // Check changed generated modules before following their incoming edges. A
+    // rejected schema leaves its importers and the old protocol active.
+    for (auto it = changed.begin(); it != changed.end() && !reload.Failed;)
+    {
+        if (!it->ends_with(".buffer.gen"))
+        {
+            ++it;
+            continue;
+        }
+        auto& candidate = reload.Modules.try_emplace(*it, Module{*it}).first->second;
+        reload.Failed = !LoadModule(m_Lua, candidate) || reload.Failed;
+        it = candidate.Rejected ? changed.erase(it) : std::next(it);
+    }
+
+    // A module's candidate require visits candidate dependencies first, using
+    // the new source's edges. Old edges only select the reverse closure.
+    bool expanded = true;
+    while (expanded && !reload.Failed)
+    {
+        expanded = false;
+        for (const auto& [path, module] : m_Modules)
+            if (!OwnsLiveFrameworkState(path) && !changed.contains(path) &&
+                std::ranges::any_of(module.Dependencies, [&](const auto& dep) { return changed.contains(dep); }))
+                expanded |= changed.insert(path).second;
+    }
+    for (const auto& path : changed)
+        reload.Modules.try_emplace(path, Module{path});
+    for (const auto& path : changed)
+        if (!reload.Failed)
+            reload.Failed = FindModule(m_Lua, path, {}) == nullptr || reload.Failed;
+
+    if (!reload.Failed && !reload.LoadOrder.empty())
+    {
+        hook.Hook = "prepareReload";
+        hook.Prepare = true;
+        reload.Failed = !invoke();
+        hook.Prepare = false;
+    }
+    m_WatchdogActive = false;
+    const bool committing = !reload.Failed && !reload.LoadOrder.empty();
+    hook.Hook = committing ? "commitReload" : "abortReload";
+    if (!invoke())
+    {
+        reload.Failed = true;
+        if (committing)
+        {
+            hook.Hook = "abortReload";
+            invoke();
+        }
+    }
+
+    if (!reload.Failed && !reload.LoadOrder.empty())
+    {
+        m_Names->CommitCandidate(std::move(reload.Names));
+        for (const auto& path : reload.LoadOrder)
+        {
+            auto& candidate = reload.Modules.find(path)->second;
+            auto live = m_Modules.find(path);
+            if (live != m_Modules.end())
+            {
+                if (!live->second.DebugLines.empty())
+                {
+                    struct Apply { Runtime& Owner; Module& Script; } apply{*this, live->second};
+                    ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+                        auto& call = *static_cast<Apply*>(context);
+                        lua_getref(state, call.Script.DebugClosure);
+                        call.Owner.ApplyDebugBreakpoints(state, call.Script, -1, false);
+                    }, &apply);
+                }
+                ReleaseModuleReferences(live->second);
+                live->second = std::move(candidate);
+                candidate.Reference = candidate.DebugClosure = LUA_NOREF;
+            }
+            else
+                m_Modules.insert(reload.Modules.extract(path));
+            if (m_DebuggerAttached)
+            {
+                struct Apply { Runtime& Owner; Module& Script; } apply{*this, m_Modules.find(path)->second};
+                ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+                    auto& call = *static_cast<Apply*>(context);
+                    lua_getref(state, call.Script.DebugClosure);
+                    call.Owner.ApplyDebugBreakpoints(state, call.Script, -1, true);
+                }, &apply);
+            }
+        }
+        result.ReloadedModules = std::move(reload.LoadOrder);
+    }
+    for (auto& [path, candidate] : reload.Modules)
+        ReleaseModuleReferences(candidate);
+    m_Reload = nullptr;
+    m_Phase = FramePhase::Idle;
+    if (reload.Failed)
+    {
+        result.MigratedEntities = 0;
+        result.Diagnostics.push_back(reload.Error.empty() ? "Hot reload failed" : std::move(reload.Error));
+    }
+    return finish(reload.Failed ? HotReloadStatus::Failed : HotReloadStatus::Ok);
+}
+
+std::vector<std::string> Runtime::GetLoadedProjectModules() const
+{
+    std::vector<std::string> paths;
+    if (IsOwner())
+        for (const auto& [path, module] : m_Modules)
+            if (!path.starts_with("@luauflow/") && !path.starts_with("@luauflow-gen/"))
+                paths.push_back(path);
+    return paths;
+}
+
+bool Runtime::SetDebugOutputEnabled(bool enabled)
+{
+    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
+        return false;
+    if (enabled && m_Config.DeterministicExecution)
+        return false;
+    if (enabled == m_DebugOutputEnabled)
+        return true;
+    const auto facade = m_Modules.find("@luauflow/core");
+    if (facade == m_Modules.end())
+        return false;
+    struct Update { int Reference; bool Enabled; } update{facade->second.Reference, enabled};
+    if (ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+            const auto& value = *static_cast<const Update*>(context);
+            lua_getref(state, value.Reference);
+            lua_pushboolean(state, value.Enabled);
+            lua_rawsetfield(state, -2, "DEBUG");
+        }, &update) != LUA_OK)
+        return false;
+    m_DebugOutputEnabled = enabled;
+    return true;
+}
+
+struct Runtime::DebugSnapshotCall
+{
+    int EntityModule;
+    std::span<const std::uint64_t> Entities;
+    std::vector<EntityDebugSnapshot>& Snapshots;
+};
+
+bool Runtime::GetEntityDebugSnapshots(std::span<const std::uint64_t> entities, std::vector<EntityDebugSnapshot>& snapshots)
+{
+    snapshots.clear();
+    if (!IsOwner() || m_State != RuntimeState::Running ||
+        (m_Phase != FramePhase::Idle && m_Phase != FramePhase::Ready && m_Phase != FramePhase::Dispatching))
+        return false;
+    const auto entity = m_Modules.find("@luauflow/entity");
+    if (entity == m_Modules.end() || entities.empty())
+        return true;
+    DebugSnapshotCall call{entity->second.Reference, entities, snapshots};
+    const bool ok = ProtectedCall(m_Lua, ReadDebugSnapshots, &call) == LUA_OK;
+    if (!ok)
+        snapshots.clear();
+    return ok;
+}
+
+void Runtime::ReadDebugSnapshots(lua_State* state, void* context)
+{
+    auto& call = *static_cast<DebugSnapshotCall*>(context);
+    lua_getref(state, call.EntityModule);
+    lua_rawgetfield(state, -1, "debugSnapshot");
+    for (std::size_t i = 0; i < call.Entities.size(); ++i)
+    {
+        const auto id = call.Entities[i];
+        lua_pushvalue(state, -1);
+        lua_pushnumber(state, static_cast<double>(id));
+        lua_call(state, 1, 6);
+        const auto epoch = static_cast<std::uint16_t>(lua_tonumber(state, -4));
+        if (epoch != 0)
+        {
+            auto& snapshot = call.Snapshots.emplace_back();
+            snapshot.EntityId = id;
+            snapshot.ActivePath = static_cast<NameId>(lua_tonumber(state, -6));
+            snapshot.ActionToken = static_cast<std::uint32_t>(lua_tonumber(state, -5));
+            snapshot.HostEpoch = epoch;
+            snapshot.Faulted = lua_toboolean(state, -3) != 0;
+            if (lua_type(state, -2) == LUA_TSTRING)
+                snapshot.Error = lua_tostring(state, -2);
+            if (lua_istable(state, -1))
+            {
+                auto& synced = snapshot.Presentation.emplace();
+                const auto read = [state](const char* field) {
+                    lua_rawgetfield(state, -1, field);
+                    double value = 0;
+                    const bool valid = ReadUInt(state, -1, 281474976710655.0, value);
+                    lua_pop(state, 1);
+                    return valid ? static_cast<std::uint64_t>(value) : 0;
+                };
+                synced.StateFlags = static_cast<std::uint32_t>(read("flags"));
+                synced.Stance = static_cast<std::uint8_t>(read("stance"));
+                synced.ActionId = static_cast<std::uint8_t>(read("actionId"));
+                synced.ActionCounter = static_cast<std::uint8_t>(read("counter"));
+                synced.LookAt.Raw = read("lookAt");
+            }
+        }
+        lua_pop(state, 6);
+    }
+}
+
+bool Runtime::ReadDebugPosition(std::string_view query, std::uint64_t entityId, Vec3f& outPosition)
+{
+    if (!GetOutboundView().Data || m_Config.DeterministicExecution || m_Handles.ResolveById(entityId).Handle.IsZero())
+        return false;
+    const auto entry = std::ranges::find_if(m_Queries, [&](const auto& native) {
+        return query == native.Name && std::string_view(native.Signature) == "(handle: number) -> vector?";
+    });
+    if (entry == m_Queries.end())
+        return false;
+    struct Query { Runtime& Owner; const NativeFnMeta& Entry; std::uint64_t Id; Vec3f& Position; bool Found = false; };
+    Query read{*this, *entry, entityId, outPosition};
+    return ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+        auto& call = *static_cast<Query*>(context);
+        lua_pushnumber(state, static_cast<double>(call.Id));
+        lua_replace(state, 1);
+        if (call.Entry.Function(state, call.Owner, call.Entry.UserData) == 1 && lua_type(state, -1) == LUA_TVECTOR)
+        {
+            const auto* xyz = lua_tovector(state, -1);
+            call.Position = {xyz[0], xyz[1], xyz[2]};
+            call.Found = true;
+        }
+    }, &read) == LUA_OK && read.Found;
+}
+
+std::uint64_t Runtime::GetDebugGhostDrops()
+{
+    if (!GetOutboundView().Data)
+        return 0;
+    const auto debug = m_Modules.find("@luauflow/debug");
+    if (debug == m_Modules.end())
+        return m_Stats.GhostDrops;
+    struct Read { int Reference; double Count = 0; } read{debug->second.Reference};
+    ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+        auto& call = *static_cast<Read*>(context);
+        lua_getref(state, call.Reference);
+        lua_rawgetfield(state, -1, "ghostEventsDropped");
+        if (!ReadUInt(state, -1, 9007199254740992.0, call.Count))
+            call.Count = 0;
+    }, &read);
+    return m_Stats.GhostDrops + static_cast<std::uint64_t>(read.Count);
+}
+
+void Runtime::LoadEntry(lua_State* state, void* context)
+{
+    auto& runtime = *static_cast<Runtime*>(context);
+    auto* module = runtime.FindModule(state, runtime.m_EntryModule, {});
+    if (!module)
+        luaL_error(state, "Cannot load entry module %s", runtime.m_EntryModule.c_str());
+    lua_getref(state, module->Reference);
+    if (!lua_istable(state, -1))
+        luaL_error(state, "Entry must return a table with stepLoop and schemaHashes");
+    lua_pushliteral(state, "schemaHashes");
+    lua_rawget(state, -2);
+    runtime.VerifyModuleHashes(state, -1);
+    lua_pop(state, 1);
+    lua_pushliteral(state, "stepLoop");
+    lua_rawget(state, -2);
+    if (!lua_isfunction(state, -1))
+        luaL_error(state, "Entry module must return a stepLoop function");
+    runtime.m_EntryRef = lua_ref(state, -1);
+    lua_pop(state, 2);
+}
+
+void Runtime::CreateStepThread(lua_State* state, void* context)
+{
+    auto& runtime = *static_cast<Runtime*>(context);
+    lua_State* thread = lua_newthread(state);
+    runtime.m_StepThreadRef = lua_ref(state, -1);
+    lua_pop(state, 1);
+    if (runtime.ProtectedCall(thread, [](lua_State* step, void*) { luaL_sandboxthread(step); }, nullptr) != LUA_OK)
+        luaL_error(state, "Could not sandbox StepThread");
+    lua_getref(thread, runtime.m_EntryRef);
+    if (lua_resume(thread, nullptr, 0) != LUA_YIELD)
+    {
+        runtime.Log(LogLevel::Error, ErrorText(thread));
+        luaL_error(state, "StepThread did not yield at the prewarm boundary");
+    }
+    lua_settop(thread, 0);
+    runtime.m_StepThread = thread;
+    runtime.m_EntryRef = lua_unref(state, runtime.m_EntryRef);
+}
+
+struct Runtime::BuiltinBinding
+{
+    BuiltinFnType Type;
+    lua_CFunction Function;
+};
+
+std::span<const Runtime::BuiltinBinding> Runtime::BuiltinBindings()
+{
+    using Group = BuiltinFnGroup;
+    static constexpr BuiltinBinding bindings[] = {
+        {{Group::Global, "actionId", "(nameId: number) -> number", true}, ActionId},
+        {{Group::Native, "growOutbound", "(cursor: number, required: number) -> (buffer?, number)"}, GrowOutbound},
+        {{Group::Native, "internName", "(name: string) -> number"}, InternNameNative},
+        {{Group::Native, "moduleScope", "() -> (string?, boolean)"}, ModuleScope},
+        {{Group::Native, "resolveHandleInfo", "(id: number) -> (any, number)"}, ResolveHandleInfo},
+        {{Group::Native, "now", "() -> number", true}, Now},
+        {{Group::Native, "actionId", "(nameId: number) -> number", true}, ActionId},
+        {{Group::Deterministic, "fx_add", "(a: number, b: number) -> number"}, FixedBinary<det::FixedAdd>},
+        {{Group::Deterministic, "fx_sub", "(a: number, b: number) -> number"}, FixedBinary<det::FixedSub>},
+        {{Group::Deterministic, "fx_mul", "(a: number, b: number) -> number"}, FixedBinary<det::FixedMul>},
+        {{Group::Deterministic, "fx_div", "(a: number, b: number) -> number"}, FixedBinary<det::FixedDiv>},
+        {{Group::Deterministic, "fx_sqrt", "(value: number) -> number"}, FixedRoot},
+        {{Group::Deterministic, "fx_sin", "(value: number) -> number"}, FixedTrig<det::FixedSin>},
+        {{Group::Deterministic, "fx_cos", "(value: number) -> number"}, FixedTrig<det::FixedCos>},
+        {{Group::Deterministic, "fx_atan2", "(y: number, x: number) -> number"}, FixedAngle},
+        {{Group::Deterministic, "rand", "(entityHandle: any?) -> number"}, DetRand},
+        {{Group::Deterministic, "randRange", "(first: number, last: number, entityHandle: any?) -> number"}, DetRandRange},
+        {{Group::Deterministic, "frame", "() -> number"}, DetFrame},
+        {{Group::Deterministic, "dt", "() -> number"}, DetDt},
+    };
+    return bindings;
+}
+
+std::vector<BuiltinFnType> Runtime::GetBuiltinFnTypes()
+{
+    std::vector<BuiltinFnType> types;
+    types.reserve(BuiltinBindings().size());
+    for (const auto& binding : BuiltinBindings())
+        types.push_back(binding.Type);
+    return types;
+}
+
+void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
+{
+    lua_pushnil(state);
+    lua_pushcclosure(state, Require, "require", 1);
+    lua_setglobal(state, "require");
+
+    const auto install = [state, &runtime](BuiltinFnGroup group) {
+        for (const auto& binding : BuiltinBindings())
+            if (binding.Type.Group == group && (!binding.Type.RequiresActionCatalog || runtime.m_Config.ActionCatalog))
+            {
+                lua_pushcfunction(state, binding.Function, binding.Type.Name);
+                lua_setfield(state, -2, binding.Type.Name);
+            }
+    };
+    lua_newtable(state);
+    install(BuiltinFnGroup::Global);
+    lua_newtable(state);
+    install(BuiltinFnGroup::Native);
+    lua_setreadonly(state, -1, true);
+    lua_setfield(state, -2, "native");
+
+    lua_newtable(state);
+    for (auto& query : runtime.m_Queries)
+        if (!runtime.m_Config.DeterministicExecution || query.Deterministic)
+        {
+            lua_pushlightuserdata(state, &query);
+            lua_pushcclosure(state, InvokeQuery, query.Name, 1);
+            lua_setfield(state, -2, query.Name);
+        }
+    lua_setreadonly(state, -1, true);
+    lua_setfield(state, -2, "query");
+    if (runtime.m_Config.DeterministicExecution)
+    {
+        lua_createtable(state, 0, 12);
+        install(BuiltinFnGroup::Deterministic);
+        lua_setreadonly(state, -1, true);
+        lua_setfield(state, -2, "det");
+    }
+
+    lua_newtable(state);
+    for (std::size_t i = 0; i < runtime.m_Schema.GetModuleCount(); ++i)
+    {
+        const auto module = runtime.m_Schema.GetModule(i);
+        lua_pushlstring(state, module.Name.data(), module.Name.size());
+        lua_rawseti(state, -2, static_cast<int>(i + 1));
+    }
+    lua_setreadonly(state, -1, true);
+    lua_setfield(state, -2, "enabledModules");
+    lua_setreadonly(state, -1, true);
+    lua_setglobal(state, "LF");
+}
+
+int Runtime::InvokeQuery(lua_State* state)
+{
+    if (FromVm(state).m_Reload)
+        luaL_error(state, "Host queries are unavailable during hot reload initialization");
+    const auto* query = static_cast<const NativeFnMeta*>(lua_touserdata(state, lua_upvalueindex(1)));
+    return query->Function(state, FromVm(state), query->UserData);
+}
+
+int Runtime::GrowOutbound(lua_State* state)
+{
+    auto& runtime = FromVm(state);
+    double cursor = 0, required = 0;
+    if (runtime.m_State != RuntimeState::Running || runtime.m_Phase != FramePhase::Preparing ||
+        !ReadUInt(state, 1, UINT32_MAX, cursor) || !ReadUInt(state, 2, UINT32_MAX, required))
+    {
+        lua_pushnil(state);
+        lua_pushnumber(state, 0);
+        return 2;
+    }
+    auto& storage = runtime.m_Outbound->Storage();
+    const auto status = storage.GrowWithLuau(state, static_cast<std::size_t>(cursor),
+        static_cast<std::size_t>(required), true);
+    if (status != BufferStatus::Ok)
+    {
+        if (status == BufferStatus::Overflow)
+            ++runtime.m_Stats.OverflowCount;
+        lua_pushnil(state);
+        lua_pushnumber(state, 0);
+    }
+    else
+        lua_pushnumber(state, static_cast<double>(storage.Capacity()));
+    return 2;
+}
+
+int Runtime::InternNameNative(lua_State* state)
+{
+    std::size_t length = 0;
+    const char* name = luaL_checklstring(state, 1, &length);
+    auto& runtime = FromVm(state);
+    const auto id = runtime.m_Reload ? runtime.m_Reload->Names.Intern({name, length}) : runtime.InternName({name, length});
+    if (id == 0 && runtime.m_Names->IsFrozen())
+        luaL_error(state, "Name was not interned before deterministic Boot completed");
+    lua_pushnumber(state, id);
+    return 1;
+}
+
+int Runtime::ModuleScope(lua_State* state)
+{
+    const auto& runtime = FromVm(state);
+    if (runtime.m_ExecutingModule)
+        lua_pushlstring(state, runtime.m_ExecutingModule->Path.data(), runtime.m_ExecutingModule->Path.size());
+    else
+        lua_pushnil(state);
+    lua_pushboolean(state, runtime.m_Reload != nullptr);
+    return 2;
+}
+
+ResolvedHandle Runtime::CheckHandle(lua_State* state, int index) const
+{
+    if (!IsOwner() || !state || !m_Lua || lua_mainthread(state) != m_Lua)
+        return {};
+    const int top = lua_gettop(state);
+    if (index == 0 || index < -top || index > top)
+        return {};
+    return m_Handles.ResolveById(ReadEntityId(state, index));
+}
+
+int Runtime::ResolveHandleInfo(lua_State* state)
+{
+    const auto resolved = FromVm(state).CheckHandle(state, 1);
+    if (resolved.Handle.IsZero())
+        lua_pushnil(state);
+    else
+        lua_pushlightuserdata(state, reinterpret_cast<void*>(static_cast<std::uintptr_t>(resolved.Handle.Raw)));
+    lua_pushnumber(state, resolved.HostEpoch);
+    return 2;
+}
+
+int Runtime::Now(lua_State* state)
+{
+    lua_pushnumber(state, FromVm(state).m_LogicalTime);
+    return 1;
+}
+
+int Runtime::ActionId(lua_State* state)
+{
+    double name = 0;
+    const auto* catalog = FromVm(state).m_Config.ActionCatalog;
+    const auto* action = ReadUInt(state, 1, UINT32_MAX, name) ? catalog->FindByNameId(static_cast<NameId>(name)) : nullptr;
+    lua_pushnumber(state, action ? action->ActionId : 0);
+    return 1;
+}
+
+det::Rng& Runtime::SelectRng(lua_State* state, int index)
+{
+    if (lua_isnoneornil(state, index))
+        return m_MatchRng;
+    if (const auto found = m_EntityRngs.find(ReadEntityId(state, index)); found != m_EntityRngs.end())
+        return found->second;
+    luaL_argerror(state, index, "expected a deterministic entity handle");
+}
+
+int Runtime::DetRand(lua_State* state)
+{
+    const auto bits = FromVm(state).SelectRng(state, 1).Next();
+    lua_pushnumber(state, static_cast<double>(bits >> 32));
+    return 1;
+}
+
+int Runtime::DetRandRange(lua_State* state)
+{
+    const auto first = ReadFixed(state, 1);
+    const auto last = ReadFixed(state, 2);
+    if (first > last)
+        luaL_argerror(state, 2, "range end precedes its start");
+    const auto count = static_cast<std::uint64_t>(last - first) + 1;
+    const auto offset = FromVm(state).SelectRng(state, 3).Below(count);
+    lua_pushnumber(state, static_cast<double>(first + static_cast<std::int64_t>(offset)));
+    return 1;
+}
+
+int Runtime::DetFrame(lua_State* state)
+{
+    lua_pushnumber(state, FromVm(state).m_FrameIndex);
+    return 1;
+}
+
+int Runtime::DetDt(lua_State* state)
+{
+    lua_pushnumber(state, FromVm(state).m_DeterministicDtMs);
+    return 1;
+}
+
+void Runtime::FinishInboundFrame()
+{
+    const auto front = m_Inbound->Front();
+    if (m_PendingRngDespawns != 0 && front.Data)
+    {
+        for (std::size_t offset = sizeof(FrameHeader); offset < front.Size;)
+        {
+            const auto message = ReadUnaligned<MessageHeader>(front.Data + offset);
+            if (message.MessageId == gen::Core::EntityDespawned::MessageId)
+                m_PendingRngDespawns -= m_EntityRngs.erase(message.GetTarget().GetEntityId());
+            offset += sizeof(MessageHeader) + message.PayloadSize;
+        }
+    }
+    m_Inbound->EndFrame();
+}
+
+StepResult Runtime::DiscardFrame()
+{
+    ClearDebugPause();
+    FinishInboundFrame();
+    m_Outbound->Reset();
+    m_TicketCount = 0;
+    m_Phase = FramePhase::Idle;
+    return {StepStatus::Faulted};
+}
+
+StepResult Runtime::ResumeFrame(int argumentCount)
+{
+    auto* thread = m_StepThread;
+    WatchdogRecovery recovery{this};
+    auto* previousRecovery = ActiveWatchdogRecovery;
+    if (!m_Config.DeterministicExecution && lua_callbacks(m_Lua)->interrupt)
+    {
+        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
+        m_WatchdogActive = true;
+        ActiveWatchdogRecovery = &recovery;
+    }
+    const int resumeStatus = m_DebuggerAttached || m_PausedThreads.Count != 0
+        ? ResumeDebugThreads(argumentCount) : lua_resume(thread, nullptr, argumentCount);
+    ActiveWatchdogRecovery = previousRecovery;
+    m_WatchdogActive = false;
+    if (m_DeterministicBudgetExceeded)
+        Fault("LuauFlow deterministic instruction budget exceeded");
+    if (m_State == RuntimeState::Faulted)
+        return DiscardFrame();
+    if (resumeStatus == LUA_BREAK)
+    {
+        m_State = RuntimeState::DebugPaused;
+        return {StepStatus::DebugPaused};
+    }
+    if (resumeStatus != LUA_YIELD)
+    {
+        Log(LogLevel::Error, ErrorText(thread));
+        Fault("StepThread did not yield at the end of the frame");
+        return DiscardFrame();
+    }
+
+    double yieldedBytes = 0, yieldedCount = 0;
+    const bool validYield = lua_gettop(thread) == 2 && ReadUInt(thread, 1, UINT32_MAX, yieldedBytes) &&
+        ReadUInt(thread, 2, UINT32_MAX, yieldedCount);
+    lua_settop(thread, 0);
+    const auto bytes = static_cast<std::uint32_t>(validYield ? yieldedBytes : 0);
+    const auto count = static_cast<std::uint32_t>(validYield ? yieldedCount : 0);
+    const auto status = m_Outbound->Validate(bytes, count, m_Schema);
+    if (status != BufferStatus::Ok ||
+        ReadUnaligned<FrameHeader>(m_Outbound->View().Data).FrameIndex != m_FrameIndex)
+    {
+        RecordBufferFailure(status == BufferStatus::Ok ? BufferStatus::InvalidFrame : status,
+            "Invalid outbound frame", true);
+        return DiscardFrame();
+    }
+    BuildTickets(count);
+    if (m_State == RuntimeState::Running)
+        AdvanceDeterministicSim();
+    if (m_State != RuntimeState::Running)
+        return DiscardFrame();
+    m_DebugSkipBreakpoint = false;
+    m_DebugOrigin = {};
+    // StepOut has no caller beyond the root. StepOver and StepInto can continue in the next frame.
+    m_DebugStepArmed = m_DebugStepArmed && m_DebugMode != DebugResumeMode::StepOut;
+    if (m_DebugStepArmed)
+    {
+        // Resume can execute more instructions on the yield's source line before reaching the next line.
+        const int depth = lua_stackdepth(thread);
+        for (int level = 0; level < depth; ++level)
+        {
+            const auto yield = ReadDebugPosition(thread, level);
+            if (yield.Line > 0)
+            {
+                m_DebugOrigin = yield;
+                break;
+            }
+        }
+    }
+    if (m_Config.DeterministicExecution)
+    {
+        m_LastFrameHash = m_Outbound->ComputeHash().value_or(0);
+        m_FrameHashes[m_FrameHashNext] = {m_FrameIndex, m_LastFrameHash};
+        m_FrameHashNext = (m_FrameHashNext + 1) % m_FrameHashes.size();
+        if (m_FrameHashCount < m_FrameHashes.size())
+            ++m_FrameHashCount;
+    }
+    m_Dispatched = false;
+    m_Phase = FramePhase::Ready;
+    return {StepStatus::Ok, bytes, count};
+}
+
+int Runtime::BreakDebugStep(lua_State* state)
+{
+    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Preparing || state != m_StepThread)
+        return 0;
+    m_DebugStopReason = DebugStopReason::Pause;
+    return lua_break(state);
+}
+
+StepResult Runtime::ResumeDebugStep()
+{
+    return ResumeDebugStep(DebugResumeMode::Continue);
+}
+
+StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
+{
+    if (!IsOwner())
+        return {StepStatus::InvalidState};
+    if (m_State == RuntimeState::Faulted)
+        return {StepStatus::Faulted};
+    if (m_State == RuntimeState::DebugPaused)
+        return {StepStatus::DebugPaused};
+    if (m_State != RuntimeState::Running)
+        return {StepStatus::InvalidState};
+    if (m_Phase != FramePhase::Idle)
+        return {StepStatus::Busy};
+    if (!std::isfinite(dt) || dt < 0 || (m_HasFrame && static_cast<std::int32_t>(frameIndex - m_FrameIndex) <= 0))
+        return {StepStatus::InvalidArgument};
+
+    if (m_Config.DeterministicExecution)
+    {
+        const auto milliseconds = std::round(dt * 1000);
+        if (milliseconds > UINT32_MAX || dt != milliseconds / 1000)
+            return {StepStatus::InvalidArgument};
+        m_DeterministicDtMs = static_cast<std::uint32_t>(milliseconds);
+        dt = static_cast<double>(m_DeterministicDtMs) / 1000;
+        m_DeterministicInterrupts = 0;
+    }
+
+    m_Phase = FramePhase::Preparing;
+    auto status = DrainStaging();
+    if (status == BufferStatus::Ok)
+        status = m_Inbound->FlushToFront(frameIndex);
+    if (status != BufferStatus::Ok)
+    {
+        if (m_State != RuntimeState::Faulted)
+            RecordBufferFailure(status, m_Config.DeterministicExecution && status == BufferStatus::Overflow
+                ? "Deterministic inbound batch exceeds MaxBufferBytes" : "Could not seal inbound frame", true);
+        return DiscardFrame();
+    }
+
+    m_FrameIndex = frameIndex;
+    m_HasFrame = true;
+    m_LogicalTime += dt;
+    auto* thread = m_StepThread;
+    if (!lua_checkstack(thread, 4) || !m_Inbound->FrontStorage().PushLuauBuffer(thread) ||
+        !m_Outbound->Storage().PushLuauBuffer(thread))
+    {
+        Fault("Could not prepare StepThread stack");
+        return DiscardFrame();
+    }
+    lua_pushnumber(thread, dt);
+    lua_pushnumber(thread, frameIndex);
+    return ResumeFrame(4);
+}
+
+bool Runtime::RunGC(int command, int budget)
+{
+    const auto start = Clock::now();
+    int arguments[] = {command, budget};
+    const auto status = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+        const auto* options = static_cast<const int*>(context);
+        lua_gc(state, options[0], options[1]);
+    }, arguments);
+    m_Stats.GCNanoseconds += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+    if (status != LUA_OK)
+        Fault("Luau GC operation failed");
+    return status == LUA_OK;
+}
+
+bool Runtime::CollectGarbage()
+{
+    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
+        return false;
+    m_Phase = FramePhase::Ending;
+    const auto result = RunGC(LUA_GCCOLLECT, 0);
+    m_Phase = FramePhase::Idle;
+    return result;
+}
+
+void Runtime::EndStep()
+{
+    if (!IsOwner() || m_Phase != FramePhase::Ready)
+        return;
+    if (!m_Dispatched)
+    {
+        m_Phase = FramePhase::Dispatching;
+        NotifyOutbound();
+    }
+    m_Phase = FramePhase::Ending;
+    FinishInboundFrame();
+    m_Outbound->Reset();
+    m_TicketCount = 0;
+    if (m_State == RuntimeState::Running && m_Config.GCStepBudgetKB != 0)
+    {
+        const auto maxBudget = static_cast<std::uint32_t>((std::numeric_limits<int>::max)() / 1024);
+        RunGC(LUA_GCSTEP, static_cast<int>(m_Config.GCStepBudgetKB > maxBudget ? maxBudget : m_Config.GCStepBudgetKB));
+    }
+    m_Phase = FramePhase::Idle;
+}
+}

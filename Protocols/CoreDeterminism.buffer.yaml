@@ -1,0 +1,44 @@
+schema: 1
+module: CoreDeterminism
+id_range: [0x0F00, 0x0FFF]
+deterministic: true
+imports: [Core]
+targets: [cpp, luau, csharp]
+
+messages:
+  - name: DamagedFixed
+    id: 0x0F01
+    dir: in
+    fields:
+      - { name: Instigator, type: handle }
+      - { name: Amount, type: fixed }
+      - { name: DamageType, type: name }
+  - name: InputCommandFixed
+    id: 0x0F02
+    dir: in
+    fields:
+      - { name: Command, type: name }
+      - { name: Axis, type: fvec3 }
+      - { name: Pressed, type: bool }
+  - name: MoveToFixed
+    id: 0x0F81
+    dir: out
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: Goal, type: fvec3 }
+      - { name: AcceptRadius, type: fixed }
+      - { name: SpeedMode, type: u8 }
+  - name: MoveToEntityFixed
+    id: 0x0F82
+    dir: out
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: GoalEntity, type: handle }
+      - { name: AcceptRadius, type: fixed }
+      - { name: SpeedMode, type: u8 }
+  - name: StopMoveFixed
+    id: 0x0F83
+    dir: out
+    fields: []

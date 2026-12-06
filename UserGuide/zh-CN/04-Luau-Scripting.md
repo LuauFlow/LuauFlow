@@ -1,0 +1,149 @@
+# 04 · Luau 脚本编写
+
+[English](../en/04-Luau-Scripting.md) | **简体中文** | [返回目录](../README.md)
+
+---
+
+## 1. 模块别名与 `--!strict`
+
+LuauFlow 的内置框架与生成协议均开启 `--!strict`，并通过 `.luaurc` 别名引入：
+
+| 别名 | 用途 |
+| --- | --- |
+| `@luauflow/core` | 核心工具：`LF.name()`、`LF.entity()`、`LF.now()`、`LF.frame()`、`LF.dt()`、`LF.emitSignal()`、`LF.requestDespawn()`、`LF.query.*`、`LF.log()` |
+| `@luauflow/hfsm` | 声明式层级状态机（`HFSM.define`、`HFSM.register`、`HFSM.transition`、`HFSM.post`） |
+| `@luauflow/scheduler` | 协程调度与异步动作等待（`Scheduler.runAction`、`Scheduler.startAction`、`Scheduler.wait`、`Scheduler.waitFrames`、`Scheduler.waitEvent`） |
+| `@luauflow/actions` | 通用移动封装（`Actions.moveTo`、`Actions.moveToFixed`、`Actions.moveToEntity`、`Actions.startMove`、`Actions.stopMove`） |
+| `@luauflow/presentation` | 可选 16 字节表现状态镜像（`Mirror.setFlag`、`Mirror.setStance`、`Mirror.setLookAt`、`Mirror.playAction`） |
+| `@luauflow/det/fx` | 确定性 53 位定点数学（`SCALE = 10000`） |
+| `@luauflow/det/ordered` | 确定性有序表迭代工具 |
+| `@luauflow-gen/*` | 由 `LuauFlowBufferGen.py` 生成的协议编解码模块（如 `Core.buffer.gen`、`CoreRealtime.buffer.gen`、`CorePresentation.buffer.gen`） |
+
+---
+
+## 2. HFSM（层级状态机）
+
+### 2.1 状态机定义与层级继承
+
+使用 `HFSM.define` 定义状态机，再用 `HFSM.register(LF.name("..."), machine)` 注册：
+
+- **层级状态（`children` + `initial`）**：子状态未处理的事件会沿父链向上冒泡；父状态的 `enter` / `exit` 只在跨子树切换时执行。
+- **状态回调**：
+  - `enter(ctx, fromPath?)`：进入状态时同步调用。
+  - `run(ctx) -> string?`：在池化协程中异步执行；若返回目标状态路径字符串（如 `"Combat.Idle"`），自动触发状态切换。
+  - `exit(ctx)`：离开状态时同步调用；调度器会在此时自动取消该状态的在途异步动作并发送 `CancelAction`。
+  - `on = { [eventName] = "TargetPath" | function(ctx, payload) -> string? }`：声明事件转移或处理函数。
+- **黑板工厂（`blackboard`）**：**推荐使用函数工厂** `blackboard = function(ctx) return { ... } end`，避免多个实体共享同一张可变嵌套表。
+
+```lua
+--!strict
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+
+local Machine = HFSM.define({
+    name = "AlertUnit",
+    initial = "Alive",
+    blackboard = function()
+        return { hp = 100, alertLevel = 0 }
+    end,
+    states = {
+        Alive = {
+            initial = "Idle",
+            on = {
+                Killed = "Dead", -- 所有子状态共享此事件转移
+            },
+            children = {
+                Idle = {
+                    on = { NoiseHeard = "Investigate" },
+                },
+                Investigate = {
+                    enter = function(ctx) ctx.bb.alertLevel = 1 end,
+                    exit = function(ctx) ctx.bb.alertLevel = 0 end,
+                    on = { AllClear = "Idle" },
+                },
+            },
+        },
+        Dead = {
+            enter = function(ctx)
+                LF.requestDespawn(ctx, 1)
+            end,
+        },
+    },
+})
+
+HFSM.register(LF.name("AI.AlertUnit"), Machine)
+```
+
+### 2.2 内部事件投递
+
+在状态机回调内部如需异步触发当前实体的事件，使用 `HFSM.post(ctx, "EventName", payload)`，它会在当前帧安全排入处理队列，避免重入破坏状态不变量。
+
+---
+
+## 3. 协程调度器与异步动作
+
+`@luauflow/scheduler` 与任何表现层完全解耦，只提供通用的“**发意图 → 等回执 → 退出自动取消**”能力：
+
+- `Scheduler.wait(ctx, seconds)`：挂起指定秒数（逻辑时钟）。
+- `Scheduler.waitFrames(ctx, frames)`：挂起指定逻辑帧数（推荐用于确定性模式）。
+- `Scheduler.waitEvent(ctx, eventName, timeout?)`：等待指定事件到达或超时；返回事件载荷表或 `nil`。
+- `Scheduler.runAction(ctx, emitFn, reemitFn?, a1, a2, a3, a4)`：在协程中发起异步意图并挂起等待 `ActionDone`，返回 `(result, token)`。
+  - 若写入 `Outbound` Buffer 失败（超过 `MaxBufferBytes`），**立即返回 `Core.ActionResult.Failed`**，不会永久挂起。
+  - 若在等待期间状态退出或被中断，调度器自动发 `CancelAction` 并丢弃后续迟到的旧 `ActionToken` 回执。
+  - `a1..a4` 通过参数槽透传给模块级静态 `emitFn`，避免每次调用创建临时闭包！
+
+### 自定义异步动作封装（零 GC 写法）
+
+```lua
+--!strict
+local Scheduler = require("@luauflow/scheduler")
+local Wire = require("@luauflow/wire")
+local MyProto = require("@luauflow-gen/MyGame.buffer.gen")
+
+-- 模块级静态 emit 函数：绝不在热路径内新建匿名闭包
+local function emitCastSpell(ctx, token: number, spellId: number, targetId: number): boolean
+    return MyProto.write_CastSpell(Wire.out, ctx.id, token, spellId, targetId)
+end
+
+local function castSpell(ctx, spellId: number, targetId: number): number
+    local result = Scheduler.runAction(ctx, emitCastSpell, nil, spellId, targetId)
+    return result
+end
+```
+
+---
+
+## 4. 通用移动与可选表现镜像
+
+### 4.1 `@luauflow/actions`（依赖 `CoreRealtime` 或 `CoreDeterminism`）
+
+- `Actions.moveTo(ctx, goalVec3, acceptanceRadius, speedMode?)`：实时浮点向量寻路。
+- `Actions.moveToFixed(ctx, fx, fy, fz, radiusFx, speedMode?)`：确定性定点坐标寻路。
+- `Actions.moveToEntity(ctx, targetEntityId, acceptanceRadius, speedMode?)`：追踪目标实体。
+- `Actions.stopMove(ctx)`：立即中止当前移动（完成权所有者将回传一次 `Cancelled`）。
+
+### 4.2 `@luauflow/presentation`（可选，依赖 `CorePresentation`）
+
+如果你的项目采用默认表现同步协议（如动画蓝图状态机或 Mass VAT），可使用 `Mirror` API：
+
+- `Mirror.setFlag(ctx, Mirror.Flags.Alert, true)`：设置状态标志位。
+- `Mirror.setStance(ctx, stanceEnum)`：设置姿态枚举。
+- `Mirror.setLookAt(ctx, targetEntityId)`：设置注视目标实体。
+- `Mirror.playAction(ctx, LF.name("Attack_Light"), 1000)`：发起动作意图并同步更新 `SyncedState.ActionId` 与递增 `ActionCounter`（支持 1000 = 1.0x 播放速率）。
+
+所有变更仅标记当前实体为 Dirty，并在帧尾批量刷新为单条 16 字节 POD `SetSyncedState` 消息；当实体发生 Actor ↔ Mass 重绑时，镜像基线按 `(EntityId, HostEpoch)` 自动重置，保证新宿主必收首包。
+
+---
+
+## 5. 热路径零 GC 与编写规范
+
+为了将稳态 Luau 内存分配控制在 **< 1 KB/帧**，编写业务脚本请遵循以下守则：
+
+1. **名称在加载期驻留**：在文件顶层用 `local NAME_X = LF.name("X")` 缓存 `NameId`，严禁在 `run` 循环或事件回调内反复拼接字符串。
+2. **避免热路径创建临时表 `{}` 与闭包**：优先复用实体 `ctx.bb` 字段，异步动作使用 `Scheduler.runAction(ctx, staticEmit, nil, arg1, arg2)` 传参。
+3. **禁止跨实体共享可变默认表**：`HFSM.define` 的 `blackboard` 若含嵌套表，必须使用函数工厂。
+4. **不在确定性脚本中使用非确定操作**：开启 `DeterministicExecution` 时，禁止使用 `for..in` 广义表遍历（请改用 `ipairs` 或 `@luauflow/det/ordered`）、`^` 幂运算、非整数浮点字面量与 `os.*` / `math.random`（请改用 `LF.det.rand*` 与 `@luauflow/det/fx`）。
+
+---
+
+上一章：[03 · 快速开始](./03-Getting-Started.md) | 下一章：[05 · Unreal Engine 接入](./05-UE-Integration.md)

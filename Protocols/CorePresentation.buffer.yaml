@@ -1,0 +1,35 @@
+schema: 1
+module: CorePresentation
+id_range: [0x0200, 0x02FF]
+deterministic: true
+imports: [Core]
+targets: [cpp, luau, csharp]
+
+flags:
+  StateFlags:
+    type: u32
+    bits:
+      Moving: 0
+      Dead: 1
+      Stunned: 2
+      Interacting: 3
+
+messages:
+  - name: SetSyncedState
+    id: 0x0280
+    dir: out
+    fields:
+      - { name: StateFlags, type: StateFlags }
+      - { name: Stance, type: u8 }
+      - { name: ActionId, type: u8 }
+      - { name: ActionCounter, type: u8 }
+      - { name: Reserved, type: u8 }
+      - { name: LookAt, type: handle }
+  - name: PlayAction
+    id: 0x0284
+    dir: out
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: Action, type: name }
+      - { name: PlayRateMilli, type: u16 }

@@ -1,0 +1,107 @@
+# 06 · Advanced Topics
+
+**English** | [简体中文](../zh-CN/06-Advanced-Topics.md) | [Table of Contents](../README.md)
+
+---
+
+> Custom Buffer protocols (`*.buffer.yaml`) and multi-target code generation are covered as a core foundation in [03 · Getting Started §4](./03-Getting-Started.md#4-defining-a-custom-buffer-protocol--code-generation-foundation). This chapter covers C/C++ embedding, networking & determinism, and UE Editor tooling & bytecode packaging.
+
+## 1. Embedding Core in a Custom C++ / C Engine
+
+`LuauFlow/` has zero Unreal Engine dependencies. Link it directly via CMake or consume its flat C ABI (`include/luauflow/c_api.h`) from C, Rust, or C# P/Invoke.
+
+### 1.1 Minimal C ABI Step Loop
+
+```c
+#include "luauflow/c_api.h"
+
+LfRuntimeConfigC cfg;
+lf_runtime_config_init(&cfg);
+cfg.ReadScript = my_vfs_read;
+cfg.Log = my_log;
+cfg.EntryModule = "Scripts/Main.luau";
+
+LfRuntime* rt = lf_runtime_create(&cfg);
+lf_runtime_register_script_root(rt, "@luauflow", "LuauFlow/Scripts/LuauFlow");
+lf_runtime_register_core_schemas(rt, LF_CORE_SCHEMA_REALTIME);
+
+if (lf_runtime_boot(rt) == 0) {
+    LfNameId scriptId = lf_intern_name(rt, "AI.Guard");
+    LfHandle h = lf_entity_create(rt, /*hostType=*/1, scriptId, 0, 0);
+
+    // Explicit read-only borrow window: BeginStep -> read Outbound & acquire tickets -> EndStep
+    if (lf_runtime_begin_step(rt, 1.0 / 60.0, /*frameIndex=*/1) == 0) {
+        LfBufferSlice out;
+        if (lf_outbound_view(rt, &out) == 0) {
+            // Parse out.Data[0..out.Size]; call lf_acquire_action_ticket for async commands
+        }
+        lf_runtime_end_step(rt);
+    }
+    lf_entity_destroy(rt, h, 0);
+}
+lf_runtime_destroy(rt);
+```
+
+---
+
+## 2. Networking & Cross-Platform Determinism
+
+### 2.1 Orthogonal Configuration & Presets
+
+`FLuauFlowWorldConfig` separates networking policy into orthogonal dimensions and provides 3 presets (`ELuauFlowExecutionPreset`):
+
+| Preset | VM Node Policy | Entity Spawn Policy | Step Driver | Completion Authority | Typical Use |
+| --- | --- | --- | --- | --- | --- |
+| `UEDefaultReplication` | `AuthorityOnly` | `HostLifecycleAuto` | `DefaultWorldTick` / `MassPhase` | `HostExecutor` | Standard Dedicated / Listen Server games |
+| `ExternalSimulation` | `AllSimulationNodes` / `AuthorityOnly` | `ExternalCommandOnly` | `ExternalLogicFrame` | `ProjectSimulation` | External lockstep or project-driven simulation |
+| `CoreDeterministic` | `AllSimulationNodes` | `ExternalCommandOnly` | `ExternalLogicFrame` | `CoreDeterministicSim` | RTS / lockstep / bit-exact offline replay |
+
+### 2.2 Deterministic Sandbox & Cross-Platform Replay
+
+Enabling `DeterministicExecution = true` activates the full deterministic guard suite:
+1. **AST Static Guard**: Rejects generalized `for..in`, `^` exponentiation, non-integer/scientific-notation float literals, `loadstring`, and function-level `@native`; disables Native CodeGen.
+2. **Runtime Sandbox**: Strips non-deterministic globals, replaces `string.format` with a deterministic whitelist, disallows weak tables (`__mode`) and freezes metatables, and freezes `NameTable` / `ActionCatalog` after load.
+3. **53-Bit Fixed-Point Math & PRNG**: `@luauflow/det/fx` (128-bit overflow-checked arithmetic, integer CORDIC `sin`/`cos`/`atan2`/`sqrt`) plus global and per-entity SplitMix64 + Xoshiro256\*\* PRNGs with snapshot/restore.
+4. **Per-Frame Hash Ring & Binary Replay**: Maintains a 1,024-frame FNV-1a 64-bit Outbound hash ring (excluding debug range `0x00F0..0x00FF`). Record replays, jump to checkpoints, and run `DumpDesync` bisecting via `lf::det::ReplayRecorder` / `LuauFlowReplay`.
+   - Run `python LuauFlow/Tools/BuildReplayLinux.py` to verify 10,000-frame bit-exact parity between Win64 MSVC and WSL Linux GCC.
+
+---
+
+## 3. UE Editor Tooling & `.luauc` Bytecode Packaging
+
+`LuauFlowEditor` is strictly restricted to `Editor` targets and **never ships in Game, Client, or Server builds**.
+
+### 3.1 Dependency-Graph Atomic Hot Reload
+
+- Saving any `.luau` file (150 ms debounce), clicking the Editor toolbar button, or running `luauflow.reload` computes the reverse dependency closure and loads modules inside an isolated candidate environment.
+- **Preserves Blackboards**: Active HFSM entities migrate in place while keeping `ctx.bb`.
+- **Atomic Rollback**: Syntax errors, load faults, or `SchemaHash` mismatches display an Editor toast and leave the live world untouched.
+
+### 3.2 Unreal Visual Logger (VisLog)
+
+- Open **Tools → Visual Logger** during PIE to inspect `LogLuauFlowVis` state timelines, 3D intent markers, and all 4 `ActionResult` outcomes.
+- Use `luauflow.vislog.FilterEntity <EntityId>` to focus on a single Mass entity (`LF.DEBUG` is locked to `false` in deterministic mode).
+
+### 3.3 `luau-lsp` Type Export
+
+- Run **Tools → LuauFlow → Export Luau Type Definitions** to atomically generate/update `.luaurc`, `Saved/LuauFlow/luauflow.d.luau`, and `.vscode/settings.json`, giving VSCode full autocomplete and static checking for `@luauflow/*` and custom `LF.query.*` functions.
+
+### 3.4 VSCode TCP DAP Debugger
+
+1. Enable via **Tools → LuauFlow → Enable DAP Debugger** (or `luauflow.dap.Enable 1`; disabled by default, listens on `127.0.0.1:4711`).
+2. Attach from VSCode to `127.0.0.1:4711` to set breakpoints, step across frame-end `coroutine.yield` boundaries, and inspect call stacks, `ctx.bb`, and upvalues.
+
+### 3.5 Precompiled `.luauc` Bytecode-Only Packaging
+
+For shipping builds and Dedicated Servers, compile scripts into `.luauc` bytecode so raw `.luau` sources are not packaged:
+
+```powershell
+# Compiles all project & built-in scripts to .luauc and emits det_verified.manifest (SHA-256) when deterministic
+python LuauFlow/Tools/CompileScripts.py --project <YourUEProject>
+```
+
+Add the bytecode output folder to `DirectoriesToAlwaysStageAsUFS` in `Config/DefaultGame.ini`. Packaged builds load `.luauc` 1:1 through `LuauFlowVfs` (enforcing SHA-256 manifest verification in deterministic mode).
+
+---
+
+Previous: [05 · Unreal Engine Integration](./05-UE-Integration.md) | [Table of Contents](../README.md)

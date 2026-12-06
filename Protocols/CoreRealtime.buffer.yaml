@@ -1,0 +1,50 @@
+schema: 1
+module: CoreRealtime
+id_range: [0x0100, 0x01FF]
+deterministic: false
+imports: [Core]
+targets: [cpp, luau, csharp]
+
+messages:
+  - name: Damaged
+    id: 0x0101
+    dir: in
+    fields:
+      - { name: Instigator, type: handle }
+      - { name: Amount, type: f32 }
+      - { name: DamageType, type: name }
+  - name: InputCommand
+    id: 0x0102
+    dir: in
+    fields:
+      - { name: Command, type: name }
+      - { name: Axis, type: vec3 }
+      - { name: Pressed, type: bool }
+  - name: MovementEvent
+    id: 0x0103
+    dir: in
+    fields:
+      - { name: Kind, type: u8 }
+      - { name: Speed, type: f32 }
+  - name: MoveTo
+    id: 0x0181
+    dir: out
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: Goal, type: vec3 }
+      - { name: AcceptRadius, type: f32 }
+      - { name: SpeedMode, type: u8 }
+  - name: MoveToEntity
+    id: 0x0182
+    dir: out
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: GoalEntity, type: handle }
+      - { name: AcceptRadius, type: f32 }
+      - { name: SpeedMode, type: u8 }
+  - name: StopMove
+    id: 0x0183
+    dir: out
+    fields: []

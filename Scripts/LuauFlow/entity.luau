@@ -1,0 +1,246 @@
+--!strict
+-- Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
+local Pool = require("@luauflow/pool")
+local Timer = require("@luauflow/timer")
+local Debug = require("@luauflow/debug")
+
+local Entity = {}
+
+export type Payload = { [string]: any }
+export type PayloadCopy = {
+    values: { [any]: any },
+    children: { [any]: PayloadCopy },
+    keys: { any },
+}
+export type EmitFn = (EntityContext, number, any, any, any, any) -> boolean
+export type ActionDoneFn = (EntityContext, number) -> ()
+export type EventHandler = (EntityContext, Payload) -> string?
+export type StateNode = {
+    nameId: number,
+    path: string,
+    depth: number,
+    parent: StateNode?,
+    initial: StateNode?,
+    enter: ((EntityContext, string?) -> ())?,
+    exit: ((EntityContext) -> ())?,
+    run: ((EntityContext) -> string?)?,
+    on: { [string]: string | EventHandler }?,
+}
+export type Machine = {
+    name: string,
+    blackboard: Payload | ((EntityContext) -> Payload)?,
+    blackboardFields: { string }?,
+    onDespawn: ((EntityContext) -> ())?,
+    initial: StateNode,
+    states: { [string]: StateNode },
+}
+export type WaitSlot = {
+    kind: string?,
+    token: number,
+    hostEpoch: number,
+    continuedMinEpoch: number,
+    timerId: Timer.Entry?,
+    eventName: string | number?,
+}
+export type PendingActionSlot = {
+    [number]: any,
+    active: boolean,
+    token: number,
+    reemit: EmitFn?,
+    onDone: ActionDoneFn?,
+    hostEpoch: number,
+    continuedMinEpoch: number?,
+    reemitEpoch: number?,
+    completedToken: number?,
+}
+export type Synced = {
+    flags: number,
+    stance: number,
+    actionId: number,
+    counter: number,
+    lookAt: number,
+}
+export type EntityContext = {
+    id: number,
+    script: number?,
+    handle: any,
+    host: number,
+    hostEpoch: number,
+    machine: Machine,
+    active: { StateNode },
+    bb: Payload,
+    spawnFlags: number,
+    seed: number,
+    _wait: WaitSlot,
+    _waitPayload: Payload,
+    _waitPayloadChildren: { [any]: PayloadCopy },
+    _nextToken: number,
+    _co: thread?,
+    _pendingAction: PendingActionSlot,
+    _pendingReemitEpoch: number,
+    _resumeKind: (string | ActionDoneFn)?,
+    _resumeValue: any,
+    _transitionFrame: number,
+    _transitionCount: number,
+    _despawning: boolean?,
+    _dead: boolean?,
+    _faulted: boolean,
+    _error: any,
+    synced: Synced?,
+    _syncedSent: Synced?,
+    _syncedSentEpoch: number,
+    _activePresentationToken: number,
+}
+
+type Hook = (EntityContext) -> ()
+local spawnHooks: { Hook } = {}
+local despawnHooks: { Hook } = {}
+local migrationHooks: { Hook } = {}
+local resetHooks: { Hook } = {}
+local entities: { [number]: EntityContext } = {}
+
+local defaults: { [string]: number | boolean } = {
+    _nextToken = 0, _transitionFrame = -1, _transitionCount = 0, _faulted = false,
+    _syncedSentEpoch = 0, _activePresentationToken = 0,
+}
+table.freeze(defaults)
+local defaultBlackboardMetatable = table.freeze({})
+
+local contextMetatable = table.freeze({
+    __index = function(ctx: {}, key: string): any
+        local slot: any
+        if key == "_wait" then
+            slot = { token = 0, hostEpoch = 0, continuedMinEpoch = 0 }
+        elseif key == "_pendingAction" then
+            -- Movement usually needs three arguments; a fourth grows this array on demand.
+            slot = table.create(3) :: any
+            slot.active, slot.token, slot.hostEpoch = false, 0, 0
+        elseif key == "bb" then
+            slot = setmetatable({}, defaultBlackboardMetatable)
+        elseif key == "_waitPayload" or key == "_waitPayloadChildren" then
+            slot = {}
+        elseif key == "_pendingReemitEpoch" then
+            local action: PendingActionSlot? = rawget(ctx, "_pendingAction")
+            return if action then action.reemitEpoch or 0 else 0
+        else
+            return defaults[key]
+        end
+        rawset(ctx, key, slot)
+        return slot
+    end,
+})
+
+local contexts = Pool.new(function(): EntityContext
+    return setmetatable({ active = table.create(1) }, contextMetatable) :: any
+end, nil)
+
+function Entity.find(id: number): EntityContext?
+    return entities[id]
+end
+
+function Entity.create(id: number, handle: any, host: number, epoch: number, machine: Machine, flags: number, seed: number, script: number?): EntityContext
+    assert(id ~= 0 and epoch ~= 0 and not entities[id], "Invalid or duplicate entity")
+    local ctx = Pool.acquire(contexts)
+    ctx._dead = nil
+    ctx.id, ctx.handle, ctx.host, ctx.hostEpoch = id, handle, host, epoch
+    ctx.machine, ctx.spawnFlags, ctx.seed = machine, flags, seed
+    ctx.script = script
+    entities[id] = ctx
+    return ctx
+end
+
+function Entity.live(): { [number]: EntityContext }
+    return entities
+end
+
+function Entity.debugSnapshot(id: number): (number, number, number, boolean, string?, Synced?)
+    local ctx = entities[id]
+    if not ctx then
+        return 0, 0, 0, false, nil, nil
+    end
+    local node = ctx.active[#ctx.active]
+    local action = rawget(ctx, "_pendingAction") :: PendingActionSlot?
+    local message = ctx._error
+    return if node then node.nameId else 0, if action and action.active then action.token else 0,
+        ctx.hostEpoch, ctx._faulted, if type(message) == "string" then message else nil, ctx.synced
+end
+
+function Entity.clearAction(action: PendingActionSlot)
+    action.active, action.token, action.reemit = false, 0, nil
+    action.onDone, action.hostEpoch, action.continuedMinEpoch = nil, 0, nil
+    action[1], action[2], action[3] = nil, nil, nil
+    if action[4] ~= nil then
+        action[4] = nil
+    end
+    -- A queued reemit still has to consume its entry even if the action exited.
+    if action.reemitEpoch then
+        action.reemitEpoch = 0
+    end
+end
+
+function Entity.release(ctx: EntityContext)
+    entities[ctx.id] = nil
+    local active = ctx.active
+    local wait = rawget(ctx, "_wait") :: WaitSlot?
+    local action = rawget(ctx, "_pendingAction") :: PendingActionSlot?
+    local blackboard: Payload? = rawget(ctx, "bb")
+    local payload, children = rawget(ctx, "_waitPayload"), rawget(ctx, "_waitPayloadChildren")
+    table.clear(active)
+    if blackboard and getmetatable(blackboard :: any) == defaultBlackboardMetatable then
+        table.clear(blackboard)
+    else
+        blackboard = nil
+    end
+    if wait then
+        if wait.timerId then
+            Timer.cancel(wait.timerId)
+        end
+        table.clear(wait)
+        wait.token, wait.hostEpoch, wait.continuedMinEpoch = 0, 0, 0
+    end
+    if action then
+        table.clear(action)
+        action.active, action.token, action.hostEpoch = false, 0, 0
+    end
+    if children then
+        table.clear(children)
+    end
+    if payload then
+        table.clear(payload)
+    end
+    table.clear(ctx)
+    -- Retain cleared storage for respawns, including contexts that never needed any slots.
+    ctx._dead = true
+    ctx.active = active
+    rawset(ctx, "bb", blackboard)
+    rawset(ctx, "_wait", wait)
+    rawset(ctx, "_pendingAction", action)
+    rawset(ctx, "_waitPayload", payload)
+    rawset(ctx, "_waitPayloadChildren", children)
+    Pool.release(contexts, ctx)
+end
+
+function Entity.onSpawn(fn: Hook) table.insert(spawnHooks, fn) end
+function Entity.onDespawn(fn: Hook) table.insert(despawnHooks, fn) end
+function Entity.onHostMigrated(fn: Hook) table.insert(migrationHooks, fn) end
+function Entity.onReset(fn: Hook) table.insert(resetHooks, fn) end
+
+local function invoke(hooks: { Hook }, ctx: EntityContext)
+    local firstError: any = nil
+    for _, hook in ipairs(hooks) do
+        local ok, message = Debug.protect(hook, ctx)
+        if not ok and firstError == nil then
+            firstError = message or "Entity hook failed"
+        end
+    end
+    if firstError ~= nil then
+        error(firstError, 0)
+    end
+end
+
+function Entity.spawned(ctx: EntityContext) invoke(spawnHooks, ctx) end
+function Entity.despawned(ctx: EntityContext) invoke(despawnHooks, ctx) end
+function Entity.migrated(ctx: EntityContext) invoke(migrationHooks, ctx) end
+function Entity.reset(ctx: EntityContext) invoke(resetHooks, ctx) end
+
+return Entity

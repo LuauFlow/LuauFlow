@@ -1,0 +1,39 @@
+{
+  "tag": "0.748",
+  "commit": "3d91c9d5c280c95bfc4be63aac46012cf861d394",
+  "repo": "https://github.com/luau-lang/luau.git",
+  "luau_lsp": {
+    "version": "1.70.1",
+    "gate": "Use luau-lsp analyze --platform=standard for project scripts that use .luaurc require aliases."
+  },
+  "build": {
+    "archives": [
+      "Luau.Common",
+      "Luau.Ast",
+      "Luau.Bytecode",
+      "Luau.Compiler",
+      "Luau.CodeGen",
+      "Luau.VM",
+      "LuauFlowThirdPartyBridge"
+    ],
+    "upstream_api_linkage": "C++",
+    "vm_definition": "LUA_USE_LONGJMP=1",
+    "codegen_definition": "NDEBUG",
+    "windows": {
+      "architecture": "x64",
+      "crt": "/MD",
+      "cmake_runtime_library": "MultiThreadedDLL",
+      "iterator_definition": "_ITERATOR_DEBUG_LEVEL=0",
+      "source_encoding": "/utf-8",
+      "no_lto": "/GL-",
+      "thirdparty_exceptions": "/EHsc",
+      "core_options": ["/EHs-c-", "/GR-", "/W4"]
+    },
+    "linux": {
+      "architectures": ["x86_64", "aarch64"],
+      "no_lto": "-fno-lto",
+      "thirdparty_exceptions": "-fexceptions",
+      "core_options": ["-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra"]
+    }
+  }
+}
