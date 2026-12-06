@@ -6,6 +6,7 @@
 #include "luauflow/determinism.hpp"
 #include "luauflow/dispatcher.hpp"
 #include "luauflow/name_table.hpp"
+#include "luauflow/numeric_formula.hpp"
 #include "luauflow/presentation.hpp"
 
 #include <array>
@@ -99,6 +100,9 @@ struct RuntimeConfig
     std::uint64_t MaxDeterministicInstructions = 0; // VM interrupt safepoints per boot or logical frame.
     bool EnableCoreDeterministicSim = false;
     bool BytecodeOnly = false;
+    bool EnableNumericEval = false;
+    std::uint32_t NumericFormulaSafepointBudget = DefaultNumericFormulaSafepointBudget;
+    std::uint32_t MaxNumericFormulaSourceBytes = DefaultMaxNumericFormulaSourceBytes;
 };
 
 struct RuntimeStats
@@ -123,6 +127,10 @@ public:
 
     // A custom VFS receives the normalized @alias path. baseDir is used by the OS reader.
     LF_API bool RegisterScriptRoot(std::string_view alias, std::string_view baseDir);
+    LF_API NumericEvalStatus RegisterNumericFormula(std::string_view virtualPath, std::uint32_t arity,
+        NumericFormulaHandle& outHandle, std::uint32_t safepointBudget = 0);
+    LF_API NumericEvalStatus EvaluateNumeric(NumericFormulaHandle handle, std::span<const double> inputs,
+        double& outResult);
     LF_API SchemaRegistry& GetSchemaRegistry();
     LF_API bool RegisterHostDispatcher(HostType type, IBufferDispatcher* dispatcher);
     LF_API bool RegisterRangeDispatcher(std::uint16_t minId, std::uint16_t maxId, IBufferDispatcher* dispatcher);
@@ -132,7 +140,6 @@ public:
     LF_API bool RegisterDeterministicScriptValidator(DeterministicScriptValidatorFn validator, void* userData);
     // Optional override for the VFS manifest at @luauflow-gen/det_verified.manifest.
     LF_API bool RegisterDeterministicManifest(std::string_view manifestText);
-    LF_API bool RegisterOutboundHandleField(std::uint16_t messageId, std::uint16_t offset, bool required = false);
     LF_API bool RegisterDebugDispatcher(IBufferDispatcher* dispatcher);
 
     LF_API bool Boot(const RuntimeConfig& config);
@@ -211,7 +218,6 @@ private:
     enum class FileStatus { Missing, Failed, Found };
     using Clock = std::chrono::steady_clock;
     struct Range { std::uint16_t First, Last; IBufferDispatcher* Dispatcher; };
-    struct HandleField { std::uint16_t Offset; bool Required; };
     struct TicketEntry
     {
         ActionTicket Ticket;
@@ -276,6 +282,9 @@ private:
 
     bool BootVm();
     void CloseVm();
+    bool BootNumericFormulas();
+    bool IsNumericFormula(std::string_view canonical) const;
+    static std::uint64_t AllocateRuntimeId();
     int ResumeDebugThreads(int argumentCount);
     void CloseDebugger();
     void ClearDebugPause();
@@ -292,14 +301,16 @@ private:
     static void DebugBreakHook(lua_State* state, lua_Debug* info);
     static void DebugStepHook(lua_State* state, lua_Debug* info);
     static void DebugInterruptHook(lua_State* state, lua_Debug* info);
-    int ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void* context, std::string* error = nullptr);
+    int ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void* context,
+        std::string* error = nullptr, bool logError = true);
     StepResult ResumeFrame(int argumentCount);
     StepResult DiscardFrame();
     void FinishInboundFrame();
     bool RunGC(int command, int budget);
     std::string NormalizeModule(std::string_view request, std::string_view importer) const;
     Module* FindModule(lua_State* caller, std::string_view request, std::string_view importer);
-    FileStatus ReadScriptFile(const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes, std::size_t& size);
+    FileStatus ReadScriptFile(const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes,
+        std::size_t& size, std::size_t maxBytes = static_cast<std::size_t>(-1));
     bool LoadDeterministicManifest();
     bool ReadModule(ModuleLoad& load);
     bool LoadModule(lua_State* caller, Module& module);
@@ -360,8 +371,7 @@ private:
     std::array<IBufferDispatcher*, 256> m_HostDispatchers{};
     std::vector<Range> m_RangeDispatchers;
     IBufferDispatcher* m_DebugDispatcher = nullptr;
-    std::map<std::uint16_t, std::vector<HandleField>> m_HandleFields;
-    std::vector<std::uint8_t> m_DispatchPayload;
+    std::unique_ptr<std::uint8_t[]> m_DispatchPayload;
     std::unique_ptr<TicketEntry[]> m_Tickets;
     std::uint32_t m_TicketCount = 0;
     std::uint32_t m_TicketCapacity = 0;
@@ -377,6 +387,24 @@ private:
     std::uint32_t m_DeterministicDtMs = 0;
     std::map<std::string, std::string, std::less<>> m_Roots;
     std::map<std::string, Module, std::less<>> m_Modules;
+    struct NumericFormulaModule
+    {
+        std::string Path;
+        std::uint32_t Arity;
+        int Reference = -1;
+    };
+    struct NumericFormula
+    {
+        std::uint32_t ModuleIndex;
+        std::uint32_t Budget;
+    };
+    std::vector<NumericFormulaModule> m_NumericFormulaModules;
+    std::vector<NumericFormula> m_NumericFormulas;
+    std::uint64_t m_PendingNumericRuntimeId = 0;
+    lua_State* m_FormulaThread = nullptr;
+    std::uint32_t m_NumericSafepointsRemaining = 0;
+    bool m_InNumericEval = false;
+    bool m_NumericBudgetExceeded = false;
     Reload* m_Reload = nullptr;
     Module* m_ExecutingModule = nullptr;
     lua_State* m_Lua = nullptr;

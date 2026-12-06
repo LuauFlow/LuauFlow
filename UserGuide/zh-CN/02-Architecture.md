@@ -53,14 +53,15 @@ UE 侧采用**1 个必选核心 + 2 个按需宿主插件 + 3 个独立可选扩
 LuauFlowCore (必选底座 — 严禁依赖 AIModule / GAS / Mass*)
  ├── LuauThirdParty   (External: 预编译 Luau 静态库 + 异常隔离适配层)
  ├── LuauFlowNative   (Runtime: 直接编译 LuauFlow/src，零 UE 头文件)
- ├── LuauFlowRuntime  (Runtime: ULuauFlowSubsystem、StepDriver、QueryContext、ILuauFlowMigrationTarget)
+ ├── LuauFlowRuntime  (Runtime: ULuauFlowSubsystem、StepDriver、QueryContext、ULuauFlowScriptBinding、组合 Virtual 路由器、同步数值公式转发、ILuauFlowMigrationTarget)
  └── LuauFlowEditor   (Editor Only: 热重载、VisLog、类型导出、DAP；绝不进入 Server/Game Target)
 
 LuauFlowActor (按需启用 — 最小 Object 宿主接入，不依赖 Mass / GAS)
  └── 依赖: LuauFlowRuntime
 
 LuauFlowActorGAS (独立可选扩展, EnabledByDefault: false)
- └── 依赖: GameplayAbilities, GameplayTags, LuauFlowActor, LuauFlowRuntime
+ └── 依赖: GameplayAbilities, GameplayTags, GameplayTasks, LuauFlowActor, LuauFlowRuntime
+     (ULuauFlowGASBridge、UAbilityTask_RunLuauScript、ApplyEffectToTarget、ULuauFlowGameplayEffectExecutionCalculation)
 
 LuauFlowMass (按需启用 — 最小 ECS 宿主接入，不依赖 LuauFlowActor / MassMovement / VAT / Bubble)
  └── 依赖: MassEntity, MassCommon, MassSignals, MassSpawner, LuauFlowRuntime
@@ -124,7 +125,7 @@ LuauFlowMassActorBridge (独立可选扩展, EnabledByDefault: false — 不链�
 
 ## 5. 线程模型与唯一帧驱动者
 
-- **单线程 VM**：Luau VM 严格限定在主线程 / UE GameThread 访问。
+- **单线程 VM 与受限同步数值求值**：Luau VM 严格限定在主线程 / UE GameThread 访问。行为编排始终坚持每逻辑帧仅 1 次 `lua_resume`；在非确定性权威 World 显式开启 `EnableNumericEval` 后，允许在 `{FramePhase::Idle, FramePhase::Dispatching}` 窗口内（含派发 `ApplyEffectToTarget` 同步触发 GAS `ExecutionCalculation` 的路径）经受限 `lua_pcall` 调用预注册的纯数值公式。公式运行于彻底隔离的只读公式线程（无主 `_G` 回退、AST 白名单校验、解释执行、拒绝重入与求值期 `CollectGarbage()`），并使用与主 `WatchdogMs` 解耦的独立安全点预算。
 - **Mass 并发安全**：Mass 后台并行处理器（Worker Thread）严禁直接接触 Luau VM；外部事件先写入线程安全的 `InboundStaging` 缓冲，在主线程合并入 `Inbound`；`Outbound` 分发阶段严格受限在 GameThread 并在已冻结的 `FLuauFlowMassAccessRegistry` 权限范围内操作 Fragment。
 - **唯一逻辑帧驱动者（StepDriver）**：每个 `ULuauFlowSubsystem` 实例在启动前由配置指定**唯一**的帧驱动者（`DefaultWorldTick`、`MassPhase` 或 `ExternalLogicFrame`），并获得独占的移动语义凭据 `FLuauFlowStepDriverToken`。加载 `LuauFlowMass` 等插件不会自动篡改已有 World 的驱动模式。
 

@@ -30,6 +30,8 @@
   ```
 - **只读查询注入（`ILuauFlowQueryProvider`）**：通过 `RegisterQueryProvider` 向 Luau `LF.query.*` 暴露只读世界查询（如距离探测、阵营判断、地形射线）；所有查询严禁修改世界状态。
 - **可选 `ULuauFlowActionCatalog`**：如果启用了 `CorePresentation` 协议，在配置中指定共享的 `ActionCatalog` 资产，使 Actor 与 Mass 共享同一套 `NameId → uint8 ActionId` 映射。
+- **共享 Virtual 脚本绑定（`ULuauFlowScriptBinding` 与 `ILuauFlowVirtualIntentExecutor`）**：非 Actor 的 UObject 宿主（如项目 `UWorldSubsystem` 遭遇/波次控制器或 `UAbilityTask_RunLuauScript`）均可持有 `ULuauFlowScriptBinding`，配置 `ScriptModule` 与 `Executor` 后调用 `Start(World)`、`PostSignal(...)` / `PostMessage(...)` 与 `Stop()`。`ULuauFlowSubsystem` 内部维护组合式 `Virtual` 路由器按句柄分发意图（与自定义 `Virtual` dispatcher 和平共存），并广播 `OnRuntimeUnavailableDelegate`（`BootFailed` / `Faulted` / `Reset` / `WorldTeardown`），便于宿主清理旧句柄并调用 `ResetForRebind()` 重绑。
+- **可选同步数值公式转发**：在 `FLuauFlowWorldConfig` 中开启 `bEnableNumericFormulaEval`（与 `bDeterministicExecution` 互斥）并配置 `NumericFormulaSafepointBudget`，在 Boot 阶段注册公式模块后，可在 `{Idle, Dispatching}` 窗口内调用 `ULuauFlowSubsystem::EvaluateNumericFormula(...)`（内置 `STAT_LuauFlow_NumericEval` 统计）。
 
 ### 2.2 `LuauFlowUEConvert.h`
 
@@ -55,9 +57,29 @@
 
 ## 4. `LuauFlowActorGAS`：可选 GAS 集成
 
-启用 `LuauFlowActorGAS` 后，可通过 `ULuauFlowGASSubsystem` 与 `FLuauFlowGASBridge` 将 Luau 意图映射为 `UGameplayAbility` 激活：
-- 支持按 `GameplayTag` 触发技能，并在技能结束/取消时自动凭保存的 `FLuauFlowActionTicket` 回传 `Succeeded` / `Cancelled` / `Failed`；
-- 将指定 GameplayTag 变更同步回 Luau `Inbound` 事件，让 HFSM 无需直接接触 `UAbilitySystemComponent` 即可编排技能连段与打断逻辑。
+启用 `LuauFlowActorGAS`（默认 `EnabledByDefault: false`）可获得三层互补的 Gameplay Ability System 集成能力：
+
+### 4.1 Actor GAS 桥接（`ULuauFlowGASSubsystem` 与 `ULuauFlowGASBridge`）
+- 按 `GameplayTag` 将 Luau 意图映射为 `UGameplayAbility` 激活，并在技能结束/取消时自动凭保存的 `FLuauFlowActionTicket` 回传 `Succeeded` / `Cancelled` / `Failed`；
+- 将指定 `GameplayTag` 变更同步回 Luau `Inbound` 事件，让 HFSM 无需直接接触 `UAbilitySystemComponent` 即可编排技能连段与打断逻辑。
+
+### 4.2 技能脚本编排任务（`UAbilityTask_RunLuauScript`）
+- 同时暴露给蓝图（`Run Luau Script`）与 C++（`UAbilityTask_RunLuauScript::RunLuauScript`），直接复用 `LuauFlowRuntime` 的 `ULuauFlowScriptBinding` 基础设施。
+- 每次技能激活创建独立的 `Virtual` 脚本实例，投递 `AbilityScriptStarted` 启动事件（携带施法者、目标、`ParamTag`、`Magnitude`、`TargetSlotCount` 与动态标量表 `CustomScalars: map<name, f32>`），并监听脚本的 `AbilityScriptFinished` 终态通知触发 `OnCompleted` / `OnFailed` / `OnCancelled`。
+- 技能结束、取消或 Runtime 故障/重置时自动撤销 `(RuntimeId, Handle)` 执行资格并清理在途动作与委托，防止技能永久挂起。
+
+### 4.3 来源/目标 GameplayEffect 施加（`ApplyEffectToTarget`，`0x1284`）
+- 保留既有 `ApplyEffect` 的自身施加语义，新增可等待的 `ApplyEffectToTarget` 意图（`ActorGAS.buffer.yaml` / `@luauflow-gas/gas`）：
+  - **`EffectTarget`（`oneof`）**：支持 `Entity`（`handle`、`required: true`，由生成的 `VisitHandles` 自动解析）或 `Slot`（`u16`，1-based 索引指向扁平化且严格保洞的 `FGameplayAbilityTargetDataHandle` 目标槽，上限 32 槽，允许命中无 LuauFlow 实体的纯 ASC Actor）。
+  - **归池防串扰与权限门禁**：捕获目标槽时，对挂载 `ULuauFlowComponent` 的目标额外快照 `(RuntimeId, Handle, HostEpoch)`，对象池重绑后旧槽自动返回 `Failed`；Actor 与 Ability 两条路径均在构建 Spec 前校验来源 ASC 权威性。
+  - **来源上下文与动态 `SetByCaller`**：Ability 路径对 `Ability->MakeEffectContext(...)` 执行 `Duplicate()`（保留 `Instigator`、`EffectCauser`、`Ability`、`SourceObject`），按需补入槽内 `FHitResult` 值副本，叠加白名单内的 `SetByCaller: map<name, f32>`（最多 64 项），并按 `AppliedHandle.WasSuccessfullyApplied()` 真值表回写 `ActionDone`（Instant / Duration / Periodic 成功为 `Succeeded`，免疫或标签拦截为 `Failed`）。
+
+### 4.4 GAS 执行期同步 Luau 公式结算（`ULuauFlowGameplayEffectExecutionCalculation`）
+- 抽象且 `Blueprintable` 的 `UGameplayEffectExecutionCalculation` 基类，**严格保持 CDO 只读配置（零运行态可变状态）**：
+  - 配置 `FormulaModulePath`、有序多源输入 `TArray<FLuauFlowExecutionInput>`（支持 `CapturedAttribute`、`SetByCallerTag`、`SpecMeta [Level/StackCount/Period]`、`Constant`）、`OutputAttribute`、`OutputModifierOp`、`bClampOutput` / `MinOutput` / `MaxOutput` 与可选 `SafepointBudgetOverride`。
+  - 可重写虚函数 `GatherCustomInputs(const FGameplayEffectCustomExecutionParameters&, TArray<double, TInlineAllocator<16>>& InOutInputs) const`（配合 `CustomInputCount`）追加任意自定义数值输入；派生类显式添加到 `RelevantAttributesToCapture` 的捕获定义在 `RebuildAttributeCaptures()` 时会被保留并去重合并。
+- 启动前通过 `ULuauFlowGASSubsystem::RegisterExecutionCalculation(...)` 注册原生或蓝图 Calculation 类。多个 Calculation 可共享同一已编译公式模块并使用各自安全点预算，句柄按 `(RuntimeId, CalculationClass)` 缓存在 World 级子系统中，天然隔离多 PIE World。
+- 执行时 `Execute_Implementation` 从 `TargetASC->GetWorld()` 获取 World，入口强制权威门禁（跳过预测客户端），严格遵守 GAS 属性快照与周期结算语义，在 `{Idle, Dispatching}` 窗口同步求值；脚本出错、超预算、返回 NaN 或 OOM 时产出 0 个 modifier 并保持下一帧健康。
 
 ---
 

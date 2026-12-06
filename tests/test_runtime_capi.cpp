@@ -21,7 +21,10 @@ namespace
 using namespace runtime_test;
 
 constexpr std::uint16_t AsyncId = 0x8000;
-constexpr MessageMeta TestMessage{AsyncId, BufferDir::Outbound, 13, true, 1, DispatchMode::Range};
+constexpr MessageMeta TestMessage{AsyncId, BufferDir::Outbound, 13, 13, 13, true, 1, DispatchMode::Range,
+    nullptr, [](const std::uint8_t* payload, std::uint16_t, HandleVisitorFn visitor, void* context) noexcept {
+        return visitor(5, ReadUnaligned<Handle>(payload + 5), false, context);
+    }};
 constexpr std::string_view TestName = "example";
 
 constexpr std::string_view Wire = R"lua(
@@ -61,7 +64,7 @@ end
 )lua";
 
 void Script(Host& host, std::string_view body, bool custom = false, std::string_view prewarm = {},
-    std::string_view setup = {}, std::string_view coreHash = "0x4803982A")
+    std::string_view setup = {}, std::string_view coreHash = "0xAA1F6C7F")
 {
     std::string code(Wire);
     code += setup;
@@ -73,7 +76,7 @@ void Script(Host& host, std::string_view body, bool custom = false, std::string_
     code += "input, out, dt, frame = coroutine.yield(bytes, count)\nend\nend\n";
     code += "return {stepLoop=stepLoop, schemaHashes={Core={SchemaHashLo=";
     code += coreHash;
-    code += ",SchemaHashHi=0x71BEBA07}";
+    code += ",SchemaHashHi=0xA0F1EF27}";
     if (custom)
         code += ",Test={SchemaHashLo=9,SchemaHashHi=0}";
     code += "}}";
@@ -86,7 +89,6 @@ void Register(Runtime& runtime, bool custom = false)
     if (custom)
     {
         REQUIRE(runtime.GetSchemaRegistry().Register("Test", 9, {}, true, {&TestMessage, 1}, {}) == SchemaStatus::Ok);
-        REQUIRE(runtime.RegisterOutboundHandleField(AsyncId, 5));
     }
 }
 
@@ -782,10 +784,12 @@ void TestDeterministicOverflow()
     REQUIRE(runtime.Boot(config));
     const auto name = runtime.GetNameTable().Find(TestName);
     REQUIRE(name == 0);
-    REQUIRE(runtime.GetInboundStaging().PushEvent(0, Core::Id::Signal, {},
-        {reinterpret_cast<const std::uint8_t*>("0123456789abcdef"), 16},
+    const BufferSlice signal{reinterpret_cast<const std::uint8_t*>("0123456789abcdef"), 16};
+    REQUIRE(runtime.GetInboundStaging().PushEvent(0, Core::Id::Signal, {}, signal) == BufferStatus::Ok);
+    REQUIRE(runtime.Step(0.01, 1).Status == StepStatus::Ok);
+    REQUIRE(runtime.GetInboundStaging().PushEvent(0, Core::Id::Signal, {}, signal,
         ProducerKey::Make(ProducerDomain::LockstepPlayerInput, 1, 1)) == BufferStatus::Ok);
-    REQUIRE(runtime.Step(0.01, 1).Status == StepStatus::Faulted);
+    REQUIRE(runtime.Step(0.01, 2).Status == StepStatus::Faulted);
     REQUIRE(runtime.GetStats().OverflowCount == 1);
 }
 
@@ -865,8 +869,8 @@ end
     "; local debugLog = " + std::to_string(Core::DebugLog::MessageId) +
     "; local debugLogSize = " + std::to_string(Core::DebugLog::WireSize));
     auto& source = host.Scripts["@luauflow/boot.luau"];
-    source.insert(source.size() - 2, ",CorePresentation={SchemaHashLo=0x50A06C29,SchemaHashHi=0xBB033A6D}"
-        ",CoreRealtime={SchemaHashLo=0x6194E578,SchemaHashHi=0xC0111132}");
+    source.insert(source.size() - 2, ",CorePresentation={SchemaHashLo=0x831E6410,SchemaHashHi=0xAE77DAA3}"
+        ",CoreRealtime={SchemaHashLo=0xE4FB1825,SchemaHashHi=0x57038C36}");
     LfRuntimeConfigC config;
     lf_runtime_config_init(&config);
     config.EnableNativeCodegen = 0;
@@ -1276,7 +1280,7 @@ void TestFrameworkSpecsAndFrames()
     LoadFrameworkScripts(host, true);
     host.Scripts["@spec/entry.luau"] = R"lua(
 local spec = require("@spec/core_framework.spec")
-assert(spec.run() == 13)
+assert(spec.run() == 14)
 spec.installRuntime()
 local LF = require("@luauflow/core")
 require("@luauflow/step").onPostStep(function()

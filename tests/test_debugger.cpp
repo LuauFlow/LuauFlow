@@ -1,5 +1,5 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
-#include "p1a7_acceptance.hpp"
+#include "core_acceptance.hpp"
 
 #include <algorithm>
 

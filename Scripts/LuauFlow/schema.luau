@@ -2,20 +2,14 @@
 -- Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 local Core = require("@luauflow-gen/Core.buffer.gen")
 local Wire = require("@luauflow/wire")
+local Shape = require("@luauflow/wire_shape")
 local Ordered = require("@luauflow/ordered")
 local Host = require("@luauflow/host")
 
 local Schema = {}
 local U32 = 4294967296
 
-export type MessageMeta = {
-    MessageId: number,
-    Dir: string,
-    WireSize: number,
-    HasAsyncToken: boolean,
-    TokenOffset: number,
-    DispatchMode: string,
-}
+export type MessageMeta = Shape.Meta
 export type Protocol = {
     Module: string,
     SchemaHashLo: number,
@@ -97,6 +91,9 @@ function Schema.commitReload(protocols: { Protocol })
         local name = protocol.Module
         if registry and registry.modules[name] then
             registry.modules[name] = protocol
+            for _, entry in ipairs(registry.inbound) do
+                if entry.moduleName == name then registry.meta[entry.id] = protocol.Meta[entry.id] end
+            end
         end
         if registered[name] then
             registered[name] = protocol
@@ -152,7 +149,9 @@ function Schema.assertFrame(inbound: buffer, expectedFrame: number?): (number, n
     for _ = 1, count do
         local id, size, _, _, offset = Wire.readMessage(inbound, cursor, stop)
         local meta = registry.meta[id]
-        assert(meta and meta.Dir == "in" and meta.WireSize == size, "Invalid inbound message metadata")
+        assert(meta and meta.Dir == "in" and size >= meta.MinWireSize and size <= meta.MaxWireSize,
+            "Invalid inbound message metadata")
+        assert(Shape.validate(meta, inbound, offset, size), "Invalid inbound payload")
         cursor = offset + size
     end
     assert(cursor == stop, "Trailing inbound frame bytes")

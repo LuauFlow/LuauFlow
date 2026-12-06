@@ -10,6 +10,10 @@ local MAGIC = 0x4642464C
 local VERSION = 1
 local FRAME_SIZE = 32
 local MESSAGE_SIZE = 12
+local lower: { [string]: number } = { i8 = -128, i16 = -32768, i32 = -2147483648 }
+local upper: { [string]: number } = {
+    i8 = 127, i16 = 32767, i32 = 2147483647, u8 = 255, u16 = 65535, u32 = 4294967295, name = 4294967295,
+}
 
 export type Writer = {
     buf: buffer,
@@ -40,10 +44,51 @@ function Wire.readHandle(b: buffer, o: number): number
     return buffer.readu32(b, o) + buffer.readu16(b, o + 4) * U32
 end
 
+function Wire.validHandle(id: any): boolean
+    return type(id) == "number" and id >= 0 and id <= HANDLE_LIMIT and id % 1 == 0
+end
+
 function Wire.writeHandle(b: buffer, o: number, id: number)
-    assert(id >= 0 and id <= HANDLE_LIMIT and id == math.floor(id), "Invalid EntityId")
+    assert(Wire.validHandle(id), "Invalid EntityId")
     buffer.writeu32(b, o, id % U32)
     buffer.writeu32(b, o + 4, math.floor(id / U32))
+end
+
+function Wire.validFixed(value: any): boolean
+    return type(value) == "number" and value >= -FIXED_LIMIT and value <= FIXED_LIMIT and value % 1 == 0
+end
+
+function Wire.validScalar(kind: string, value: any, required: boolean?): boolean
+    if kind == "fixed" then
+        return Wire.validFixed(value)
+    elseif kind == "handle" then
+        return Wire.validHandle(value) and (not required or value ~= 0)
+    elseif kind == "vec3" then
+        return typeof(value) == "vector"
+    elseif kind == "bool" then
+        return type(value) == "boolean"
+    elseif kind == "f32" or kind == "f64" then
+        return type(value) == "number"
+    end
+    return type(value) == "number" and value >= (lower[kind] or 0) and value <= upper[kind] and value % 1 == 0
+end
+
+function Wire.hasArrayLength(values: any, count: number): boolean
+    return type(values) == "table" and rawlen(values) == count
+end
+
+function Wire.validArray(values: any, count: number, kind: string, required: boolean?): boolean
+    if not Wire.hasArrayLength(values, count) then return false end
+    for i = 1, count do
+        if not Wire.validScalar(kind, rawget(values, i), required) then return false end
+    end
+    return true
+end
+
+function Wire.validEncodedFixed(b: buffer, o: number): boolean
+    local hi = buffer.readi32(b, o + 4)
+    return (hi >= -0x00200000 and hi < 0x00200000) or
+        (hi == 0x00200000 and buffer.readu32(b, o) == 0)
 end
 
 function Wire.readFixed(b: buffer, o: number): number
@@ -100,6 +145,10 @@ function Wire.bindOutbound(b: buffer, lo: number, hi: number, frame: number)
 end
 
 function Wire.reserve(w: Writer, msgId: number, payloadSize: number, target: number): (buffer?, number)
+    if type(payloadSize) ~= "number" or payloadSize < 0 or payloadSize > 65535 or payloadSize % 1 ~= 0
+        or not Wire.validHandle(target) then
+        return nil, 0
+    end
     local cursor = w.cursor
     local offset = cursor + MESSAGE_SIZE
     local required = offset + payloadSize

@@ -19,7 +19,6 @@ type Reload = {
     candidatePostStep: PostStep,
     preparedPostStep: PostStep?,
     protocols: { Schema.Protocol }?,
-    readers: Inbound.Readers?,
 }
 local postStep: PostStep = { byModule = {}, ordered = {} }
 local reload: Reload? = nil
@@ -47,6 +46,9 @@ function Step.onPostStep(hook: Hook)
     addPostHook(target, modulePath or "", hook)
 end
 
+Step.onPostStep(Entity.flushTerminals)
+Step.queueTerminal = Entity.queueTerminal
+
 function Step.flushPostHooks()
     for _, slot in ipairs(postStep.ordered) do
         slot.callback()
@@ -56,6 +58,7 @@ end
 function Step.beginReload()
     reload = { candidatePostStep = { byModule = {}, ordered = {} } }
     HFSM.beginReload()
+    Inbound.beginReload()
 end
 
 function Step.prepareReload(reloaded: { [string]: boolean }, replacements: { [Entity.Machine]: Entity.Machine }, protocols: { Schema.Protocol }): number
@@ -81,10 +84,8 @@ function Step.prepareReload(reloaded: { [string]: boolean }, replacements: { [En
             addPostHook(prepared, path, slot.callback)
         end
     end
-    local schema = registry
-    if schema and #protocols > 0 then
-        transaction.readers = Inbound.prepareReload(schema, Schema.prepareReload(protocols))
-    end
+    local bindings = if #protocols > 0 then Schema.prepareReload(protocols) else nil
+    Inbound.prepareReload(reloaded, registry, bindings)
     transaction.preparedPostStep, transaction.protocols = prepared, protocols
     return HFSM.prepareReload(reloaded, replacements)
 end
@@ -94,15 +95,14 @@ function Step.commitReload()
     local prepared, protocols = assert(transaction.preparedPostStep), assert(transaction.protocols)
     HFSM.commitReload()
     Schema.commitReload(protocols)
-    if transaction.readers then
-        Inbound.commitReload(transaction.readers)
-    end
+    Inbound.commitReload()
     postStep, reload = prepared, nil
 end
 
 function Step.abortReload()
     reload = nil
     HFSM.abortReload()
+    Inbound.abortReload()
 end
 
 function Step.stepOnce(inbound: buffer, outbound: buffer, dt: number, frame: number): (number, number)

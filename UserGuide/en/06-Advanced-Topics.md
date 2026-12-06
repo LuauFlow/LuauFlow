@@ -42,6 +42,27 @@ if (lf_runtime_boot(rt) == 0) {
 lf_runtime_destroy(rt);
 ```
 
+### 1.2 Synchronous Numeric Formula Evaluation via C ABI
+
+For non-deterministic authoritative hosts that need synchronous numeric evaluation (such as damage formulas during `Idle` or inside `lf_runtime_step_with_callback`'s `Dispatching` window):
+
+```c
+// Configure and register before lf_runtime_boot(rt)
+lf_runtime_configure_numeric_eval(rt, /*enabled=*/1, /*defaultSafepointBudget=*/10000, /*maxSourceBytes=*/65536);
+
+LfNumericFormulaHandle damageFormula;
+lf_runtime_register_numeric_formula(rt, "@game/Formulas/Damage.luau",
+    /*arity=*/3, /*safepointBudget=*/0, &damageFormula);
+
+if (lf_runtime_boot(rt) == 0) {
+    const double inputs[3] = { 50.0, 20.0, 30.0 };
+    double result = 0.0;
+    if (lf_runtime_evaluate_numeric(rt, damageFormula, inputs, 3, &result) == LF_NUMERIC_OK) {
+        // Use finite numeric result
+    }
+}
+```
+
 ---
 
 ## 2. Networking & Cross-Platform Determinism
@@ -61,9 +82,10 @@ lf_runtime_destroy(rt);
 Enabling `DeterministicExecution = true` activates the full deterministic guard suite:
 1. **AST Static Guard**: Rejects generalized `for..in`, `^` exponentiation, non-integer/scientific-notation float literals, `loadstring`, and function-level `@native`; disables Native CodeGen.
 2. **Runtime Sandbox**: Strips non-deterministic globals, replaces `string.format` with a deterministic whitelist, disallows weak tables (`__mode`) and freezes metatables, and freezes `NameTable` / `ActionCatalog` after load.
-3. **53-Bit Fixed-Point Math & PRNG**: `@luauflow/det/fx` (128-bit overflow-checked arithmetic, integer CORDIC `sin`/`cos`/`atan2`/`sqrt`) plus global and per-entity SplitMix64 + Xoshiro256\*\* PRNGs with snapshot/restore.
+3. **53-Bit Fixed-Point Math, Ordered Maps & PRNG**: `@luauflow/det/fx` (128-bit overflow-checked arithmetic, integer CORDIC `sin`/`cos`/`atan2`/`sqrt`), strictly-ascending `map<K, V>` wire validation with frozen `NameTable`, plus global and per-entity SplitMix64 + Xoshiro256\*\* PRNGs with snapshot/restore.
 4. **Per-Frame Hash Ring & Binary Replay**: Maintains a 1,024-frame FNV-1a 64-bit Outbound hash ring (excluding debug range `0x00F0..0x00FF`). Record replays, jump to checkpoints, and run `DumpDesync` bisecting via `lf::det::ReplayRecorder` / `LuauFlowReplay`.
    - Run `python LuauFlow/Tools/BuildReplayLinux.py` to verify 10,000-frame bit-exact parity between Win64 MSVC and WSL Linux GCC.
+5. **Admission Matrix for GAS Ability Tasks & Sync Formulas**: Both `UAbilityTask_RunLuauScript` and synchronous numeric formula evaluation (`EnableNumericEval`) are designed for **non-deterministic authoritative worlds** (mutually exclusive with `DeterministicExecution` per World; predicting clients skip GAS ExecutionCalculation evaluation at entry).
 
 ---
 
@@ -75,7 +97,7 @@ Enabling `DeterministicExecution = true` activates the full deterministic guard 
 
 - Saving any `.luau` file (150 ms debounce), clicking the Editor toolbar button, or running `luauflow.reload` computes the reverse dependency closure and loads modules inside an isolated candidate environment.
 - **Preserves Blackboards**: Active HFSM entities migrate in place while keeping `ctx.bb`.
-- **Atomic Rollback**: Syntax errors, load faults, or `SchemaHash` mismatches display an Editor toast and leave the live world untouched.
+- **Atomic Rollback & Formula Guard**: Syntax errors, load faults, or `SchemaHash` mismatches display an Editor toast and leave the live world untouched. Modifying a registered synchronous numeric formula module explicitly returns `HotReloadStatus::RestartRequired` rather than hot-swapping in place.
 
 ### 3.2 Unreal Visual Logger (VisLog)
 
@@ -96,11 +118,17 @@ Enabling `DeterministicExecution = true` activates the full deterministic guard 
 For shipping builds and Dedicated Servers, compile scripts into `.luauc` bytecode so raw `.luau` sources are not packaged:
 
 ```powershell
-# Compiles all project & built-in scripts to .luauc and emits det_verified.manifest (SHA-256) when deterministic
+# Compile all project & built-in scripts to .luauc
 python LuauFlow/Tools/CompileScripts.py --project <YourUEProject>
+
+# Mixed staging (e.g., a project containing both a deterministic World and a non-deterministic GAS World):
+# Emits deterministic_verified.manifest (also compatible with det_verified.manifest) AND numeric_verified.manifest
+python LuauFlow/Tools/CompileScripts.py --project <YourUEProject> `
+    --deterministic `
+    --numeric-formula @game/Formulas/Damage
 ```
 
-Add the bytecode output folder to `DirectoriesToAlwaysStageAsUFS` in `Config/DefaultGame.ini`. Packaged builds load `.luauc` 1:1 through `LuauFlowVfs` (enforcing SHA-256 manifest verification in deterministic mode).
+Add the bytecode output folder to `DirectoriesToAlwaysStageAsUFS` in `Config/DefaultGame.ini`. Packaged builds load `.luauc` 1:1 through `LuauFlowVfs`, enforcing SHA-256 verification against `deterministic_verified.manifest` / `det_verified.manifest` for deterministic worlds and `numeric_verified.manifest` for numeric formula modules (while each World's Boot strictly enforces mutual exclusion between `DeterministicExecution` and `EnableNumericEval`).
 
 ---
 

@@ -44,6 +44,7 @@ public:
         std::span<const MessageMeta> messages, std::span<const FlagExtension> flagExtensions);
     LF_API SchemaStatus Finalize(bool bDeterministicExecution);
     LF_API const MessageMeta* FindMessageMeta(std::uint16_t messageId) const;
+    std::uint16_t GetMaxHandlePayloadSize() const { return m_MaxHandlePayloadSize; }
     LF_API SchemaModuleView GetModule(std::size_t index) const;
     std::size_t GetModuleCount() const { return m_Modules.size(); }
     std::uint64_t GetCombinedHash() const { return m_CombinedHash; }
@@ -67,6 +68,7 @@ private:
     std::vector<Module> m_Modules;
     std::map<FlagTarget, std::uint32_t> m_FlagMasks;
     std::uint64_t m_CombinedHash = 0;
+    std::uint16_t m_MaxHandlePayloadSize = 0;
     SchemaStatus m_RegistrationError = SchemaStatus::Ok;
     bool m_Finalized = false;
 };

@@ -87,6 +87,36 @@ LF_C_API int32_t lf_runtime_register_deterministic_manifest(LfRuntime* rt, const
 LF_C_API int32_t lf_runtime_register_core_schemas(LfRuntime* rt, uint32_t optionalSchemas);
 LF_C_API int32_t lf_runtime_boot(LfRuntime* rt);
 
+typedef struct LfNumericFormulaHandle
+{
+    uint64_t RuntimeId;
+    uint32_t FormulaIndex;
+    uint32_t Generation;
+} LfNumericFormulaHandle;
+
+enum
+{
+    LF_NUMERIC_OK = 0,
+    LF_NUMERIC_DISABLED = -1,
+    LF_NUMERIC_INVALID_STATE = -2,
+    LF_NUMERIC_BUSY = -3,
+    LF_NUMERIC_INVALID_HANDLE = -4,
+    LF_NUMERIC_INVALID_ARGUMENT = -5,
+    LF_NUMERIC_BUDGET_EXCEEDED = -6,
+    LF_NUMERIC_SCRIPT_ERROR = -7,
+    LF_NUMERIC_INVALID_RETURN = -8,
+    LF_NUMERIC_OUT_OF_MEMORY = -9,
+};
+
+// Configure and register before Boot. A zero registration budget uses the configured default.
+LF_C_API int32_t lf_runtime_configure_numeric_eval(LfRuntime* rt, uint8_t enabled,
+    uint32_t defaultSafepointBudget, uint32_t maxSourceBytes);
+LF_C_API int32_t lf_runtime_register_numeric_formula(LfRuntime* rt, const char* virtualPath,
+    uint32_t arity, uint32_t safepointBudget, LfNumericFormulaHandle* outHandle);
+// Owner thread, Idle or Dispatching only. Writes outResult only on success.
+LF_C_API int32_t lf_runtime_evaluate_numeric(LfRuntime* rt, LfNumericFormulaHandle handle,
+    const double* inputs, uint32_t inputCount, double* outResult);
+
 /* Zero indicates success. The view and its tickets are available until EndStep.
  * The bytes retain their wire layout. Outbound handles contain a 48-bit EntityId.
  */
@@ -95,6 +125,7 @@ LF_C_API int32_t lf_outbound_view(const LfRuntime* rt, LfBufferSlice* outSlice);
 /* LF_TICKET_OK hands the command to the caller for execution and completion. */
 LF_C_API int32_t lf_acquire_action_ticket(const LfRuntime* rt, uint32_t outboundMsgIndex, LfActionTicketC* outTicket);
 LF_C_API void lf_runtime_end_step(LfRuntime* rt);
+// The borrowed callback runs in Dispatching and may evaluate a numeric formula.
 LF_C_API int32_t lf_runtime_step_with_callback(LfRuntime* rt, double dt, uint32_t frameIndex,
     LfOutboundCallback cb, void* userData);
 

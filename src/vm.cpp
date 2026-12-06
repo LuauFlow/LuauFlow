@@ -363,6 +363,16 @@ void Runtime::Interrupt(lua_State* state, int gc)
     auto& runtime = FromVm(state);
     if (gc >= 0)
         return;
+    if (runtime.m_InNumericEval && state == runtime.m_FormulaThread)
+    {
+        if (runtime.m_NumericSafepointsRemaining == 0)
+        {
+            runtime.m_NumericBudgetExceeded = true;
+            luaL_error(state, "LuauFlow numeric formula safepoint budget exceeded");
+        }
+        --runtime.m_NumericSafepointsRemaining;
+        return;
+    }
     if (runtime.m_Config.DeterministicExecution)
     {
         // Luau invokes this at interpreter safepoints. GC interrupts carry a nonnegative state.
@@ -396,13 +406,15 @@ void Runtime::Interrupt(lua_State* state, int gc)
     }
 }
 
-int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void* context, std::string* error)
+int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void* context,
+    std::string* error, bool logError)
 {
     if (!lua_checkstack(state, 2))
     {
         if (error && error->empty())
             *error = "Could not reserve stack space for protected Luau call";
-        Log(LogLevel::Error, "Could not reserve stack space for protected Luau call");
+        if (logError)
+            Log(LogLevel::Error, "Could not reserve stack space for protected Luau call");
         return LUA_ERRMEM;
     }
     const int top = lua_gettop(state);
@@ -414,7 +426,8 @@ int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void
     {
         if (error && error->empty())
             *error = ErrorText(state);
-        Log(LogLevel::Error, ErrorText(state));
+        if (logError)
+            Log(LogLevel::Error, ErrorText(state));
     }
     lua_settop(state, top);
     return status;
@@ -440,13 +453,15 @@ bool Runtime::BootVm()
     }
     if (ProtectedCall(m_Lua, SetupVm, this) != LUA_OK)
         return false;
+    if (m_Config.EnableNumericEval && !BootNumericFormulas())
+        return false;
     if (m_Inbound->FrontStorage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok ||
         m_Outbound->Storage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok)
     {
         Log(LogLevel::Error, "Luau frame buffer allocation failed");
         return false;
     }
-    if (!m_Config.DeterministicExecution && callbacks->interrupt)
+    if (!m_Config.DeterministicExecution && m_Config.WatchdogMs > 0)
     {
         m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
         m_WatchdogActive = true;
@@ -481,7 +496,7 @@ void Runtime::SetupVm(lua_State* state, void* context)
         if (runtime.m_Config.MaxDeterministicInstructions != 0)
             lua_callbacks(state)->interrupt = Interrupt;
     }
-    else if (runtime.m_Config.WatchdogMs != 0)
+    else if (runtime.m_Config.WatchdogMs > 0 || runtime.m_Config.EnableNumericEval)
     {
         auto* callbacks = lua_callbacks(state);
         callbacks->interrupt = Interrupt;
@@ -501,6 +516,9 @@ void Runtime::CloseVm()
         lua_close(m_Lua);
     m_Lua = nullptr;
     m_StepThread = nullptr;
+    m_FormulaThread = nullptr;
+    for (auto& formula : m_NumericFormulaModules)
+        formula.Reference = LUA_NOREF;
     m_TrampolineRef = m_GlobalsRef = m_EntryRef = m_StepThreadRef = LUA_NOREF;
     m_Modules.clear();
     m_Codegen = m_WatchdogActive = false;
@@ -564,7 +582,7 @@ std::string Runtime::NormalizeModule(std::string_view request, std::string_view 
 Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request, std::string_view importer)
 {
     const auto canonical = NormalizeModule(request, importer);
-    if (canonical.empty())
+    if (canonical.empty() || IsNumericFormula(canonical))
         return nullptr;
     const auto live = m_Modules.find(canonical);
     if (m_Reload)
@@ -602,7 +620,7 @@ Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request
 }
 
 Runtime::FileStatus Runtime::ReadScriptFile(
-    const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes, std::size_t& size)
+    const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes, std::size_t& size, std::size_t maxBytes)
 {
     if (m_Config.ReadScript)
     {
@@ -610,7 +628,7 @@ Runtime::FileStatus Runtime::ReadScriptFile(
         VfsFreeFn release = nullptr;
         const bool found = m_Config.ReadScript(m_Config.UserData, virtualPath.c_str(), &data, &size, &bytecode, &release);
         // A VFS can reuse its storage on the next call, including a nested require.
-        if (found && (data || size == 0))
+        if (found && size <= maxBytes && (data || size == 0))
         {
             bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
             if (bytes && size != 0)
@@ -627,7 +645,7 @@ Runtime::FileStatus Runtime::ReadScriptFile(
     if (!file)
         return FileStatus::Missing;
     const auto length = std::fseek(file, 0, SEEK_END) == 0 ? std::ftell(file) : -1L;
-    if (length >= 0 && std::fseek(file, 0, SEEK_SET) == 0)
+    if (length >= 0 && static_cast<std::size_t>(length) <= maxBytes && std::fseek(file, 0, SEEK_SET) == 0)
     {
         size = static_cast<std::size_t>(length);
         bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
@@ -648,7 +666,9 @@ bool Runtime::LoadDeterministicManifest()
     bool bytecode = false;
     std::uint8_t* bytes = nullptr;
     std::size_t size = 0;
-    const auto status = ReadScriptFile("@luauflow-gen/det_verified.manifest", bytecode, bytes, size);
+    auto status = ReadScriptFile("@luauflow-gen/deterministic_verified.manifest", bytecode, bytes, size);
+    if (status == FileStatus::Missing)
+        status = ReadScriptFile("@luauflow-gen/det_verified.manifest", bytecode, bytes, size);
     std::string error;
     const auto text = bytes ? std::string_view(reinterpret_cast<const char*>(bytes), size) : std::string_view{};
     const bool valid = status != FileStatus::Failed && (status == FileStatus::Missing || !bytecode) &&
@@ -1005,7 +1025,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         result.ElapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
         return result.Status = status;
     };
-    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle || m_Reload)
+    if (!IsOwner() || m_InNumericEval || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle || m_Reload)
         return finish(HotReloadStatus::InvalidState);
     if (m_Config.DeterministicExecution)
     {
@@ -1022,6 +1042,11 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
             result.Diagnostics.emplace_back(std::string(request) + ": invalid script path");
             return finish(HotReloadStatus::Failed);
         }
+        if (IsNumericFormula(path))
+        {
+            result.Diagnostics.emplace_back(path + ": restart PIE to reload this numeric formula");
+            return finish(HotReloadStatus::RestartRequired);
+        }
         if (OwnsLiveFrameworkState(path))
         {
             result.Diagnostics.emplace_back(path + ": restart PIE to reload this live framework module");
@@ -1036,8 +1061,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     Reload reload{m_Names->CreateCandidate(), result, {}, {}, {}};
     m_Reload = &reload;
     m_Phase = FramePhase::Ending;
-    m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
-    m_WatchdogActive = lua_callbacks(m_Lua)->interrupt != nullptr;
+    m_WatchdogActive = !m_Config.DeterministicExecution && m_Config.WatchdogMs > 0;
+    if (m_WatchdogActive)
+        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
     ReloadCall hook{*this, "beginReload"};
     const auto invoke = [&] { return ProtectedCall(m_Lua, CallReloadHook, &hook, &reload.Error) == LUA_OK; };
     reload.Failed = !invoke();
@@ -1153,7 +1179,7 @@ std::vector<std::string> Runtime::GetLoadedProjectModules() const
 
 bool Runtime::SetDebugOutputEnabled(bool enabled)
 {
-    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
+    if (!IsOwner() || m_InNumericEval || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
         return false;
     if (enabled && m_Config.DeterministicExecution)
         return false;
@@ -1184,7 +1210,7 @@ struct Runtime::DebugSnapshotCall
 bool Runtime::GetEntityDebugSnapshots(std::span<const std::uint64_t> entities, std::vector<EntityDebugSnapshot>& snapshots)
 {
     snapshots.clear();
-    if (!IsOwner() || m_State != RuntimeState::Running ||
+    if (!IsOwner() || m_InNumericEval || m_State != RuntimeState::Running ||
         (m_Phase != FramePhase::Idle && m_Phase != FramePhase::Ready && m_Phase != FramePhase::Dispatching))
         return false;
     const auto entity = m_Modules.find("@luauflow/entity");
@@ -1242,7 +1268,8 @@ void Runtime::ReadDebugSnapshots(lua_State* state, void* context)
 
 bool Runtime::ReadDebugPosition(std::string_view query, std::uint64_t entityId, Vec3f& outPosition)
 {
-    if (!GetOutboundView().Data || m_Config.DeterministicExecution || m_Handles.ResolveById(entityId).Handle.IsZero())
+    if (!GetOutboundView().Data || m_InNumericEval || m_Config.DeterministicExecution ||
+        m_Handles.ResolveById(entityId).Handle.IsZero())
         return false;
     const auto entry = std::ranges::find_if(m_Queries, [&](const auto& native) {
         return query == native.Name && std::string_view(native.Signature) == "(handle: number) -> vector?";
@@ -1266,7 +1293,7 @@ bool Runtime::ReadDebugPosition(std::string_view query, std::uint64_t entityId, 
 
 std::uint64_t Runtime::GetDebugGhostDrops()
 {
-    if (!GetOutboundView().Data)
+    if (!GetOutboundView().Data || m_InNumericEval)
         return 0;
     const auto debug = m_Modules.find("@luauflow/debug");
     if (debug == m_Modules.end())
@@ -1580,7 +1607,7 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     auto* thread = m_StepThread;
     WatchdogRecovery recovery{this};
     auto* previousRecovery = ActiveWatchdogRecovery;
-    if (!m_Config.DeterministicExecution && lua_callbacks(m_Lua)->interrupt)
+    if (!m_Config.DeterministicExecution && m_Config.WatchdogMs > 0)
     {
         m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
         m_WatchdogActive = true;
@@ -1679,7 +1706,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
         return {StepStatus::DebugPaused};
     if (m_State != RuntimeState::Running)
         return {StepStatus::InvalidState};
-    if (m_Phase != FramePhase::Idle)
+    if (m_InNumericEval || m_Phase != FramePhase::Idle)
         return {StepStatus::Busy};
     if (!std::isfinite(dt) || dt < 0 || (m_HasFrame && static_cast<std::int32_t>(frameIndex - m_FrameIndex) <= 0))
         return {StepStatus::InvalidArgument};
@@ -1696,8 +1723,17 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
 
     m_Phase = FramePhase::Preparing;
     auto status = DrainStaging();
-    if (status == BufferStatus::Ok)
-        status = m_Inbound->FlushToFront(frameIndex);
+    if (m_State == RuntimeState::Faulted)
+        return DiscardFrame();
+    if (status != BufferStatus::Ok && m_Config.DeterministicExecution)
+    {
+        // Retry before consuming this frame number so every accepted input stays in the same batch.
+        m_Phase = FramePhase::Idle;
+        return {StepStatus::Busy};
+    }
+    if (status != BufferStatus::Ok)
+        RecordBufferFailure(status, "Deferred staged input until the next frame", false);
+    status = m_Inbound->FlushToFront(frameIndex);
     if (status != BufferStatus::Ok)
     {
         if (m_State != RuntimeState::Faulted)
@@ -1738,7 +1774,7 @@ bool Runtime::RunGC(int command, int budget)
 
 bool Runtime::CollectGarbage()
 {
-    if (!IsOwner() || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
+    if (!IsOwner() || m_InNumericEval || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
         return false;
     m_Phase = FramePhase::Ending;
     const auto result = RunGC(LUA_GCCOLLECT, 0);

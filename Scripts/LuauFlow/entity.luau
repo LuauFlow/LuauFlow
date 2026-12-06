@@ -14,6 +14,17 @@ export type PayloadCopy = {
 }
 export type EmitFn = (EntityContext, number, any, any, any, any) -> boolean
 export type ActionDoneFn = (EntityContext, number) -> ()
+export type TerminalWriter = (EntityContext, any, any, any, any) -> boolean
+type TerminalSlot = {
+    ctx: EntityContext,
+    fallback: TerminalWriter?,
+    fallbackResult: any,
+    writer: TerminalWriter?,
+    a1: any, a2: any, a3: any, a4: any,
+    previous: TerminalSlot?, nextSlot: TerminalSlot?,
+    retries: number,
+    delivered: boolean,
+}
 export type EventHandler = (EntityContext, Payload) -> string?
 export type StateNode = {
     nameId: number,
@@ -73,10 +84,12 @@ export type EntityContext = {
     seed: number,
     _wait: WaitSlot,
     _waitPayload: Payload,
+    _waitWirePayloads: { [number]: Payload },
     _waitPayloadChildren: { [any]: PayloadCopy },
     _nextToken: number,
     _co: thread?,
     _pendingAction: PendingActionSlot,
+    _pendingTerminal: TerminalSlot?,
     _pendingReemitEpoch: number,
     _resumeKind: (string | ActionDoneFn)?,
     _resumeValue: any,
@@ -98,6 +111,9 @@ local despawnHooks: { Hook } = {}
 local migrationHooks: { Hook } = {}
 local resetHooks: { Hook } = {}
 local entities: { [number]: EntityContext } = {}
+local terminalHead: TerminalSlot? = nil
+local terminalTail: TerminalSlot? = nil
+local MaxTerminalAttempts = 8
 
 local defaults: { [string]: number | boolean } = {
     _nextToken = 0, _transitionFrame = -1, _transitionCount = 0, _faulted = false,
@@ -117,7 +133,7 @@ local contextMetatable = table.freeze({
             slot.active, slot.token, slot.hostEpoch = false, 0, 0
         elseif key == "bb" then
             slot = setmetatable({}, defaultBlackboardMetatable)
-        elseif key == "_waitPayload" or key == "_waitPayloadChildren" then
+        elseif key == "_waitPayload" or key == "_waitPayloadChildren" or key == "_waitWirePayloads" then
             slot = {}
         elseif key == "_pendingReemitEpoch" then
             local action: PendingActionSlot? = rawget(ctx, "_pendingAction")
@@ -133,6 +149,69 @@ local contextMetatable = table.freeze({
 local contexts = Pool.new(function(): EntityContext
     return setmetatable({ active = table.create(1) }, contextMetatable) :: any
 end, nil)
+
+local function getOrCreateTerminal(ctx: EntityContext): TerminalSlot
+    local slot = rawget(ctx, "_pendingTerminal") :: TerminalSlot?
+    if slot then return slot end
+    local newSlot: TerminalSlot = { ctx = ctx, retries = 0, delivered = false }
+    ctx._pendingTerminal = newSlot
+    return newSlot
+end
+
+local function unlinkTerminal(slot: TerminalSlot)
+    local previous, nextSlot = slot.previous, slot.nextSlot
+    if previous then previous.nextSlot = nextSlot else terminalHead = nextSlot end
+    if nextSlot then nextSlot.previous = previous else terminalTail = previous end
+    slot.previous, slot.nextSlot, slot.writer = nil, nil, nil
+    slot.a1, slot.a2, slot.a3, slot.a4 = nil, nil, nil, nil
+end
+
+function Entity.queueTerminal(ctx: EntityContext, writer: TerminalWriter, a1: any?, a2: any?, a3: any?, a4: any?): boolean
+    if ctx._dead or ctx._despawning then return false end
+    local slot = getOrCreateTerminal(ctx)
+    if slot.writer or slot.delivered then return false end
+    slot.writer, slot.a1, slot.a2, slot.a3, slot.a4 = writer, a1, a2, a3, a4
+    local tail = terminalTail
+    slot.previous = tail
+    if tail then tail.nextSlot = slot else terminalHead = slot end
+    terminalTail = slot
+    return true
+end
+
+function Entity.queueFaultTerminal(ctx: EntityContext)
+    local slot = rawget(ctx, "_pendingTerminal") :: TerminalSlot?
+    if not slot then return end
+    local writer = slot.fallback
+    if writer and not slot.delivered then
+        if slot.writer then
+            slot.writer, slot.a1, slot.a2, slot.a3, slot.a4 = writer, slot.fallbackResult, nil, nil, nil
+        else
+            Entity.queueTerminal(ctx, writer, slot.fallbackResult)
+        end
+    end
+end
+
+function Entity.setTerminalFallback(ctx: EntityContext, writer: TerminalWriter, result: any)
+    if ctx._dead or ctx._despawning then return end
+    local slot = getOrCreateTerminal(ctx)
+    slot.fallback, slot.fallbackResult = writer, result
+    if ctx._faulted then Entity.queueFaultTerminal(ctx) end
+end
+
+function Entity.flushTerminals()
+    while terminalHead do
+        local slot = terminalHead
+        local writer = assert(slot.writer)
+        if not writer(slot.ctx, slot.a1, slot.a2, slot.a3, slot.a4) then
+            slot.retries += 1
+            -- An undeliverable terminal must fail the frame and notify the host.
+            assert(slot.retries < MaxTerminalAttempts, "Entity terminal could not be delivered after 8 attempts")
+            return
+        end
+        slot.delivered = true
+        unlinkTerminal(slot)
+    end
+end
 
 function Entity.find(id: number): EntityContext?
     return entities[id]
@@ -183,6 +262,12 @@ function Entity.release(ctx: EntityContext)
     local active = ctx.active
     local wait = rawget(ctx, "_wait") :: WaitSlot?
     local action = rawget(ctx, "_pendingAction") :: PendingActionSlot?
+    local terminal = rawget(ctx, "_pendingTerminal") :: TerminalSlot?
+    if terminal then
+        if terminal.writer then unlinkTerminal(terminal) end
+        terminal.fallback, terminal.fallbackResult = nil, nil
+        terminal.retries, terminal.delivered = 0, false
+    end
     local blackboard: Payload? = rawget(ctx, "bb")
     local payload, children = rawget(ctx, "_waitPayload"), rawget(ctx, "_waitPayloadChildren")
     table.clear(active)
@@ -212,6 +297,7 @@ function Entity.release(ctx: EntityContext)
     -- Retain cleared storage for respawns, including contexts that never needed any slots.
     ctx._dead = true
     ctx.active = active
+    if terminal then ctx._pendingTerminal = terminal end
     rawset(ctx, "bb", blackboard)
     rawset(ctx, "_wait", wait)
     rawset(ctx, "_pendingAction", action)

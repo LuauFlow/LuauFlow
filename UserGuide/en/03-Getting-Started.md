@@ -118,13 +118,19 @@ deterministic: false
 imports: [Core]
 targets: [cpp, luau] # Add csharp if C# wire codecs are needed
 
+structs:
+  TargetSnapshot:
+    fields:
+      - { name: Target, type: handle, required: true }
+      - { name: ThreatScore, type: f32 }
+
 messages:
   - name: AlertTriggered
     id: 0x8001
     dir: in
     fields:
-      - { name: Target, type: handle }
-      - { name: ThreatScore, type: f32 }
+      - { name: Snapshot, type: TargetSnapshot }
+      - { name: Modifiers, type: "map<name, f32>", max_count: 16 }
   - name: CastSpell
     id: 0x8081
     dir: out
@@ -132,10 +138,17 @@ messages:
     fields:
       - { name: Token, type: u32 }
       - { name: SpellId, type: u32 }
-      - { name: TargetEntity, type: handle }
+      - name: CastTarget
+        oneof:
+          - { tag: 1, name: Entity, type: handle, required: true }
+          - { tag: 2, name: GroundPos, type: vec3 }
+      - { name: ExtraTags, type: "repeated<name>", max_count: 8 }
 ```
 
-Common field types: `bool`, `u8`/`u16`/`u32`/`u64`, `i8`/`i16`/`i32`/`i64`, `f32`/`f64`, `vec3`, `fixed` (8-byte little-endian `int64`, `SCALE = 10000`), `name` (32-bit interned `NameId`), and `handle` (64-bit entity handle; Outbound resolves the low 48-bit `EntityId`).
+**Supported `schema: 1` type system** (fixed prefix + sequential bounded tail—no TLV/Varint):
+- **Scalar & built-in types**: `bool`, `u8`/`u16`/`u32`/`u64`, `i8`/`i16`/`i32`/`i64`, `f32`/`f64`, `vec3`, `fixed` (8-byte little-endian `int64`, `SCALE = 10000`), `name` (32-bit interned `NameId`), and `handle` (64-bit entity handle; optional `required: true` enforces a live target).
+- **Composite & bounded container types**: reusable `struct` definitions, tagged `oneof` unions (unused branch tail bytes are zero-padded and validated), bounded `repeated<T>` (`max_count`), and bounded `map<K, V>` (`max_count`, strictly ascending unique keys on the wire for O(log N) / deterministic validation).
+- **Automatic validation & handle visiting**: Pure fixed-size messages keep `#pragma pack(1)` POD fast paths (`Msg.ReadPod(Payload)`). Messages containing `oneof` or variable tail containers automatically generate exception-free `ValidatePayload`, zero-allocation `View`/`Writer` types (`readonly ref struct` with zero `unsafe` in C#), and automatic `VisitHandles` (resolving only active `oneof` branches and containers with zero manual handle-offset registration).
 
 ### 4.3 Generating & Verifying Codecs
 
@@ -149,8 +162,8 @@ python LuauFlow/Tools/LuauFlowBufferGen.py --scan LuauFlow/Protocols --scan <You
 
 - **UE Editor shortcut**: With `LuauFlowCore` enabled, you can also trigger protocol generation directly from the Editor menu.
 - **Using generated codecs**:
-  - **C++**: `#include "MyGame.buffer.gen.hpp"`, match `lf::gen::MyGame::MsgId::CastSpell` and call `Msg.ReadPod(Payload)`, and register the protocol's `SchemaDesc` with `ULuauFlowSubsystem` before boot.
-  - **Luau**: `local MyGame = require("@luauflow-gen/MyGame.buffer.gen")` and emit with `MyGame.write_CastSpell(Wire.out, ctx.id, token, spellId, target)`.
+  - **C++**: `#include "MyGame.buffer.gen.hpp"`, match `lf::gen::MyGame::MsgId::CastSpell` and read fixed PODs via `Msg.ReadPod(Payload)` or extended messages via the generated zero-copy `CastSpellView::TryRead(...)`, and register the protocol's `SchemaDesc` with `ULuauFlowSubsystem` before boot.
+  - **Luau**: `local MyGame = require("@luauflow-gen/MyGame.buffer.gen")` and emit with `MyGame.write_CastSpell(Wire.out, ctx.id, ...)` (pre-validates inputs and reserves capacity atomically before writing).
 - **Automatic `SchemaHash` guard**: At VM boot, every enabled module's 64-bit FNV-1a `SchemaHash` is verified. Any stale generated file immediately fails boot into `Faulted` rather than silently corrupting wire data.
 
 ---

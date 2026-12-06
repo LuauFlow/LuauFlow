@@ -1,5 +1,6 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using LuauFlow.Protocol.Core;
 using LuauFlow.Protocol.CoreDeterminism;
@@ -12,20 +13,20 @@ namespace LuauFlow.Protocol.Tests;
 [TestClass]
 public sealed class FrameTests
 {
-    internal const ulong SchemaHash = 0xD0DE0A058B4B4457UL;
+    internal const ulong SchemaHash = 0x94D51253A553B371UL;
     private const uint FrameIndex = 0xFFFFFFFE;
     private const ulong HostHandle = 0xA75B123456654321UL;
     private const ulong EntityId = HostHandle & LfHandle.EntityIdMask;
 
     // Docs/03 §2 wire bytes, encoded independently of the generated C# readers and writers.
     private const string InboundHex =
-        "4C4642460100020057444B8B050ADED0FEFFFFFF030000004B00000000000000" +
+        "4C4642460100020071B353A55312D594FEFFFFFF030000004B00000000000000" +
         "01000E002143655634125BA778563412547698ABC4D3E2F1EEDD" +
         "010F14002143655634125BA72143655634125BA7010000000000E0FF78563412" +
         "0301050000000000000000003A000020C0";
 
     private const string OutboundHex =
-        "4C4642460100050057444B8B050ADED0FEFFFFFF040000006200000000000000" +
+        "4C4642460100050071B353A55312D594FEFFFFFF040000006200000000000000" +
         "820F15002143655634120000785634122143655634120000000000000000200024" +
         "80021000214365563412000009000000020304052143655634120000" +
         "830F00002143655634120000" +
@@ -86,9 +87,28 @@ public sealed class FrameTests
     }
 
     [TestMethod]
+    [DataRow(LfFixed.MinRaw - 1, false)]
+    [DataRow(LfFixed.MinRaw, true)]
+    [DataRow(LfFixed.MaxRaw, true)]
+    [DataRow(LfFixed.MaxRaw + 1, false)]
+    public void FixedPodAmountValidatesBeforeFrameIsExposed(long raw, bool valid)
+    {
+        var frame = Convert.FromHexString(InboundHex);
+        int amount = LfWire.FrameHeaderSize + 2 * LfWire.MessageHeaderSize + EntitySpawned.WireSize + 8;
+        BinaryPrimitives.WriteInt64LittleEndian(frame.AsSpan(amount, 8), raw);
+        Assert.AreEqual(valid, LfBufferReader.TryOpen(frame, frame.Length, LfBufferDir.Inbound,
+            FixtureMessageLookup.All, out var reader, out var error));
+        Assert.AreEqual(valid, reader.TryReadNext(out _, out _));
+        if (!valid)
+            Assert.AreEqual(LfFrameError.InvalidPayload, error);
+    }
+
+    [TestMethod]
     [DataRow(0, "00464246", 0, LfFrameError.Magic)]
     [DataRow(4, "0200", 0, LfFrameError.WireVersion)]
     [DataRow(6, "0300", 0, LfFrameError.Direction)]
+    [DataRow(8, "0000", 0, LfFrameError.SchemaHashMismatch)]
+    [DataRow(28, "0100", 0, LfFrameError.Reserved)]
     [DataRow(24, "FFFFFFFF", 0, LfFrameError.PayloadBytes)]
     [DataRow(0, "", -1, LfFrameError.PayloadBytes)]
     [DataRow(24, "4A000000", -1, LfFrameError.MessagePayload)]
@@ -144,6 +164,11 @@ public sealed class FrameTests
         byte[] golden = Convert.FromHexString(InboundHex);
         Assert.IsFalse(LfBufferReader.TryOpen(golden, golden.Length, LfBufferDir.Inbound, FixtureMessageLookup.CoreOnly,
             out LfBufferReader reader, out LfFrameError error));
+        Assert.AreEqual(LfFrameError.SchemaHashMismatch, error);
+        LfWire.WriteU32(golden.AsSpan(8), (uint)FixtureMessageLookup.CoreOnly.SchemaHash);
+        LfWire.WriteU32(golden.AsSpan(12), (uint)(FixtureMessageLookup.CoreOnly.SchemaHash >> 32));
+        Assert.IsFalse(LfBufferReader.TryOpen(golden, golden.Length, LfBufferDir.Inbound, FixtureMessageLookup.CoreOnly,
+            out reader, out error));
         Assert.AreEqual(LfFrameError.UnknownMessage, error);
         Assert.IsFalse(reader.TryReadNext(out _, out _));
     }
@@ -158,7 +183,8 @@ public sealed class FrameTests
         Assert.IsFalse(invalid.TrySeal(out _));
         Assert.IsFalse(invalid.TryGetPayloadDestination(0, out _));
         Assert.IsFalse(invalid.TryWriteMessage(EntityDespawned.MessageId, default, payload));
-        Assert.IsTrue(LfBufferWriter.TryCreate(frame.Slice(3), 0, SchemaHash, FrameIndex, out LfBufferWriter writer));
+        Assert.IsTrue(LfBufferWriter.TryCreate(frame.Slice(3), 0, FixtureMessageLookup.CoreOnly.SchemaHash, FrameIndex,
+            out LfBufferWriter writer));
         Assert.IsFalse(writer.TryWriteMessage(EntityDespawned.MessageId, default, new byte[ushort.MaxValue + 1]));
         Assert.IsFalse(writer.TryGetPayloadDestination(EntityDespawned.WireSize + 1, out Span<byte> unavailable));
         Assert.IsTrue(unavailable.IsEmpty);
@@ -239,28 +265,26 @@ internal sealed class FixtureMessageLookup : ILfMessageMetaLookup
     internal static readonly FixtureMessageLookup All = new(includeOptional: true);
     internal static readonly FixtureMessageLookup CoreOnly = new(includeOptional: false);
     private readonly Dictionary<ushort, LfMessageMeta> _messages = new();
+    public ulong SchemaHash { get; }
 
     private FixtureMessageLookup(bool includeOptional)
     {
-        foreach (var message in CoreSchema.Messages)
-            Add(message.MessageId, message.Dir, message.WireSize);
+        Add(CoreSchema.Messages);
+        SchemaHash = LfWire.ComputeCombinedSchemaHash(new[] { (CoreSchema.ModuleName, CoreSchema.SchemaHash) });
         if (!includeOptional)
             return;
 
-        foreach (var message in CoreDeterminismSchema.Messages)
-            Add(message.MessageId, message.Dir, message.WireSize);
-        foreach (var message in CorePresentationSchema.Messages)
-            Add(message.MessageId, message.Dir, message.WireSize);
-        foreach (var message in CoreRealtimeSchema.Messages)
-            Add(message.MessageId, message.Dir, message.WireSize);
+        Add(CoreDeterminismSchema.Messages);
+        Add(CorePresentationSchema.Messages);
+        Add(CoreRealtimeSchema.Messages);
+        SchemaHash = FrameTests.SchemaHash;
     }
 
-    private void Add(ushort id, string direction, ushort size) => _messages.Add(id, new LfMessageMeta(direction switch
+    private void Add(ReadOnlySpan<LfMessageMeta> messages)
     {
-        "in" => LfBufferDir.Inbound,
-        "out" => LfBufferDir.Outbound,
-        _ => throw new ArgumentException("Invalid generated message direction.", nameof(direction)),
-    }, size));
+        foreach (var message in messages)
+            _messages.Add(message.MessageId, message);
+    }
 
     public bool TryGetMessageMeta(ushort messageId, out LfMessageMeta meta) => _messages.TryGetValue(messageId, out meta);
 }

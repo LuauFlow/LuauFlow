@@ -1,5 +1,5 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
-#include "p1a7_acceptance.hpp"
+#include "core_acceptance.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,7 +8,7 @@ namespace acceptance
 {
 namespace
 {
-constexpr auto GoldenHash = 0xD0DE0A058B4B4457ull;
+constexpr auto GoldenHash = 0x94D51253A553B371ull;
 constexpr std::uint32_t GoldenFrame = 0xFFFFFFFE;
 constexpr Handle GoldenHost{0xA75B123456654321ull};
 constexpr Handle GoldenId{GoldenHost.GetEntityId()};
@@ -127,6 +127,11 @@ void CheckOutboundFrame(BufferSlice output, const SchemaRegistry& schema)
         reject(output.Size, 4);
     }
     restore();
+    const Fixed invalid{Fixed::MaxRaw + 1};
+    std::memcpy(validator.Storage().Data() + sizeof(FrameHeader) + sizeof(MessageHeader) +
+        offsetof(Det::MoveToEntityFixed, AcceptRadius), &invalid, sizeof(invalid));
+    reject(output.Size, 4);
+    restore();
     validator.Storage().Data()[offsetof(FrameHeader, Flags)] = 0;
     reject(output.Size, 4);
 }
@@ -142,7 +147,7 @@ assert(boot.modules.Core and not boot.modules.CorePresentation)
 assert(not boot.modules.CoreRealtime and not boot.modules.CoreDeterminism)
 )lua");
     core.Boot();
-    REQUIRE(core.Vm.GetSchemaRegistry().GetCombinedHash() == 0x00F838445F2A7CDDull);
+    REQUIRE(core.Vm.GetSchemaRegistry().GetCombinedHash() == 0x6F2E702F2FCB0DE4ull);
     const auto* cancel = core.Vm.GetSchemaRegistry().FindMessageMeta(Core::CancelAction::MessageId);
     REQUIRE(cancel && cancel->Dir == BufferDir::Outbound && !cancel->HasAsyncToken);
     core.Step();
@@ -265,8 +270,8 @@ boot = { stepLoop = boot.stepLoop, schemaHashes = { Core = altered } }
 
 void ConfigValidationAndPresets()
 {
-    // Phase 1A exposes RuntimeConfig and schema/AST validation. The host policy
-    // presets belong to the UE bridge and have no Phase 1A Runtime entry point.
+    // The standalone core exposes RuntimeConfig and schema/AST validation.
+    // Host policy presets are exercised by the UE bridge tests.
     World invalid;
     invalid.SetEntry("");
     invalid.Config.MaxBufferBytes = 57;

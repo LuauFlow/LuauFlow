@@ -53,14 +53,15 @@ The UE integration is physically split into **1 required core plugin + 2 opt-in 
 LuauFlowCore (Required — zero dependency on AIModule / GAS / Mass*)
  ├── LuauThirdParty   (External: prebuilt Luau static libs + exception-safe C bridge)
  ├── LuauFlowNative   (Runtime: compiles LuauFlow/src directly, zero UE headers)
- ├── LuauFlowRuntime  (Runtime: ULuauFlowSubsystem, StepDriver, QueryContext, ILuauFlowMigrationTarget)
+ ├── LuauFlowRuntime  (Runtime: ULuauFlowSubsystem, StepDriver, QueryContext, ULuauFlowScriptBinding, composite Virtual router, sync numeric formula bridge, ILuauFlowMigrationTarget)
  └── LuauFlowEditor   (Editor Only: Hot Reload, VisLog, Type Export, DAP — never in Server/Game)
 
 LuauFlowActor (Opt-in — minimal Object host, no Mass / GAS dependency)
  └── Depends on: LuauFlowRuntime
 
 LuauFlowActorGAS (Optional Extension, EnabledByDefault: false)
- └── Depends on: GameplayAbilities, GameplayTags, LuauFlowActor, LuauFlowRuntime
+ └── Depends on: GameplayAbilities, GameplayTags, GameplayTasks, LuauFlowActor, LuauFlowRuntime
+     (ULuauFlowGASBridge, UAbilityTask_RunLuauScript, ApplyEffectToTarget, ULuauFlowGameplayEffectExecutionCalculation)
 
 LuauFlowMass (Opt-in — minimal ECS host, no LuauFlowActor / MassMovement / VAT / Bubble)
  └── Depends on: MassEntity, MassCommon, MassSignals, MassSpawner, LuauFlowRuntime
@@ -124,7 +125,7 @@ Every async intent (identified by `async_token_field` in its `.buffer.yaml`) is 
 
 ## 5. Threading & Exclusive Step Driver
 
-- **Single-Threaded VM**: The Luau VM is accessed strictly on the main thread / UE GameThread.
+- **Single-Threaded VM & Restricted Synchronous Numeric Evaluation**: The Luau VM is accessed strictly on the main thread / UE GameThread. Behavior orchestration always runs in a single `lua_resume` per logic frame. In non-deterministic authoritative worlds that explicitly enable `EnableNumericEval`, hosts may also invoke pre-registered pure numeric formulas synchronously via `lua_pcall` strictly during `{FramePhase::Idle, FramePhase::Dispatching}` windows (covering immediate GAS `ExecutionCalculation` runs triggered while dispatching `ApplyEffectToTarget`). Formula execution runs on a dedicated, isolated read-only Luau thread (no `_G` fallback, AST-whitelisted, interpreted, non-reentrant—including blocking `CollectGarbage()` during eval—and protected by an independent safepoint budget decoupled from the main `WatchdogMs`).
 - **Mass Parallel Safety**: Mass worker threads never touch the Luau VM. Off-thread events are staged in a thread-safe `InboundStaging` queue and merged on the GameThread; Outbound dispatch runs on the GameThread within the frozen permissions declared in `FLuauFlowMassAccessRegistry`.
 - **Exclusive `StepDriver`**: Each `ULuauFlowSubsystem` selects **one** driver before boot (`DefaultWorldTick`, `MassPhase`, or `ExternalLogicFrame`) and issues a move-only `FLuauFlowStepDriverToken`. Enabling `LuauFlowMass` never hijacks a world's existing step driver automatically.
 

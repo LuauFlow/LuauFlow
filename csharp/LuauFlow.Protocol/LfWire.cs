@@ -98,6 +98,14 @@ namespace LuauFlow.Protocol
             return true;
         }
 
+        public static bool IsZero(ReadOnlySpan<byte> bytes)
+        {
+            foreach (byte value in bytes)
+                if (value != 0)
+                    return false;
+            return true;
+        }
+
         public static bool TryReadFrameHeader(ReadOnlySpan<byte> src, out LfFrameHeader header)
         {
             header = default;

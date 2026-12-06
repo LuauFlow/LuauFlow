@@ -118,13 +118,19 @@ deterministic: false
 imports: [Core]
 targets: [cpp, luau] # 需要 C# 跨端时添加 csharp
 
+structs:
+  TargetSnapshot:
+    fields:
+      - { name: Target, type: handle, required: true }
+      - { name: ThreatScore, type: f32 }
+
 messages:
   - name: AlertTriggered
     id: 0x8001
     dir: in
     fields:
-      - { name: Target, type: handle }
-      - { name: ThreatScore, type: f32 }
+      - { name: Snapshot, type: TargetSnapshot }
+      - { name: Modifiers, type: "map<name, f32>", max_count: 16 }
   - name: CastSpell
     id: 0x8081
     dir: out
@@ -132,10 +138,17 @@ messages:
     fields:
       - { name: Token, type: u32 }
       - { name: SpellId, type: u32 }
-      - { name: TargetEntity, type: handle }
+      - name: CastTarget
+        oneof:
+          - { tag: 1, name: Entity, type: handle, required: true }
+          - { tag: 2, name: GroundPos, type: vec3 }
+      - { name: ExtraTags, type: "repeated<name>", max_count: 8 }
 ```
 
-常用字段类型：`bool`、`u8`/`u16`/`u32`/`u64`、`i8`/`i16`/`i32`/`i64`、`f32`/`f64`、`vec3`、`fixed`（8 字节小端 `int64`，`SCALE = 10000`）、`name`（32 位驻留 `NameId`）、`handle`（64 位实体句柄，Outbound 解析低 48 位 `EntityId`）。
+**统一 `schema: 1` 类型模型**（定长前缀 + 顺序定长尾段，拒绝 TLV / Varint）：
+- **标量与内置类型**：`bool`、`u8`/`u16`/`u32`/`u64`、`i8`/`i16`/`i32`/`i64`、`f32`/`f64`、`vec3`、`fixed`（8 字节小端 `int64`，`SCALE = 10000`）、`name`（32 位驻留 `NameId`）、`handle`（64 位实体句柄；可选 `required: true` 声明非零有效目标）。
+- **复合与有界容器类型**：可复用 `struct`、带 tag 的 `oneof`（短分支尾部强制零填充校验）、带 `max_count` 的有界 `repeated<T>`、以及带 `max_count` 且线上键严格升序唯一的 `map<K, V>`。
+- **自动校验与句柄访问**：纯定长消息保留 `#pragma pack(1)` POD 快路径（`Msg.ReadPod(Payload)`）；含 `oneof` 或尾段容器的消息由生成器自动产出无异常 `ValidatePayload`、零堆分配 `View`/`Writer`（C# 为零 `unsafe` 的 `readonly ref struct`），以及自动 `VisitHandles`（仅访问活动 `oneof` 分支与容器内句柄，彻底免手工注册偏移）。
 
 ### 4.3 生成三端代码并校验
 
@@ -149,8 +162,8 @@ python LuauFlow/Tools/LuauFlowBufferGen.py --scan LuauFlow/Protocols --scan <You
 
 - **UE 编辑器快捷方式**：安装 `LuauFlowCore` 后也可直接点击编辑器菜单生成协议。
 - **使用生成代码**：
-  - **C++ 侧**：`#include "MyGame.buffer.gen.hpp"`，通过 `lf::gen::MyGame::MsgId::CastSpell` 与 `Msg.ReadPod(Payload)` 零拷贝读取，并在 `ULuauFlowSubsystem` 启动前注册该协议的 `SchemaDesc`。
-  - **Luau 侧**：`local MyGame = require("@luauflow-gen/MyGame.buffer.gen")`，通过 `MyGame.write_CastSpell(Wire.out, ctx.id, token, spellId, target)` 写入 Outbound。
+  - **C++ 侧**：`#include "MyGame.buffer.gen.hpp"`，通过 `lf::gen::MyGame::MsgId::CastSpell` 匹配消息——定长 POD 用 `Msg.ReadPod(Payload)`，扩展消息用自动生成的零拷贝 `CastSpellView::TryRead(...)` 读取，并在 `ULuauFlowSubsystem` 启动前注册该协议的 `SchemaDesc`。
+  - **Luau 侧**：`local MyGame = require("@luauflow-gen/MyGame.buffer.gen")`，通过 `MyGame.write_CastSpell(Wire.out, ctx.id, ...)` 写入 Outbound（写入前自动预检输入合法性与总长并单次原子预留容量）。
 - **SchemaHash 自动护栏**：VM 启动时会逐一核对所有已启用模块的 64 位 FNV-1a `SchemaHash`，任一端未重新生成导致布局不一致会立即拒绝启动并转入 `Faulted`。
 
 ---

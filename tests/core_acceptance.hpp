@@ -182,6 +182,7 @@ inline void ExpectInbound(World& world, std::initializer_list<std::uint16_t> ids
 
 void FullCoreSchema();
 void CrossLangBinaryFixture();
+void ExtendedTypesAndStrictReject();
 void CompletionAuthorityMatrix();
 void ConfigValidationAndPresets();
 void CAbiSmoke();

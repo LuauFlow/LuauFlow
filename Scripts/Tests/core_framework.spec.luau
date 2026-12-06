@@ -218,36 +218,47 @@ local function independentWaits()
     host:close()
 end
 
--- This reader is checked against the generated GameSkill reader in test_buffer_gen.py.
+local function localPostWait()
+    local script = register({
+        name = "SpecPostedWait", initial = "Wait",
+        states = {
+            Wait = { run = function(ctx)
+                ctx.bb.received = assert(Scheduler.waitEvent(ctx, "Posted")).Value
+                return nil
+            end },
+        },
+    })
+    local host = Test.mockHost()
+    host:spawn(1, script)
+    host:step()
+    local ctx = context(1)
+    HFSM.post(ctx, "Posted", { Value = 42 }, { "Value" })
+    host:step()
+    host:step()
+    equal(ctx.bb.received, 42)
+    host:close()
+end
+
+local Shape = require("@luauflow/wire_shape")
 local PointsProtocol = {
-    Module = "GameSkill", SchemaHashLo = 0x2E5C24C1, SchemaHashHi = 0x6AE0F896,
+    Module = "GameSkill", SchemaHashLo = 0x2EE9A0EF, SchemaHashHi = 0x2817B82C,
     Id = { ProjectNotice = 0x8000 },
     Meta = {
         [0x8000] = {
-            MessageId = 0x8000, Dir = "in", WireSize = 7,
-            HasAsyncToken = false, TokenOffset = 0, DispatchMode = "-",
+            MessageId = 0x8000, Dir = "in", PrefixSize = 7, MinWireSize = 7, MaxWireSize = 7,
+            HasAsyncToken = false, TokenOffset = 0, DispatchMode = "-", Extended = false,
+            Fields = {
+                { Name = "Result", Kind = "u8", Offset = 0, Width = 1 },
+                { Name = "Points", Kind = "array", Offset = 1, Width = 6, Count = 3, Stride = 2,
+                    Element = { Name = "", Kind = "u16", Offset = 0, Width = 2 } },
+            },
         },
     },
 }
 type ProjectNoticePayload = { Result: number, Points: { number } }
 
 function PointsProtocol.read_ProjectNotice(b: buffer, o: number, payloadSize: number, payload: ProjectNoticePayload): boolean
-    if payloadSize ~= 7 or o < 0 or o % 1 ~= 0 or o > buffer.len(b) - payloadSize then
-        return false
-    end
-    payload.Result = buffer.readu8(b, o)
-    do
-        local arrPoints = payload.Points
-        if arrPoints == nil then
-            arrPoints = table.create(3)
-            payload.Points = arrPoints
-        end
-        for index = 1, 3 do
-            local fieldOffset = o + 1 + (index - 1) * 2
-            arrPoints[index] = buffer.readu16(b, fieldOffset)
-        end
-    end
-    return true
+    return Shape.open(PointsProtocol.Meta[0x8000] :: any, b, o, payloadSize, payload :: any)
 end
 
 local function writeNotice(host: Test.MockHost, target: number, first: number): (buffer, number)
@@ -288,8 +299,8 @@ local function independentArrayWaits()
     equal(array[1], 22)
     host:step()
     local a, b = context(1).bb.first, context(2).bb.first
-    equal(context(1)._waitPayload.Points, a)
-    equal(context(2)._waitPayload.Points, b)
+    equal(context(1)._waitWirePayloads[0x8000].Points, a)
+    equal(context(2)._waitWirePayloads[0x8000].Points, b)
     assert(a ~= b)
     for i = 1, 3 do
         equal(a[i], 10 + i)
@@ -628,6 +639,7 @@ local cases: { Test.Case } = {
     { name = "Cleanup of live entities after failed frame dispatch", run = cleanupAfterFailedDispatch },
     { name = "HFSM validation, LCA and transition limit", run = stateMachine },
     { name = "Timers and independent event payloads", run = independentWaits },
+    { name = "Local posted events wake matching waiters", run = localPostWait },
     { name = "Same-frame inbound arrays remain private and are reused", run = independentArrayWaits },
     { name = "Action overflow, ghost receipts, pool and cancellation retry", run = schedulerPoolAndCancel },
     { name = "Mixed handoff chains and epoch rollover", run = migrationChains },

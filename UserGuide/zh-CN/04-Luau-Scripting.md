@@ -86,11 +86,12 @@ HFSM.register(LF.name("AI.AlertUnit"), Machine)
 
 - `Scheduler.wait(ctx, seconds)`：挂起指定秒数（逻辑时钟）。
 - `Scheduler.waitFrames(ctx, frames)`：挂起指定逻辑帧数（推荐用于确定性模式）。
-- `Scheduler.waitEvent(ctx, eventName, timeout?)`：等待指定事件到达或超时；返回事件载荷表或 `nil`。
+- `Scheduler.waitEvent(ctx, eventName, timeout?)`: 等待指定事件到达或超时；返回事件载荷表的独立私有快照（安全隔离同帧多等待协程的 `repeated`/`map`/`oneof` 载荷），超时返回 `nil`。
 - `Scheduler.runAction(ctx, emitFn, reemitFn?, a1, a2, a3, a4)`：在协程中发起异步意图并挂起等待 `ActionDone`，返回 `(result, token)`。
   - 若写入 `Outbound` Buffer 失败（超过 `MaxBufferBytes`），**立即返回 `Core.ActionResult.Failed`**，不会永久挂起。
   - 若在等待期间状态退出或被中断，调度器自动发 `CancelAction` 并丢弃后续迟到的旧 `ActionToken` 回执。
   - `a1..a4` 通过参数槽透传给模块级静态 `emitFn`，避免每次调用创建临时闭包！
+- **实体预留终态可靠交付**：需要回报脚本终态的宿主（如 `UAbilityTask_RunLuauScript` 的 `AbilityScriptFinished`）使用按需懒分配的每实体终态槽——当单帧 Outbound 已满时自动在后续帧重试发送，若实体协程报错则触发兜底失败回报，避免宿主永久等待。
 
 ### 自定义异步动作封装（零 GC 写法）
 
@@ -135,7 +136,25 @@ end
 
 ---
 
-## 5. 热路径零 GC 与编写规范
+## 5. 纯数值公式模块编写规范（可选同步求值）
+
+当非确定性权威 World 开启同步数值公式求值（例如用于 GAS `ULuauFlowGameplayEffectExecutionCalculation`）时，公式模块必须返回单个纯 Luau 函数，接收数值参数并返回恰好 1 个有限 `number`：
+
+```lua
+--!strict
+return function(baseDamage: number, attackPower: number, targetArmor: number): number
+    local raw = baseDamage + attackPower * 1.25
+    local mitigation = math.clamp(targetArmor / (targetArmor + 100), 0, 0.75)
+    return math.max(0, raw * (1 - mitigation))
+end
+```
+
+- **严格沙盒隔离**：公式运行在独立的只读 Luau 线程中（解释执行、无主 `_G` 回退），仅暴露只读 `math` 子集（`abs`、`min`、`max`、`clamp`、`floor`、`ceil`、`sqrt`）；编译期 AST 白名单严格禁止 `require`、`LF`、`coroutine`、`buffer`、`debug`、`os`、`math.random`、可变外部捕获与 `yield`。
+- **热重载策略**：修改已注册数值公式模块时热重载返回 `HotReloadStatus::RestartRequired`，保持当前运行态安全不就地替换。
+
+---
+
+## 6. 热路径零 GC 与编写规范
 
 为了将稳态 Luau 内存分配控制在 **< 1 KB/帧**，编写业务脚本请遵循以下守则：
 

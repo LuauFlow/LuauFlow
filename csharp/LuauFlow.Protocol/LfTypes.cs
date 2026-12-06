@@ -106,22 +106,42 @@ namespace LuauFlow.Protocol
         public readonly LfHandle Target => new LfHandle { Raw = ((ulong)TargetHi << 32) | TargetLo };
     }
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public delegate bool LfPayloadValidator(ReadOnlySpan<byte> payload);
+
+    public enum LfDispatchMode : byte { None, HostExecutor, Range }
+
     public readonly struct LfMessageMeta
     {
+        public readonly ushort MessageId;
         public readonly LfBufferDir Direction;
-        public readonly ushort WireSize;
+        public readonly ushort PrefixSize;
+        public readonly ushort MinWireSize;
+        public readonly ushort MaxWireSize;
+        public readonly bool HasAsyncToken;
+        public readonly ushort TokenOffset;
+        public readonly LfDispatchMode Dispatch;
+        public readonly LfPayloadValidator? ValidatePayload;
 
-        public LfMessageMeta(LfBufferDir direction, ushort wireSize)
+        public LfMessageMeta(ushort messageId, LfBufferDir direction, ushort prefixSize, ushort minWireSize,
+            ushort maxWireSize, bool hasAsyncToken, ushort tokenOffset, LfDispatchMode dispatch,
+            LfPayloadValidator? validatePayload)
         {
+            MessageId = messageId;
             Direction = direction;
-            WireSize = wireSize;
+            PrefixSize = prefixSize;
+            MinWireSize = minWireSize;
+            MaxWireSize = maxWireSize;
+            HasAsyncToken = hasAsyncToken;
+            TokenOffset = tokenOffset;
+            Dispatch = dispatch;
+            ValidatePayload = validatePayload;
         }
     }
 
     /// <summary>Looks up message IDs in the modules enabled for the current schema.</summary>
     public interface ILfMessageMetaLookup
     {
+        ulong SchemaHash { get; }
         bool TryGetMessageMeta(ushort messageId, out LfMessageMeta meta);
     }
 }

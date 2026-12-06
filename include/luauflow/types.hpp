@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <type_traits>
 
@@ -59,20 +60,65 @@ struct FixedVec3
     Fixed X;
     Fixed Y;
     Fixed Z;
+
+    constexpr bool IsInValidRange() const
+    {
+        return X.IsInValidRange() && Y.IsInValidRange() && Z.IsInValidRange();
+    }
 };
 
 enum class BufferDir : std::uint8_t { Inbound = 0, Outbound = 1 };
 enum class DispatchMode : std::uint8_t { None = 0, HostExecutor = 1, Range = 2 };
 enum class LogLevel : std::uint8_t { Debug, Info, Warning, Error, Fatal };
 
+using PayloadValidatorFn = bool (*)(const std::uint8_t*, std::uint16_t) noexcept;
+using HandleVisitorFn = bool (*)(std::uint16_t offset, Handle wire, bool required, void* context) noexcept;
+using VisitHandlesFn = bool (*)(const std::uint8_t*, std::uint16_t, HandleVisitorFn, void*) noexcept;
+
+template<class T>
+T WireLoad(const std::uint8_t* bytes) noexcept
+{
+    static_assert(std::is_trivially_copyable_v<T>);
+    T value;
+    std::memcpy(&value, bytes, sizeof(T));
+    return value;
+}
+
+inline bool WireZero(const std::uint8_t* bytes, std::size_t size) noexcept
+{
+    for (std::size_t index = 0; index < size; ++index)
+        if (bytes[index] != 0)
+            return false;
+    return true;
+}
+
 struct MessageMeta
 {
     std::uint16_t MessageId;
     BufferDir Dir;
-    std::uint16_t WireSize;
+    std::uint16_t PrefixSize;
+    std::uint16_t MinWireSize;
+    std::uint16_t MaxWireSize;
     bool HasAsyncToken;
     std::uint16_t TokenOffset;
     DispatchMode Dispatch;
+    PayloadValidatorFn ValidatePayload = nullptr;
+    VisitHandlesFn VisitHandles = nullptr;
+    bool HasRequiredHandles = false;
+
+    bool AcceptsPayload(const std::uint8_t* payload, std::size_t size) const noexcept
+    {
+        if (size < MinWireSize || size > MaxWireSize || (size != 0 && !payload))
+            return false;
+        const auto wireSize = static_cast<std::uint16_t>(size);
+        if (ValidatePayload)
+            return ValidatePayload(payload, wireSize);
+        return !HasRequiredHandles || (VisitHandles && VisitHandles(payload, wireSize,
+            [](std::uint16_t, Handle handle, bool required, void*) noexcept
+            {
+                return !required || handle.GetEntityId() != 0;
+            }, nullptr));
+    }
 };
 
 struct FlagExtension

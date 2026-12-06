@@ -88,13 +88,15 @@ function Test.mockHost(modules: { [string]: Schema.Protocol }?, maxBytes: number
     return host
 end
 
-function MockHost.reserve(self: MockHost, id: number, target: number, hostType: number?): (buffer, number)
+function MockHost.reserve(self: MockHost, id: number, target: number, hostType: number?, payloadSize: number?): (buffer, number)
     local meta = self.registry.meta[id]
     assert(meta and meta.Dir == "in", "MockHost requires an inbound message")
-    local b, offset = Wire.reserve(self.inbound, id, meta.WireSize, target)
+    local size = payloadSize or meta.MinWireSize
+    assert(size >= meta.MinWireSize and size <= meta.MaxWireSize, "Invalid test payload size")
+    local b, offset = Wire.reserve(self.inbound, id, size, target)
     assert(b, "Mock inbound is full")
     buffer.writeu8(b, offset - 1, hostType or 1)
-    Wire.commit(self.inbound, meta.WireSize)
+    Wire.commit(self.inbound, size)
     return b, offset
 end
 

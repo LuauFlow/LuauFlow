@@ -30,6 +30,8 @@ Enable only the plugins your project needs (all 3 optional extension plugins def
   ```
 - **Read-Only Queries (`ILuauFlowQueryProvider`)**: Call `RegisterQueryProvider` to expose read-only world queries to `LF.query.*` in Luau (e.g., distance checks, team queries, traces). Queries must never mutate world state.
 - **Optional `ULuauFlowActionCatalog`**: When `CorePresentation` is enabled, assign a shared `ActionCatalog` asset so Actor and Mass share identical `NameId → uint8 ActionId` mappings.
+- **Shared Virtual Script Binding (`ULuauFlowScriptBinding` & `ILuauFlowVirtualIntentExecutor`)**: Non-Actor UObject hosts—such as a project `UWorldSubsystem` (e.g., encounter/wave director) or `UAbilityTask_RunLuauScript`—can own a `ULuauFlowScriptBinding`, configure `ScriptModule` + `Executor`, and call `Start(World)`, `PostSignal(...)` / `PostMessage(...)`, and `Stop()`. `ULuauFlowSubsystem` composes a per-World `Virtual` dispatcher that routes intents by logical handle (coexisting cleanly with custom `Virtual` dispatchers) and broadcasts `OnRuntimeUnavailableDelegate` (`BootFailed` / `Faulted` / `Reset` / `WorldTeardown`) so bindings can clear stale handles and call `ResetForRebind()` cleanly.
+- **Opt-In Synchronous Numeric Formula Bridge**: Enable `FLuauFlowWorldConfig::bEnableNumericFormulaEval` (mutually exclusive with `bDeterministicExecution`) and set `NumericFormulaSafepointBudget`, register formula modules during boot, and invoke `ULuauFlowSubsystem::EvaluateNumericFormula(...)` during `{Idle, Dispatching}` windows (profiled under `STAT_LuauFlow_NumericEval`).
 
 ### 2.2 `LuauFlowUEConvert.h`
 
@@ -55,9 +57,29 @@ Generated `*.buffer.gen.hpp` headers use engine-agnostic POD types (`lf::Vec3`, 
 
 ## 4. `LuauFlowActorGAS`: Optional GAS Integration
 
-Enable `LuauFlowActorGAS` to connect Luau intents to `UGameplayAbility` via `ULuauFlowGASSubsystem` and `FLuauFlowGASBridge`:
-- Activate abilities by `GameplayTag` and automatically submit `Succeeded` / `Cancelled` / `Failed` via the stored `FLuauFlowActionTicket` when the ability ends or cancels.
-- Forward selected `GameplayTag` changes into Luau `Inbound` events so HFSMs can orchestrate combos and interrupts without coupling scripts directly to `UAbilitySystemComponent`.
+Enable `LuauFlowActorGAS` (`EnabledByDefault: false`) for full Gameplay Ability System integration across three complementary layers:
+
+### 4.1 Actor GAS Bridge (`ULuauFlowGASSubsystem` & `ULuauFlowGASBridge`)
+- Map Luau intents to `UGameplayAbility` activation by `GameplayTag`, automatically submitting `Succeeded` / `Cancelled` / `Failed` via the stored `FLuauFlowActionTicket` when the ability finishes or cancels.
+- Forward selected `GameplayTag` changes into Luau `Inbound` events so HFSMs can orchestrate combos and interrupts without coupling scripts to `UAbilitySystemComponent`.
+
+### 4.2 Ability Script Orchestration (`UAbilityTask_RunLuauScript`)
+- Exposed to both Blueprints (`Run Luau Script`) and C++ (`UAbilityTask_RunLuauScript::RunLuauScript`), sharing `LuauFlowRuntime`'s `ULuauFlowScriptBinding` infrastructure.
+- Each ability activation spawns an isolated `Virtual` script instance, delivers `AbilityScriptStarted` (carrying caster, target, `ParamTag`, `Magnitude`, `TargetSlotCount`, and `CustomScalars: map<name, f32>`), and listens for `AbilityScriptFinished` to broadcast `OnCompleted` / `OnFailed` / `OnCancelled`.
+- Automatically cancels in-flight actions, revokes binding identity `(RuntimeId, Handle)`, and cleans up on Ability end/cancel, Runtime fault, or World reset so Abilities never hang.
+
+### 4.3 Source/Target GameplayEffect Application (`ApplyEffectToTarget`, `0x1284`)
+- Retains existing self-apply `ApplyEffect` semantics while adding an awaitable `ApplyEffectToTarget` intent (`ActorGAS.buffer.yaml` / `@luauflow-gas/gas`):
+  - **`EffectTarget` (`oneof`)**: Either `Entity` (`handle`, `required: true`, automatically visited by generated `VisitHandles`) or `Slot` (`u16`, 1-based index into the flattened, hole-preserving `FGameplayAbilityTargetDataHandle` slot table—max 32 slots—allowing abilities to affect ASC-only Actors without LuauFlow entities).
+  - **Pooled-Actor & Authority Safety**: Captured slots snapshot `(RuntimeId, Handle, HostEpoch)` for targets with `ULuauFlowComponent` so pooled/rebound Actors are rejected (`Failed`); both Actor and Ability paths enforce source ASC authority before creating specs.
+  - **Context & Dynamic `SetByCaller`**: Ability activations `Duplicate()` `Ability->MakeEffectContext(...)` (preserving `Instigator`, `EffectCauser`, `Ability`, and `SourceObject`), attach the slot's copied `FHitResult` when present, apply whitelisted `SetByCaller: map<name, f32>` (up to 64 entries), and map `AppliedHandle.WasSuccessfullyApplied()` to `ActionDone` (`Succeeded` for Instant/Duration/Periodic; `Failed` when blocked by Immunity or Application Tags).
+
+### 4.4 Synchronous Luau Execution Calculations (`ULuauFlowGameplayEffectExecutionCalculation`)
+- Abstract, `Blueprintable` subclass of `UGameplayEffectExecutionCalculation` with **strictly read-only CDO configuration** (zero mutable runtime state on the CDO):
+  - Configure `FormulaModulePath`, ordered multi-source `TArray<FLuauFlowExecutionInput>` (`CapturedAttribute`, `SetByCallerTag`, `SpecMeta [Level/StackCount/Period]`, `Constant`), `OutputAttribute`, `OutputModifierOp`, `bClampOutput` / `MinOutput` / `MaxOutput`, and optional `SafepointBudgetOverride`.
+  - Override `GatherCustomInputs(const FGameplayEffectCustomExecutionParameters&, TArray<double, TInlineAllocator<16>>& InOutInputs) const` (with `CustomInputCount`) to append arbitrary custom numeric inputs—and declare additional captures directly in `RelevantAttributesToCapture` (preserved and deduplicated across `RebuildAttributeCaptures()`).
+- Register native or Blueprint Calculation classes before World boot via `ULuauFlowGASSubsystem::RegisterExecutionCalculation(...)`. Multiple Calculations can share one compiled formula module with distinct safepoint budgets; handles are cached per `(RuntimeId, CalculationClass)` to support concurrent multi-PIE worlds.
+- At execution time, `Execute_Implementation` resolves `UWorld*` from `TargetASC->GetWorld()`, enforces the authority gate at entry (skipping predicting clients), respects GAS attribute snapshot & periodic semantics, evaluates synchronously in `{Idle, Dispatching}` windows, and emits zero modifiers on error/budget-exceeded/NaN/OOM while keeping subsequent frames healthy.
 
 ---
 

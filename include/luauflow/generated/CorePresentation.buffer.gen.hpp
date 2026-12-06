@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include "luauflow/types.hpp"
@@ -13,7 +15,7 @@
 
 namespace lf::gen::CorePresentation
 {
-inline constexpr std::uint64_t SchemaHash = 0xBB033A6D50A06C29ull;
+inline constexpr std::uint64_t SchemaHash = 0xAE77DAA3831E6410ull;
 
 enum class StateFlags : std::uint32_t
 {
@@ -62,6 +64,14 @@ struct SetSyncedState
     std::uint8_t Reserved;
     lf::Handle LookAt;
 };
+static_assert(std::is_trivially_copyable_v<SetSyncedState>);
+static_assert(sizeof(SetSyncedState) == 16);
+static_assert(offsetof(SetSyncedState, StateFlags) == 0);
+static_assert(offsetof(SetSyncedState, Stance) == 4);
+static_assert(offsetof(SetSyncedState, ActionId) == 5);
+static_assert(offsetof(SetSyncedState, ActionCounter) == 6);
+static_assert(offsetof(SetSyncedState, Reserved) == 7);
+static_assert(offsetof(SetSyncedState, LookAt) == 8);
 
 struct PlayAction
 {
@@ -72,28 +82,26 @@ struct PlayAction
     lf::NameId Action;
     std::uint16_t PlayRateMilli;
 };
-
-#pragma pack(pop)
-
-static_assert(std::is_trivially_copyable_v<SetSyncedState>);
-static_assert(sizeof(SetSyncedState) == SetSyncedState::WireSize);
-static_assert(offsetof(SetSyncedState, StateFlags) == 0);
-static_assert(offsetof(SetSyncedState, Stance) == 4);
-static_assert(offsetof(SetSyncedState, ActionId) == 5);
-static_assert(offsetof(SetSyncedState, ActionCounter) == 6);
-static_assert(offsetof(SetSyncedState, Reserved) == 7);
-static_assert(offsetof(SetSyncedState, LookAt) == 8);
-
 static_assert(std::is_trivially_copyable_v<PlayAction>);
-static_assert(sizeof(PlayAction) == PlayAction::WireSize);
+static_assert(sizeof(PlayAction) == 10);
 static_assert(offsetof(PlayAction, Token) == 0);
 static_assert(offsetof(PlayAction, Action) == 4);
 static_assert(offsetof(PlayAction, PlayRateMilli) == 8);
 
+#pragma pack(pop)
+
+inline bool VisitSetSyncedStateHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size != 16 || !visitor) return false;
+    if (!visitor(static_cast<std::uint16_t>(8), lf::WireLoad<lf::Handle>(payload + 8), false, context)) return false;
+    return true;
+}
+
+
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 2> Messages{{
-    {SetSyncedState::MessageId, SetSyncedState::Dir, SetSyncedState::WireSize, false, 0, lf::DispatchMode::HostExecutor},
-    {PlayAction::MessageId, PlayAction::Dir, PlayAction::WireSize, true, 0, lf::DispatchMode::HostExecutor},
+    {SetSyncedState::MessageId, SetSyncedState::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitSetSyncedStateHandles, false},
+    {PlayAction::MessageId, PlayAction::Dir, 10, 10, 10, true, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

@@ -1,10 +1,90 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
-#include "p1a7_acceptance.hpp"
+#include "core_acceptance.hpp"
 
 namespace acceptance
 {
 namespace
 {
+void EntityTerminalDelivery()
+{
+    World world;
+    constexpr auto capacity = sizeof(FrameHeader) + 2 * (sizeof(MessageHeader) + Core::EmitSignal::WireSize);
+    world.Config.InitialInboundBytes = world.Config.InitialOutboundBytes = world.Config.MaxBufferBytes = capacity;
+    world.SetFixture("terminals.luau");
+    world.Boot();
+
+    const auto expect = [&](Handle entity, Result result, int writerOffset = 0) {
+        world.Begin(1);
+        FrameReader reader(world.Vm.GetOutboundView());
+        const auto message = reader.Next();
+        REQUIRE(message.Target.GetEntityId() == entity.GetEntityId());
+        const auto signal = Payload<Core::EmitSignal>(message);
+        REQUIRE(signal.Name == world.Vm.GetNameTable().Find("Terminal"));
+        REQUIRE(signal.Param == static_cast<int>(result) + writerOffset);
+        reader.ExpectEnd();
+        world.Vm.EndStep();
+    };
+
+    auto& source = world.Vfs.Scripts.at(std::string(Entry));
+    const auto registration = source.find("Inbound.registerTerminalFallback");
+    REQUIRE(registration != std::string::npos);
+    source.insert(registration, R"lua(
+local function writeReloadedFallback(ctx: Entity.EntityContext, result: number): boolean
+    return LF.emitSignal(ctx, terminal, result + 100)
+end
+)lua");
+    constexpr std::string_view oldWriter = "Core.Id.Signal, writeTerminal,";
+    const auto writer = source.find(oldWriter, registration);
+    REQUIRE(writer != std::string::npos);
+    source.replace(writer, oldWriter.size(), "Core.Id.Signal, writeReloadedFallback,");
+    HotReloadResult reload;
+    const auto validSource = source;
+    source.insert(source.rfind("return boot"), "error('reject after registering a new fallback')\n");
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, reload) == HotReloadStatus::Failed);
+    const auto beforeCommit = world.Spawn("TerminalAgent");
+    world.Signal(beforeCommit, "Terminal", -1);
+    expect(beforeCommit, Result::Failed);
+
+    const auto pending = world.Spawn("TerminalAgent");
+    world.Signal(pending, "Terminal", -2);
+    world.Step(2); // Filler commands consume the entire outbound frame.
+    source = validSource;
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, reload) == HotReloadStatus::Ok);
+    expect(pending, Result::Failed);
+
+    const auto normal = world.Spawn("TerminalAgent");
+    world.Signal(normal, "Terminal", 1);
+    world.Step(2);
+    expect(normal, Result::Succeeded);
+    world.Step();
+
+    const auto missing = world.Spawn("Missing");
+    world.Signal(missing, "Terminal");
+    expect(missing, Result::Failed, 100);
+    const auto faulted = world.Spawn("TerminalAgent");
+    world.Signal(faulted, "Terminal", -1);
+    expect(faulted, Result::Failed, 100);
+
+    const auto removed = world.Spawn("TerminalAgent");
+    world.Signal(removed, "Terminal", 1);
+    world.Step(2);
+    REQUIRE(world.Vm.DestroyEntity(removed, 0));
+    world.Step();
+
+    const auto reused = world.Spawn("TerminalAgent");
+    world.Signal(reused, "Terminal", 1);
+    world.Step(2);
+    for (int attempt = 2; attempt < 8; ++attempt)
+    {
+        world.Signal(reused, "Terminal");
+        world.Step(2);
+    }
+    world.Signal(reused, "Terminal");
+    REQUIRE(world.Vm.BeginStep(world.LogicDt, ++world.Frame).Status == StepStatus::Faulted);
+    REQUIRE(world.Vm.GetState() == RuntimeState::Faulted);
+    REQUIRE(world.Vfs.Log.find("Entity terminal could not be delivered") != std::string::npos);
+}
+
 void ReloadPostStepAndIndirectImports()
 {
     World world;
@@ -337,5 +417,6 @@ return HFSM.define({name='Invalid', initial='Missing', states={}})
     ReloadPostStepAndIndirectImports();
     ReloadProtocolBindings();
     DeterministicDebugOutput();
+    EntityTerminalDelivery();
 }
 }

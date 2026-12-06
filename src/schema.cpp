@@ -34,9 +34,13 @@ SchemaStatus SchemaRegistry::Register(std::string_view name, std::uint64_t hash,
             return m_RegistrationError = SchemaStatus::DuplicateMessageId;
         localIds.set(message.MessageId);
 
-        if ((message.Dir != BufferDir::Inbound && message.Dir != BufferDir::Outbound) ||
+        if (message.MessageId == 0 || (message.Dir != BufferDir::Inbound && message.Dir != BufferDir::Outbound) ||
+            message.PrefixSize > message.MinWireSize || message.MinWireSize > message.MaxWireSize ||
+            (!message.ValidatePayload && (message.PrefixSize != message.MinWireSize ||
+                message.MinWireSize != message.MaxWireSize)) ||
+            (message.HasRequiredHandles && !message.ValidatePayload && !message.VisitHandles) ||
             (message.HasAsyncToken && (message.Dir != BufferDir::Outbound ||
-                std::size_t{message.TokenOffset} + sizeof(std::uint32_t) > message.WireSize)))
+                std::size_t{message.TokenOffset} + sizeof(std::uint32_t) > message.PrefixSize)))
             return m_RegistrationError = SchemaStatus::InvalidMessageMeta;
     }
 
@@ -64,6 +68,8 @@ SchemaStatus SchemaRegistry::Register(std::string_view name, std::uint64_t hash,
         if (!page)
             page = std::make_unique<MessagePage>();
         (*page)[message.MessageId & 0xFFu] = message;
+        if (message.Dir == BufferDir::Outbound && message.VisitHandles)
+            m_MaxHandlePayloadSize = (std::max)(m_MaxHandlePayloadSize, message.MaxWireSize);
     }
     for (const auto& [target, mask] : localMasks)
         m_FlagMasks[target] |= mask;

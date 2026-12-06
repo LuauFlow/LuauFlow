@@ -1,6 +1,7 @@
 # Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 from pathlib import Path
 from types import SimpleNamespace
+import hashlib
 import json
 import sys
 
@@ -85,6 +86,102 @@ def test_missing_bundle_compiler_leaves_plugin_intact(tmp_path, monkeypatch, cap
     assert sentinel.read_text(encoding="utf-8") == "previous compiler"
     for _, destination in SyncToUE.SYNC_DIRECTORIES:
         assert sorted(path.name for path in (plugin / destination).iterdir()) == ["old.txt"]
+
+
+@pytest.mark.parametrize("deterministic", [False, True])
+def test_numeric_formula_staging_uses_validating_compiler_and_verifies_digest(tmp_path, monkeypatch, deterministic):
+    core = tmp_path / "Core"
+    monkeypatch.setattr(CompileScripts, "TOOL_ROOT", core)
+    write(core / "Scripts/LuauFlow/core.luau", "return {}")
+    write(core / "Scripts/Generated/Core.buffer.gen.luau", "return {}")
+    project = write(tmp_path / "Project/Test.uproject", "{}")
+    write(project.parent / "Config/DefaultGame.ini", CompileScripts.STAGING_RULE)
+    formula = write(project.parent / "Scripts/Damage.luau", "return function(x: number) return math.abs(x) end")
+    monkeypatch.setattr(CompileScripts, "analyze", lambda *args: None)
+    selected = ["@game/Damage"]
+
+    def compiler(command, **kwargs):
+        source = Path(command[command.index("--input") + 1])
+        target = Path(command[command.index("--output") + 1])
+        numeric = source == formula
+        det = deterministic and not numeric
+        assert ("--numeric-formula" in command) == numeric
+        assert ("--deterministic" in command) == det
+        assert ("--virtual-path" in command) == det
+        if det:
+            assert command[command.index("--virtual-path") + 1] == (
+                "@" + target.relative_to(target.parents[1]).with_suffix(".luau").as_posix()
+            )
+        assert command[command.index("--opt") + 1] == ("0" if numeric or det else "2")
+        payload = source.read_bytes()
+        target.write_bytes(payload)
+        return SimpleNamespace(returncode=0, stderr="", stdout=hashlib.sha256(payload).hexdigest())
+
+    monkeypatch.setattr(CompileScripts.subprocess, "run", compiler)
+    CompileScripts.stage(project, "compiler", "luau-lsp", deterministic, 2, 1, selected)
+    staged = project.parent / "Content/LuauFlowBytecode"
+    manifest = staged / "numeric_verified.manifest"
+    expected = f"@game/Damage.luauc\t{hashlib.sha256(formula.read_bytes()).hexdigest()}\n"
+    assert manifest.read_text(encoding="utf-8") == expected
+    det_manifest = staged / "deterministic_verified.manifest"
+    if deterministic:
+        expected_det = "".join(
+            f"@{relative}\t{hashlib.sha256((staged / relative).read_bytes()).hexdigest()}\n"
+            for relative in ("luauflow/core.luauc", "luauflow-gen/Core.buffer.gen.luauc")
+        )
+        assert det_manifest.read_text(encoding="utf-8") == expected_det
+    else:
+        assert not det_manifest.exists()
+
+    def invalid_digest(command, **kwargs):
+        result = compiler(command, **kwargs)
+        result.stdout = "invalid SHA"
+        return result
+
+    monkeypatch.setattr(CompileScripts.subprocess, "run", invalid_digest)
+    with pytest.raises(ValueError, match="incorrect SHA-256"):
+        CompileScripts.stage(project, "compiler", "luau-lsp", deterministic, 2, 1, selected)
+    assert manifest.read_text(encoding="utf-8") == expected
+    if deterministic:
+        assert det_manifest.read_text(encoding="utf-8") == expected_det
+    with pytest.raises(ValueError, match="missing"):
+        CompileScripts.stage(project, "compiler", "luau-lsp", deterministic, 2, 1, ["@game/Missing.luau"])
+
+
+def test_mixed_staging_applies_both_ast_validators(tmp_path, monkeypatch):
+    compiler = next((path for path in CompileScripts.compiler_candidates(CompileScripts.TOOL_ROOT) if path.is_file()), None)
+    if compiler is None:
+        pytest.skip("LuauFlowCompiler is required for the mixed staging integration test")
+
+    core = tmp_path / "Core"
+    monkeypatch.setattr(CompileScripts, "TOOL_ROOT", core)
+    monkeypatch.setattr(CompileScripts, "analyze", lambda *args: None)
+    write(core / "Scripts/LuauFlow/core.luau", "return {}")
+    write(core / "Scripts/Generated/Core.buffer.gen.luau", "return {}")
+    project = write(tmp_path / "Project/Test.uproject", "{}")
+    write(project.parent / "Config/DefaultGame.ini", CompileScripts.STAGING_RULE)
+    normal_source = "return { version = 1 }"
+    formula_source = "return function(x: number): number return x ^ 2 end"
+    normal = write(project.parent / "Scripts/Entry.luau", normal_source)
+    formula = write(project.parent / "Scripts/Damage.luau", formula_source)
+
+    def stage():
+        CompileScripts.stage(project, str(compiler), "luau-lsp", True, 2, 1, ["@game/Damage"])
+
+    stage()
+    output = project.parent / "Content/LuauFlowBytecode"
+    det = output / "deterministic_verified.manifest"
+    numeric = output / "numeric_verified.manifest"
+    previous = (det.read_bytes(), numeric.read_bytes())
+
+    write(normal, "return 2 ^ 3")
+    with pytest.raises(ValueError, match="Compilation failed for @game/Entry"):
+        stage()
+    write(normal, normal_source)
+    write(formula, "return 42")
+    with pytest.raises(ValueError, match="Compilation failed for @game/Damage"):
+        stage()
+    assert (det.read_bytes(), numeric.read_bytes()) == previous
 
 
 @pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])

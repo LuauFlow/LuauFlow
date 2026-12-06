@@ -1,5 +1,5 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
-#include "p1a7_acceptance.hpp"
+#include "core_acceptance.hpp"
 
 #include "luauflow/c_api.h"
 
@@ -115,7 +115,7 @@ void HostRejection()
 
 void ExternalCompletion()
 {
-    // The Phase 1A contract supports externally acquired tickets. Exercise
+    // The C ABI supports externally acquired tickets. Exercise
     // ProjectSimulation and CoreDeterministicSim via their host-side queues.
     for (const bool deterministic : {false, true})
     {
@@ -568,6 +568,8 @@ return boot
     LfRuntimeConfigC config;
     lf_runtime_config_init(&config);
     config.EnableNativeCodegen = 0;
+    // The CTest timeout bounds this smoke test independently of debug VM speed.
+    config.WatchdogMs = 0;
     config.EntryModule = "@acceptance/entry";
     config.UserData = &host;
     config.ReadScript = [](void* context, const char* path, std::uint8_t** data, std::size_t* size,

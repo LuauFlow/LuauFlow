@@ -24,6 +24,7 @@ struct Options
     std::string_view VirtualPath;
     LuauFlowCompileOptions Compile{2, 1, 0, 0};
     bool Deterministic = false;
+    bool NumericFormula = false;
 };
 
 template<class Character>
@@ -35,6 +36,11 @@ bool ParseOptions(int argc, Character** argv, Options& options, std::string& vir
         if (flag == "--deterministic")
         {
             options.Deterministic = true;
+            continue;
+        }
+        if (flag == "--numeric-formula")
+        {
+            options.NumericFormula = true;
             continue;
         }
         if (++i == argc)
@@ -59,6 +65,7 @@ bool ParseOptions(int argc, Character** argv, Options& options, std::string& vir
     }
     options.VirtualPath = virtualPath;
     return options.Input.extension() == ".luau" && options.Output.extension() == ".luauc" &&
+        !(options.Deterministic && options.NumericFormula) &&
         (!options.Deterministic || (options.VirtualPath.starts_with('@') && options.VirtualPath.ends_with(".luau") &&
             options.VirtualPath.find('/') != std::string_view::npos));
 }
@@ -85,6 +92,7 @@ int Compile(const Options& options)
     std::size_t size = 0;
     const auto status = options.Deterministic
         ? luauflow_compile_deterministic_safe(source.data(), source.size(), &buffer, &size)
+        : options.NumericFormula ? luauflow_compile_numeric_formula_safe(source.data(), source.size(), &buffer, &size)
         : luauflow_compile_safe(source.data(), source.size(), &options.Compile, &buffer, &size);
     const std::unique_ptr<char, decltype(&luauflow_free_buffer)> bytecode(buffer, luauflow_free_buffer);
     if (status != LUAUFLOW_THIRDPARTY_OK)
@@ -102,7 +110,7 @@ int Compile(const Options& options)
         std::fputs("Unable to write output bytecode\n", stderr);
         return 1;
     }
-    if (options.Deterministic)
+    if (options.Deterministic || options.NumericFormula)
     {
         for (const auto byte : lf::det::ComputeSha256({reinterpret_cast<const std::uint8_t*>(buffer), size}))
             std::printf("%02x", static_cast<unsigned>(byte));
@@ -123,7 +131,7 @@ int main(int argc, char** argv)
     if (!ParseOptions(argc, argv, options, virtualPath))
     {
         std::fputs("Usage: LuauFlowCompiler --input file.luau --output file.luauc [--opt 0-2] [--debug 0-2] "
-            "[--deterministic --virtual-path @alias/file.luau]\n", stderr);
+            "[--numeric-formula | --deterministic --virtual-path @alias/file.luau]\n", stderr);
         return 2;
     }
     return Compile(options);

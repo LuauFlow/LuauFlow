@@ -56,7 +56,7 @@ int ProbeNativeExecution(lua_State* L)
 int ProtectedTrampoline(lua_State* L)
 {
     auto* chunk = static_cast<Chunk*>(lua_touserdata(L, 1));
-    chunk->LoadStatus = luau_load(L, "=p1a1", chunk->Bytecode, chunk->Size, 0);
+    chunk->LoadStatus = luau_load(L, "=toolchain", chunk->Bytecode, chunk->Size, 0);
     if (chunk->LoadStatus == 0 && chunk->UseCodeGen)
     {
         chunk->CodeGenStatus = luauflow_codegen_compile_safe(L, -1);
@@ -69,7 +69,7 @@ int ProtectedTrampoline(lua_State* L)
 int BootstrapTrampoline(lua_State* L)
 {
     auto* trampolineRef = static_cast<int*>(lua_touserdata(L, 1));
-    lua_pushcfunction(L, ProtectedTrampoline, "p1a1_trampoline");
+    lua_pushcfunction(L, ProtectedTrampoline, "toolchain_trampoline");
     *trampolineRef = lua_ref(L, -1);
     lua_pop(L, 1);
     return 0;

@@ -24,7 +24,6 @@ public sealed class WireTests
         Assert.AreEqual(8, Marshal.OffsetOf<LfSyncedState>(nameof(LfSyncedState.LookAt)).ToInt32());
         Assert.AreEqual(32, Marshal.SizeOf<LfFrameHeader>());
         Assert.AreEqual(12, Marshal.SizeOf<LfMessageHeader>());
-        Assert.AreEqual(3, Marshal.SizeOf<LfMessageMeta>());
         Assert.AreEqual(10000, LfFixed.Scale);
     }
 
@@ -195,15 +194,15 @@ public sealed class WireTests
     {
         Assert.AreEqual(0xCBF29CE484222325UL, LfWire.ComputeFnv1a64(ReadOnlySpan<byte>.Empty));
         Assert.AreEqual(0xA430D84680AABD0BUL, LfWire.ComputeFnv1a64("hello"u8));
-        Assert.AreEqual(0x71BEBA074803982AUL, CoreSchema.SchemaHash);
-        Assert.AreEqual(0x357F8E660830F733UL, CoreDeterminismSchema.SchemaHash);
-        Assert.AreEqual(0xBB033A6D50A06C29UL, CorePresentationSchema.SchemaHash);
-        Assert.AreEqual(0xC01111326194E578UL, CoreRealtimeSchema.SchemaHash);
+        Assert.AreEqual(0xA0F1EF27AA1F6C7FUL, CoreSchema.SchemaHash);
+        Assert.AreEqual(0x48C8C5DB1DB1635CUL, CoreDeterminismSchema.SchemaHash);
+        Assert.AreEqual(0xAE77DAA3831E6410UL, CorePresentationSchema.SchemaHash);
+        Assert.AreEqual(0x57038C36E4FB1825UL, CoreRealtimeSchema.SchemaHash);
         var modules = AllModules();
         Assert.AreEqual(FrameTests.SchemaHash, LfWire.ComputeCombinedSchemaHash(modules));
         Array.Reverse(modules);
         Assert.AreEqual(FrameTests.SchemaHash, LfWire.ComputeCombinedSchemaHash(modules));
-        Assert.AreEqual(0x00F838445F2A7CDDUL, LfWire.ComputeCombinedSchemaHash(modules.AsSpan(2, 1)));
+        Assert.AreEqual(0x6F2E702F2FCB0DE4UL, LfWire.ComputeCombinedSchemaHash(modules.AsSpan(2, 1)));
         Assert.AreEqual(0xCBF29CE484222325UL, LfWire.ComputeCombinedSchemaHash(default));
     }
 

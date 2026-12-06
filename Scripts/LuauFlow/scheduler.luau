@@ -8,6 +8,7 @@ local Ordered = require("@luauflow/ordered")
 local Schema = require("@luauflow/schema")
 local Timer = require("@luauflow/timer")
 local Wire = require("@luauflow/wire")
+local Shape = require("@luauflow/wire_shape")
 
 local Scheduler = {}
 type Context = Entity.EntityContext
@@ -220,12 +221,24 @@ local function copyPayload(dst: { [any]: any }, children: { [any]: Entity.Payloa
 end
 
 function Scheduler.event(ctx: Context, name: string, payload: Entity.Payload, nameId: number?,
-    fields: { string }?, wirePayload: boolean?)
+    fields: { string }?, wireMeta: Shape.Meta?)
     local wait = rawget(ctx, "_wait")
     if wait and wait.kind == "Event" and (wait.eventName == name or wait.eventName == nameId) then
-        copyPayload(ctx._waitPayload, ctx._waitPayloadChildren, payload, Ordered.keys(payload, fields),
-            wirePayload == true or not Ordered.hasLegacyEnumeration)
-        wake(ctx, ctx._waitPayload)
+        if wireMeta then
+            local slots = ctx._waitWirePayloads
+            local id = wireMeta.MessageId
+            local snapshot = slots[id]
+            if not snapshot then
+                snapshot = {}
+                slots[id] = snapshot
+            end
+            Shape.copy(wireMeta.Fields, snapshot, payload)
+            wake(ctx, snapshot)
+        else
+            copyPayload(ctx._waitPayload, ctx._waitPayloadChildren, payload, Ordered.keys(payload, fields),
+                not Ordered.hasLegacyEnumeration)
+            wake(ctx, ctx._waitPayload)
+        end
     end
 end
 

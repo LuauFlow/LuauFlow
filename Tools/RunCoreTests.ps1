@@ -216,11 +216,12 @@ try {
     Invoke-Gate 'C++ Core' 'tests' {
         $tools = Get-CMakeTools $build 'Release'
         Invoke-CoreBuild $tools $build 'Release' @('--clean-first')
-        # Docs/11 section 2.1 Phase 1A acceptance tests and the three foundation tests.
+        # Required core, protocol, and determinism tests.
         $smokeTest = 'Core.CAbiSmoke'
         $releaseTests = @(
             'Protocol.FullCoreSchema'
             'Protocol.CrossLangBinaryFixture'
+            'Protocol.ExtendedTypesAndStrictReject'
             'Core.SchedulerWithoutPresentationAndZeroGC'
             'Core.CompletionAuthorityMatrix'
             'Core.ConfigValidationAndPresets'
@@ -230,6 +231,7 @@ try {
             'Core.SyncFailureReceiptInDispatch'
             $smokeTest
             'Core.OomProtectedBoundary'
+            'Core.NumericFormulaEvalAndSandbox'
             'Core.BufferRoundtrip10K'
             'Core.SchemaHashPolicies'
             'Core.HotReloadAtomicTransaction'
@@ -242,9 +244,9 @@ try {
             'Det.FixedPointVectors'
             'Det.WorkerShuffleAndLifecycleOrder'
             'Det.10KFramesHashMatch'
-            'LuauFlow.P1A1.Toolchain'
-            'LuauFlow.P1A4.CoreData'
-            'LuauFlow.P1A5.RuntimeCAPI'
+            'Core.Toolchain'
+            'Core.CoreData'
+            'Core.RuntimeCAPI'
         )
         $releaseCount = Invoke-CTestPassed $tools.CTest $build 'Release' $releaseTests
 
@@ -254,7 +256,7 @@ try {
         # Keep the validated source checkout when Release obtained Luau through FetchContent.
         $source = Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^Luau_SOURCE_DIR:STATIC=(.+)$'
         if ($source) { $debugConfigure += "-DLUAUFLOW_LUAU_SOURCE_DIR=$($source.Matches[0].Groups[1].Value)" }
-        Invoke-CoreBuild $debugTools $debugBuild 'Debug' @('--clean-first', '--target', 'LuauFlowP1A7Acceptance') $debugConfigure
+        Invoke-CoreBuild $debugTools $debugBuild 'Debug' @('--clean-first', '--target', 'LuauFlowCoreAcceptanceTest') $debugConfigure
         $null = Invoke-CTestPassed $debugTools.CTest $debugBuild 'Debug' @($smokeTest) @('-R', "^$([regex]::Escape($smokeTest))$")
         return $releaseCount
     }

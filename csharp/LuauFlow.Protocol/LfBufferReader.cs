@@ -18,6 +18,9 @@ namespace LuauFlow.Protocol
         MessageDirection,
         MessageSize,
         TrailingBytes,
+        SchemaHashMismatch,
+        InvalidPayload,
+        Reserved,
     }
 
     public ref struct LfBufferReader
@@ -79,6 +82,10 @@ namespace LuauFlow.Protocol
                 return LfFrameError.WireVersion;
             if (header.Direction != expectedDirection)
                 return LfFrameError.Direction;
+            if (header.Reserved != 0)
+                return LfFrameError.Reserved;
+            if (header.SchemaHash != metadata.SchemaHash)
+                return LfFrameError.SchemaHashMismatch;
 
             int payloadBytes = totalBytes - LfWire.FrameHeaderSize;
             if (header.PayloadBytes != (uint)payloadBytes)
@@ -100,8 +107,10 @@ namespace LuauFlow.Protocol
                     return LfFrameError.UnknownMessage;
                 if (meta.Direction != expectedDirection)
                     return LfFrameError.MessageDirection;
-                if (meta.WireSize != message.PayloadSize)
+                if (message.PayloadSize < meta.MinWireSize || message.PayloadSize > meta.MaxWireSize)
                     return LfFrameError.MessageSize;
+                if (meta.ValidatePayload != null && !meta.ValidatePayload(remaining.Slice(0, message.PayloadSize)))
+                    return LfFrameError.InvalidPayload;
 
                 remaining = remaining.Slice(message.PayloadSize);
             }

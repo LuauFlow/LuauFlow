@@ -7,7 +7,7 @@ namespace LuauFlow.Protocol.CoreDeterminism
     public static class CoreDeterminismSchema
     {
         public const string ModuleName = "CoreDeterminism";
-        public const ulong SchemaHash = 0x357F8E660830F733UL;
+        public const ulong SchemaHash = 0x48C8C5DB1DB1635CUL;
         public const bool Deterministic = true;
         public const ushort Id_DamagedFixed = 0x0F01;
         public const ushort Id_InputCommandFixed = 0x0F02;
@@ -18,36 +18,15 @@ namespace LuauFlow.Protocol.CoreDeterminism
         private static readonly string[] ImportedModules = { "Core" };
         public static global::System.ReadOnlySpan<string> Imports => ImportedModules;
 
-        public readonly struct MessageMeta
+        private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            public readonly ushort MessageId;
-            public readonly string Dir;
-            public readonly ushort WireSize;
-            public readonly bool HasAsyncToken;
-            public readonly ushort TokenOffset;
-            public readonly string DispatchMode;
-
-            public MessageMeta(ushort id, string dir, ushort wireSize, bool hasAsyncToken,
-                ushort tokenOffset, string dispatchMode)
-            {
-                MessageId = id;
-                Dir = dir;
-                WireSize = wireSize;
-                HasAsyncToken = hasAsyncToken;
-                TokenOffset = tokenOffset;
-                DispatchMode = dispatchMode;
-            }
-        }
-
-        private static readonly MessageMeta[] MessageMetadata =
-        {
-            new MessageMeta(Id_DamagedFixed, "in", global::LuauFlow.Protocol.CoreDeterminism.DamagedFixed.WireSize, false, 0, "-"),
-            new MessageMeta(Id_InputCommandFixed, "in", global::LuauFlow.Protocol.CoreDeterminism.InputCommandFixed.WireSize, false, 0, "-"),
-            new MessageMeta(Id_MoveToFixed, "out", global::LuauFlow.Protocol.CoreDeterminism.MoveToFixed.WireSize, true, 0, "host_executor"),
-            new MessageMeta(Id_MoveToEntityFixed, "out", global::LuauFlow.Protocol.CoreDeterminism.MoveToEntityFixed.WireSize, true, 0, "host_executor"),
-            new MessageMeta(Id_StopMoveFixed, "out", global::LuauFlow.Protocol.CoreDeterminism.StopMoveFixed.WireSize, false, 0, "host_executor"),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_DamagedFixed, global::LuauFlow.Protocol.LfBufferDir.Inbound, 20, 20, 20, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.CoreDeterminism.DamagedFixed.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_InputCommandFixed, global::LuauFlow.Protocol.LfBufferDir.Inbound, 29, 29, 29, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.CoreDeterminism.InputCommandFixed.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveToFixed, global::LuauFlow.Protocol.LfBufferDir.Outbound, 37, 37, 37, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.CoreDeterminism.MoveToFixed.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveToEntityFixed, global::LuauFlow.Protocol.LfBufferDir.Outbound, 21, 21, 21, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.CoreDeterminism.MoveToEntityFixed.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_StopMoveFixed, global::LuauFlow.Protocol.LfBufferDir.Outbound, 0, 0, 0, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
         };
-        public static global::System.ReadOnlySpan<MessageMeta> Messages => MessageMetadata;
+        public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -67,25 +46,34 @@ namespace LuauFlow.Protocol.CoreDeterminism
             DamagedFixed decoded = default;
             decoded.Instigator = global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(0, 8));
             long rawAmount = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(8, 8));
-            if (!_IsValidFixed(rawAmount)) return false;
+            if (rawAmount < -(1L << 53) || rawAmount > (1L << 53)) return false;
             decoded.Amount = new global::LuauFlow.Protocol.LfFixed { Raw = rawAmount };
             decoded.DamageType = global::LuauFlow.Protocol.LfWire.ReadName(payload.Slice(16, 4));
             msg = decoded;
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            if (!this.Amount.IsInValidRange()) return false;
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
-            if (!_IsValidFixed(this.Amount.Raw)) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::LuauFlow.Protocol.LfWire.WriteHandle(dst.Slice(0, 8), this.Instigator);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(8, 8), this.Amount.Raw);
             global::LuauFlow.Protocol.LfWire.WriteName(dst.Slice(16, 4), this.DamageType);
             return true;
         }
 
-        private static bool _IsValidFixed(long raw) =>
-            raw >= -(1L << 53) && raw <= (1L << 53);
+        public static bool ValidatePayload(global::System.ReadOnlySpan<byte> payload)
+        {
+            if (payload.Length != WireSize) return false;
+            if (!global::LuauFlow.Protocol.LfWire.ReadFixed(payload.Slice(8, 8), out _)) return false;
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -110,23 +98,28 @@ namespace LuauFlow.Protocol.CoreDeterminism
             InputCommandFixed decoded = default;
             decoded.Command = global::LuauFlow.Protocol.LfWire.ReadName(payload.Slice(0, 4));
             long rawAxisX = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(4, 8));
-            if (!_IsValidFixed(rawAxisX)) return false;
+            if (rawAxisX < -(1L << 53) || rawAxisX > (1L << 53)) return false;
             long rawAxisY = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(12, 8));
-            if (!_IsValidFixed(rawAxisY)) return false;
+            if (rawAxisY < -(1L << 53) || rawAxisY > (1L << 53)) return false;
             long rawAxisZ = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(20, 8));
-            if (!_IsValidFixed(rawAxisZ)) return false;
+            if (rawAxisZ < -(1L << 53) || rawAxisZ > (1L << 53)) return false;
             decoded.Axis = new global::LuauFlow.Protocol.LfFixedVec3 { X = new global::LuauFlow.Protocol.LfFixed { Raw = rawAxisX }, Y = new global::LuauFlow.Protocol.LfFixed { Raw = rawAxisY }, Z = new global::LuauFlow.Protocol.LfFixed { Raw = rawAxisZ } };
             decoded.Pressed = (byte)(payload[28] != 0 ? 1 : 0);
             msg = decoded;
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            if (!this.Axis.X.IsInValidRange()) return false;
+            if (!this.Axis.Y.IsInValidRange()) return false;
+            if (!this.Axis.Z.IsInValidRange()) return false;
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
-            if (!_IsValidFixed(this.Axis.X.Raw)) return false;
-            if (!_IsValidFixed(this.Axis.Y.Raw)) return false;
-            if (!_IsValidFixed(this.Axis.Z.Raw)) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::LuauFlow.Protocol.LfWire.WriteName(dst.Slice(0, 4), this.Command);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(4, 8), this.Axis.X.Raw);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(12, 8), this.Axis.Y.Raw);
@@ -135,8 +128,12 @@ namespace LuauFlow.Protocol.CoreDeterminism
             return true;
         }
 
-        private static bool _IsValidFixed(long raw) =>
-            raw >= -(1L << 53) && raw <= (1L << 53);
+        public static bool ValidatePayload(global::System.ReadOnlySpan<byte> payload)
+        {
+            if (payload.Length != WireSize) return false;
+            if (!global::LuauFlow.Protocol.LfWire.ReadFixedVec3(payload.Slice(4, 24), out _)) return false;
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -157,27 +154,32 @@ namespace LuauFlow.Protocol.CoreDeterminism
             MoveToFixed decoded = default;
             decoded.Token = global::System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
             long rawGoalX = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(4, 8));
-            if (!_IsValidFixed(rawGoalX)) return false;
+            if (rawGoalX < -(1L << 53) || rawGoalX > (1L << 53)) return false;
             long rawGoalY = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(12, 8));
-            if (!_IsValidFixed(rawGoalY)) return false;
+            if (rawGoalY < -(1L << 53) || rawGoalY > (1L << 53)) return false;
             long rawGoalZ = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(20, 8));
-            if (!_IsValidFixed(rawGoalZ)) return false;
+            if (rawGoalZ < -(1L << 53) || rawGoalZ > (1L << 53)) return false;
             decoded.Goal = new global::LuauFlow.Protocol.LfFixedVec3 { X = new global::LuauFlow.Protocol.LfFixed { Raw = rawGoalX }, Y = new global::LuauFlow.Protocol.LfFixed { Raw = rawGoalY }, Z = new global::LuauFlow.Protocol.LfFixed { Raw = rawGoalZ } };
             long rawAcceptRadius = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(28, 8));
-            if (!_IsValidFixed(rawAcceptRadius)) return false;
+            if (rawAcceptRadius < -(1L << 53) || rawAcceptRadius > (1L << 53)) return false;
             decoded.AcceptRadius = new global::LuauFlow.Protocol.LfFixed { Raw = rawAcceptRadius };
             decoded.SpeedMode = payload[36];
             msg = decoded;
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            if (!this.Goal.X.IsInValidRange()) return false;
+            if (!this.Goal.Y.IsInValidRange()) return false;
+            if (!this.Goal.Z.IsInValidRange()) return false;
+            if (!this.AcceptRadius.IsInValidRange()) return false;
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
-            if (!_IsValidFixed(this.Goal.X.Raw)) return false;
-            if (!_IsValidFixed(this.Goal.Y.Raw)) return false;
-            if (!_IsValidFixed(this.Goal.Z.Raw)) return false;
-            if (!_IsValidFixed(this.AcceptRadius.Raw)) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), this.Token);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(4, 8), this.Goal.X.Raw);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(12, 8), this.Goal.Y.Raw);
@@ -187,8 +189,13 @@ namespace LuauFlow.Protocol.CoreDeterminism
             return true;
         }
 
-        private static bool _IsValidFixed(long raw) =>
-            raw >= -(1L << 53) && raw <= (1L << 53);
+        public static bool ValidatePayload(global::System.ReadOnlySpan<byte> payload)
+        {
+            if (payload.Length != WireSize) return false;
+            if (!global::LuauFlow.Protocol.LfWire.ReadFixedVec3(payload.Slice(4, 24), out _)) return false;
+            if (!global::LuauFlow.Protocol.LfWire.ReadFixed(payload.Slice(28, 8), out _)) return false;
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -209,18 +216,25 @@ namespace LuauFlow.Protocol.CoreDeterminism
             MoveToEntityFixed decoded = default;
             decoded.Token = global::System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
             decoded.GoalEntity = global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(4, 8));
+            if (decoded.GoalEntity.EntityId == 0) return false;
             long rawAcceptRadius = global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(12, 8));
-            if (!_IsValidFixed(rawAcceptRadius)) return false;
+            if (rawAcceptRadius < -(1L << 53) || rawAcceptRadius > (1L << 53)) return false;
             decoded.AcceptRadius = new global::LuauFlow.Protocol.LfFixed { Raw = rawAcceptRadius };
             decoded.SpeedMode = payload[20];
             msg = decoded;
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            if (this.GoalEntity.EntityId == 0) return false;
+            if (!this.AcceptRadius.IsInValidRange()) return false;
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
-            if (!_IsValidFixed(this.AcceptRadius.Raw)) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), this.Token);
             global::LuauFlow.Protocol.LfWire.WriteHandle(dst.Slice(4, 8), this.GoalEntity);
             global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(dst.Slice(12, 8), this.AcceptRadius.Raw);
@@ -228,8 +242,13 @@ namespace LuauFlow.Protocol.CoreDeterminism
             return true;
         }
 
-        private static bool _IsValidFixed(long raw) =>
-            raw >= -(1L << 53) && raw <= (1L << 53);
+        public static bool ValidatePayload(global::System.ReadOnlySpan<byte> payload)
+        {
+            if (payload.Length != WireSize) return false;
+            if (global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(4, 8)).EntityId == 0) return false;
+            if (!global::LuauFlow.Protocol.LfWire.ReadFixed(payload.Slice(12, 8), out _)) return false;
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -246,9 +265,14 @@ namespace LuauFlow.Protocol.CoreDeterminism
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             return true;
         }
     }

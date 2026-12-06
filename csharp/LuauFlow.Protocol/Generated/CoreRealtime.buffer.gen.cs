@@ -7,7 +7,7 @@ namespace LuauFlow.Protocol.CoreRealtime
     public static class CoreRealtimeSchema
     {
         public const string ModuleName = "CoreRealtime";
-        public const ulong SchemaHash = 0xC01111326194E578UL;
+        public const ulong SchemaHash = 0x57038C36E4FB1825UL;
         public const bool Deterministic = false;
         public const ushort Id_Damaged = 0x0101;
         public const ushort Id_InputCommand = 0x0102;
@@ -19,37 +19,16 @@ namespace LuauFlow.Protocol.CoreRealtime
         private static readonly string[] ImportedModules = { "Core" };
         public static global::System.ReadOnlySpan<string> Imports => ImportedModules;
 
-        public readonly struct MessageMeta
+        private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            public readonly ushort MessageId;
-            public readonly string Dir;
-            public readonly ushort WireSize;
-            public readonly bool HasAsyncToken;
-            public readonly ushort TokenOffset;
-            public readonly string DispatchMode;
-
-            public MessageMeta(ushort id, string dir, ushort wireSize, bool hasAsyncToken,
-                ushort tokenOffset, string dispatchMode)
-            {
-                MessageId = id;
-                Dir = dir;
-                WireSize = wireSize;
-                HasAsyncToken = hasAsyncToken;
-                TokenOffset = tokenOffset;
-                DispatchMode = dispatchMode;
-            }
-        }
-
-        private static readonly MessageMeta[] MessageMetadata =
-        {
-            new MessageMeta(Id_Damaged, "in", global::LuauFlow.Protocol.CoreRealtime.Damaged.WireSize, false, 0, "-"),
-            new MessageMeta(Id_InputCommand, "in", global::LuauFlow.Protocol.CoreRealtime.InputCommand.WireSize, false, 0, "-"),
-            new MessageMeta(Id_MovementEvent, "in", global::LuauFlow.Protocol.CoreRealtime.MovementEvent.WireSize, false, 0, "-"),
-            new MessageMeta(Id_MoveTo, "out", global::LuauFlow.Protocol.CoreRealtime.MoveTo.WireSize, true, 0, "host_executor"),
-            new MessageMeta(Id_MoveToEntity, "out", global::LuauFlow.Protocol.CoreRealtime.MoveToEntity.WireSize, true, 0, "host_executor"),
-            new MessageMeta(Id_StopMove, "out", global::LuauFlow.Protocol.CoreRealtime.StopMove.WireSize, false, 0, "host_executor"),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_Damaged, global::LuauFlow.Protocol.LfBufferDir.Inbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_InputCommand, global::LuauFlow.Protocol.LfBufferDir.Inbound, 17, 17, 17, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MovementEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 5, 5, 5, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveTo, global::LuauFlow.Protocol.LfBufferDir.Outbound, 21, 21, 21, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveToEntity, global::LuauFlow.Protocol.LfBufferDir.Outbound, 17, 17, 17, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.CoreRealtime.MoveToEntity.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_StopMove, global::LuauFlow.Protocol.LfBufferDir.Outbound, 0, 0, 0, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
         };
-        public static global::System.ReadOnlySpan<MessageMeta> Messages => MessageMetadata;
+        public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -74,9 +53,14 @@ namespace LuauFlow.Protocol.CoreRealtime
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::LuauFlow.Protocol.LfWire.WriteHandle(dst.Slice(0, 8), this.Instigator);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(8, 4), this.Amount);
             global::LuauFlow.Protocol.LfWire.WriteName(dst.Slice(12, 4), this.DamageType);
@@ -111,9 +95,14 @@ namespace LuauFlow.Protocol.CoreRealtime
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::LuauFlow.Protocol.LfWire.WriteName(dst.Slice(0, 4), this.Command);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(4, 4), this.Axis.X);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(8, 4), this.Axis.Y);
@@ -143,9 +132,14 @@ namespace LuauFlow.Protocol.CoreRealtime
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             dst[0] = this.Kind;
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(1, 4), this.Speed);
             return true;
@@ -176,9 +170,14 @@ namespace LuauFlow.Protocol.CoreRealtime
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), this.Token);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(4, 4), this.Goal.X);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(8, 4), this.Goal.Y);
@@ -207,19 +206,33 @@ namespace LuauFlow.Protocol.CoreRealtime
             MoveToEntity decoded = default;
             decoded.Token = global::System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
             decoded.GoalEntity = global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(4, 8));
+            if (decoded.GoalEntity.EntityId == 0) return false;
             decoded.AcceptRadius = global::LuauFlow.Protocol.LfWire.ReadF32(payload.Slice(12, 4));
             decoded.SpeedMode = payload[16];
             msg = decoded;
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            if (this.GoalEntity.EntityId == 0) return false;
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), this.Token);
             global::LuauFlow.Protocol.LfWire.WriteHandle(dst.Slice(4, 8), this.GoalEntity);
             global::LuauFlow.Protocol.LfWire.WriteF32(dst.Slice(12, 4), this.AcceptRadius);
             dst[16] = this.SpeedMode;
+            return true;
+        }
+
+        public static bool ValidatePayload(global::System.ReadOnlySpan<byte> payload)
+        {
+            if (payload.Length != WireSize) return false;
+            if (global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(4, 8)).EntityId == 0) return false;
             return true;
         }
     }
@@ -238,9 +251,14 @@ namespace LuauFlow.Protocol.CoreRealtime
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             return true;
         }
     }

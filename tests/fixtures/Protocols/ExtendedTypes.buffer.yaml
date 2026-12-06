@@ -1,0 +1,99 @@
+schema: 1
+module: ExtendedTypes
+id_range: [0x9000, 0x90FF]
+deterministic: true
+imports: [Core]
+targets: [cpp, luau, csharp]
+output:
+  cpp_dir: generated
+  luau_dir: generated
+  csharp_dir: generated
+
+structs:
+  Pair:
+    fields:
+      - { name: Code, type: i16 }
+      - { name: Result, type: Core.ActionResult }
+  Observation:
+    fields:
+      - { name: Detail, type: Pair }
+      - { name: Subject, type: handle }
+  FixedRecord:
+    fields:
+      - { name: Amount, type: fixed }
+
+messages:
+  - name: ExtendedEvent
+    id: 0x9001
+    dir: in
+    fields:
+      - name: Items
+        type: repeated Observation
+        max_count: 2
+      - { name: Sequence, type: u32 }
+      - name: Choice
+        type: oneof
+        branches:
+          - { name: None, tag: 0 }
+          - { name: Number, tag: 1, type: u16 }
+          - { name: Array, tag: 2, type: 'u16[2]' }
+          - { name: Entity, tag: 7, type: handle, required: true }
+      - name: Parameters
+        type: map<name, fixed>
+        max_count: 2
+  - name: ExtendedContainers
+    id: 0x9002
+    dir: in
+    fields:
+      - name: Positions
+        type: repeated u16[2]
+        max_count: 2
+      - name: Subjects
+        type: repeated handle
+        max_count: 2
+        required: true
+      - name: Records
+        type: map<i16, Observation>
+        max_count: 2
+      - name: Pick
+        type: oneof
+        branches:
+          - { name: Record, tag: 2, type: Pair }
+          - { name: Entity, tag: 7, type: handle, required: true }
+  - name: LargeEvent
+    id: 0x9003
+    dir: in
+    fields:
+      - { name: Items, type: repeated Observation, max_count: 2048 }
+  - name: ExtendedIntent
+    id: 0x9081
+    dir: out
+    dispatch: host_executor
+    async_token_field: Token
+    fields:
+      - name: Items
+        type: repeated Observation
+        max_count: 2
+      - { name: Token, type: u32 }
+      - name: Choice
+        type: oneof
+        branches:
+          - { name: None, tag: 0 }
+          - { name: Number, tag: 1, type: u16 }
+          - { name: Array, tag: 2, type: 'u16[2]' }
+          - { name: Entity, tag: 7, type: handle, required: true }
+      - name: Parameters
+        type: map<name, fixed>
+        max_count: 2
+  - name: FixedArrayIntent
+    id: 0x9082
+    dir: out
+    fields:
+      - { name: Amounts, type: 'fixed[2]' }
+      - { name: Subjects, type: 'handle[2]' }
+      - { name: Codes, type: 'u16[2]' }
+  - name: StructArrayIntent
+    id: 0x9083
+    dir: out
+    fields:
+      - { name: Records, type: 'FixedRecord[2]' }

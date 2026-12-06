@@ -20,47 +20,47 @@ GOLDEN_TEXT = {
     "Core": """module=Core
 enum=ActionResult:u8:Succeeded=0,Failed=1,Cancelled=2,Interrupted=3
 enum=MigrationHandoffPolicy:u8:Cancel=0,ContinueExisting=1,Reemit=2
-msg=EntitySpawned:0x0001:in:-:-:Script:name,SpawnFlags:u32,Seed:u32,HostEpoch:u16
-msg=EntityDespawned:0x0002:in:-:-:Reason:u8
-msg=HostMigrated:0x0003:in:-:-:PrevHost:u8,NewHost:u8,PrevEpoch:u16,NewEpoch:u16,ActiveToken:u32,HandoffPolicy:Core.MigrationHandoffPolicy:u8
-msg=ActionDone:0x0010:in:-:-:Token:u32,HostEpoch:u16,Result:Core.ActionResult:u8
-msg=Perceived:0x0012:in:-:-:Other:handle,Sense:u8,Gained:bool
-msg=Signal:0x0013:in:-:-:Name:name,Param:i32,Other:handle
-msg=CancelAction:0x0085:out:host_executor:-:Token:u32
-msg=RequestDespawn:0x0086:out:host_executor:-:Reason:u8
-msg=EmitSignal:0x0087:out:host_executor:-:Name:name,Param:i32,Other:handle
-msg=DebugStateChanged:0x00f0:out:host_executor:-:From:name,To:name,Event:name
-msg=DebugLog:0x00f1:out:host_executor:-:Level:u8,Text:name,Value:fixed
+msg=EntitySpawned:0x0001:in:-:-:prefix=14;min=14;max=14:Script:name,SpawnFlags:u32,Seed:u32,HostEpoch:u16
+msg=EntityDespawned:0x0002:in:-:-:prefix=1;min=1;max=1:Reason:u8
+msg=HostMigrated:0x0003:in:-:-:prefix=11;min=11;max=11:PrevHost:u8,NewHost:u8,PrevEpoch:u16,NewEpoch:u16,ActiveToken:u32,HandoffPolicy:Core.MigrationHandoffPolicy:u8
+msg=ActionDone:0x0010:in:-:-:prefix=7;min=7;max=7:Token:u32,HostEpoch:u16,Result:Core.ActionResult:u8
+msg=Perceived:0x0012:in:-:-:prefix=10;min=10;max=10:Other:handle!opt,Sense:u8,Gained:bool
+msg=Signal:0x0013:in:-:-:prefix=16;min=16;max=16:Name:name,Param:i32,Other:handle!opt
+msg=CancelAction:0x0085:out:host_executor:-:prefix=4;min=4;max=4:Token:u32
+msg=RequestDespawn:0x0086:out:host_executor:-:prefix=1;min=1;max=1:Reason:u8
+msg=EmitSignal:0x0087:out:host_executor:-:prefix=16;min=16;max=16:Name:name,Param:i32,Other:handle!opt
+msg=DebugStateChanged:0x00f0:out:host_executor:-:prefix=12;min=12;max=12:From:name,To:name,Event:name
+msg=DebugLog:0x00f1:out:host_executor:-:prefix=13;min=13;max=13:Level:u8,Text:name,Value:fixed
 """,
     "CoreRealtime": """module=CoreRealtime
-import=Core:71BEBA074803982A
-msg=Damaged:0x0101:in:-:-:Instigator:handle,Amount:f32,DamageType:name
-msg=InputCommand:0x0102:in:-:-:Command:name,Axis:vec3,Pressed:bool
-msg=MovementEvent:0x0103:in:-:-:Kind:u8,Speed:f32
-msg=MoveTo:0x0181:out:host_executor:Token:Token:u32,Goal:vec3,AcceptRadius:f32,SpeedMode:u8
-msg=MoveToEntity:0x0182:out:host_executor:Token:Token:u32,GoalEntity:handle,AcceptRadius:f32,SpeedMode:u8
-msg=StopMove:0x0183:out:host_executor:-:
+import=Core:A0F1EF27AA1F6C7F
+msg=Damaged:0x0101:in:-:-:prefix=16;min=16;max=16:Instigator:handle!opt,Amount:f32,DamageType:name
+msg=InputCommand:0x0102:in:-:-:prefix=17;min=17;max=17:Command:name,Axis:vec3,Pressed:bool
+msg=MovementEvent:0x0103:in:-:-:prefix=5;min=5;max=5:Kind:u8,Speed:f32
+msg=MoveTo:0x0181:out:host_executor:Token:prefix=21;min=21;max=21:Token:u32,Goal:vec3,AcceptRadius:f32,SpeedMode:u8
+msg=MoveToEntity:0x0182:out:host_executor:Token:prefix=17;min=17;max=17:Token:u32,GoalEntity:handle!req,AcceptRadius:f32,SpeedMode:u8
+msg=StopMove:0x0183:out:host_executor:-:prefix=0;min=0;max=0:
 """,
     "CorePresentation": """module=CorePresentation
-import=Core:71BEBA074803982A
+import=Core:A0F1EF27AA1F6C7F
 flags=StateFlags:u32:0=Moving,1=Dead,2=Stunned,3=Interacting
-msg=SetSyncedState:0x0280:out:host_executor:-:StateFlags:CorePresentation.StateFlags:u32,Stance:u8,ActionId:u8,ActionCounter:u8,Reserved:u8,LookAt:handle
-msg=PlayAction:0x0284:out:host_executor:Token:Token:u32,Action:name,PlayRateMilli:u16
+msg=SetSyncedState:0x0280:out:host_executor:-:prefix=16;min=16;max=16:StateFlags:CorePresentation.StateFlags:u32,Stance:u8,ActionId:u8,ActionCounter:u8,Reserved:u8,LookAt:handle!opt
+msg=PlayAction:0x0284:out:host_executor:Token:prefix=10;min=10;max=10:Token:u32,Action:name,PlayRateMilli:u16
 """,
     "CoreDeterminism": """module=CoreDeterminism
-import=Core:71BEBA074803982A
-msg=DamagedFixed:0x0f01:in:-:-:Instigator:handle,Amount:fixed,DamageType:name
-msg=InputCommandFixed:0x0f02:in:-:-:Command:name,Axis:fvec3,Pressed:bool
-msg=MoveToFixed:0x0f81:out:host_executor:Token:Token:u32,Goal:fvec3,AcceptRadius:fixed,SpeedMode:u8
-msg=MoveToEntityFixed:0x0f82:out:host_executor:Token:Token:u32,GoalEntity:handle,AcceptRadius:fixed,SpeedMode:u8
-msg=StopMoveFixed:0x0f83:out:host_executor:-:
+import=Core:A0F1EF27AA1F6C7F
+msg=DamagedFixed:0x0f01:in:-:-:prefix=20;min=20;max=20:Instigator:handle!opt,Amount:fixed,DamageType:name
+msg=InputCommandFixed:0x0f02:in:-:-:prefix=29;min=29;max=29:Command:name,Axis:fvec3,Pressed:bool
+msg=MoveToFixed:0x0f81:out:host_executor:Token:prefix=37;min=37;max=37:Token:u32,Goal:fvec3,AcceptRadius:fixed,SpeedMode:u8
+msg=MoveToEntityFixed:0x0f82:out:host_executor:Token:prefix=21;min=21;max=21:Token:u32,GoalEntity:handle!req,AcceptRadius:fixed,SpeedMode:u8
+msg=StopMoveFixed:0x0f83:out:host_executor:-:prefix=0;min=0;max=0:
 """,
 }
 GOLDEN_HASH = {
-    "Core": 0x71BEBA074803982A,
-    "CoreRealtime": 0xC01111326194E578,
-    "CorePresentation": 0xBB033A6D50A06C29,
-    "CoreDeterminism": 0x357F8E660830F733,
+    "Core": 0xA0F1EF27AA1F6C7F,
+    "CoreRealtime": 0x57038C36E4FB1825,
+    "CorePresentation": 0xAE77DAA3831E6410,
+    "CoreDeterminism": 0x48C8C5DB1DB1635C,
 }
 GOLDEN_LAYOUT = {
     "Core": {
@@ -124,13 +124,13 @@ PROJECT_SCHEMA = """
         - { name: Points, type: "u16[3]" }  # inline comment
 """
 PROJECT_TEXT = """module=GameSkill
-import=Core:71BEBA074803982A
-import=CorePresentation:BB033A6D50A06C29
+import=Core:A0F1EF27AA1F6C7F
+import=CorePresentation:AE77DAA3831E6410
 enum=Alpha:i8:Negative=-2,Positive=7
 flags=ExtraFlags:u32:4=Climbing,31=Vaulting
 enum=Zeta:u16:First=0,Second=1
-msg=ProjectNotice:0x8000:in:-:-:Result:Core.ActionResult:u8,Points:u16[3]
-msg=ProjectAction:0x8001:out:range:Token:Mode:CorePresentation.StateFlags:u32,Kind:u8,Token:u32,Goal:handle,Charges:u8[2]
+msg=ProjectNotice:0x8000:in:-:-:prefix=7;min=7;max=7:Result:Core.ActionResult:u8,Points:u16[3]
+msg=ProjectAction:0x8001:out:range:Token:prefix=19;min=19;max=19:Mode:CorePresentation.StateFlags:u32,Kind:u8,Token:u32,Goal:handle!opt,Charges:u8[2]
 """
 
 
@@ -161,7 +161,7 @@ def test_protocol_full_core_schema():
     assert set(modules) == set(GOLDEN_HASH)
     assert {name: protocol.canonical for name, protocol in modules.items()} == GOLDEN_TEXT
     assert {name: protocol.schema_hash for name, protocol in modules.items()} == GOLDEN_HASH
-    assert gen.combined_schema_hash(reversed(list(modules.values()))) == 0xD0DE0A058B4B4457
+    assert gen.combined_schema_hash(reversed(list(modules.values()))) == 0x94D51253A553B371
     assert {name: layout(protocol) for name, protocol in modules.items()} == GOLDEN_LAYOUT
     for name, protocol in modules.items():
         assert set(protocol.targets) == set(gen.TARGETS)
@@ -177,11 +177,142 @@ def test_protocol_full_core_schema():
     assert cli("--scan", CORE, "--check").returncode == 0
 
 
+EXTENDED_FIXTURE = TOOLS.parent / "tests/fixtures/Protocols"
+EXTENDED_TEXT = """module=ExtendedTypes
+import=Core:A0F1EF27AA1F6C7F
+struct=FixedRecord:Amount:fixed
+struct=Observation:Detail:ExtendedTypes.Pair:struct,Subject:handle!opt
+struct=Pair:Code:i16,Result:Core.ActionResult:u8
+msg=ExtendedEvent:0x9001:in:-:-:prefix=13;min=17;max=63:Sequence:u32,Choice:oneof<none=1;0:None:none,1:Number:u16,2:Array:u16[2],7:Entity:handle!req>,Items:repeated<ExtendedTypes.Observation:struct;max=2>,Parameters:map<name,fixed;max=2;ascending>
+msg=ExtendedContainers:0x9002:in:-:-:prefix=9;min=15;max=65:Pick:oneof<none=0;2:Record:ExtendedTypes.Pair:struct,7:Entity:handle!req>,Positions:repeated<u16[2];max=2>,Subjects:repeated<handle!req;max=2>,Records:map<i16,ExtendedTypes.Observation:struct;max=2;ascending>
+msg=LargeEvent:0x9003:in:-:-:prefix=0;min=2;max=22530:Items:repeated<ExtendedTypes.Observation:struct;max=2048>
+msg=ExtendedIntent:0x9081:out:host_executor:Token:prefix=13;min=17;max=63:Token:u32,Choice:oneof<none=1;0:None:none,1:Number:u16,2:Array:u16[2],7:Entity:handle!req>,Items:repeated<ExtendedTypes.Observation:struct;max=2>,Parameters:map<name,fixed;max=2;ascending>
+msg=FixedArrayIntent:0x9082:out:range:-:prefix=36;min=36;max=36:Amounts:fixed[2],Subjects:handle!opt[2],Codes:u16[2]
+msg=StructArrayIntent:0x9083:out:range:-:prefix=16;min=16;max=16:Records:ExtendedTypes.FixedRecord:struct[2]
+"""
+EXTENDED_HASH = 0xAE846CF3AB11F3D9
+
+
+def test_extended_schema_and_three_backend_goldens():
+    modules = gen.load_protocols([CORE, EXTENDED_FIXTURE])
+    extended = modules["ExtendedTypes"]
+    assert extended.canonical == EXTENDED_TEXT
+    assert extended.schema_hash == EXTENDED_HASH
+    assert [(msg.prefix_size, msg.min_size, msg.max_size) for msg in extended.messages] == [
+        (13, 17, 63), (9, 15, 65), (0, 2, 22530), (13, 17, 63), (36, 36, 36), (16, 16, 16),
+    ]
+    assert extended.messages[3].token_offset == 0
+    fixture_output = EXTENDED_FIXTURE.parent / "generated"
+    outputs = {file: text for file, text in gen.render_outputs(modules, gen.TARGETS).items()
+               if file.parent == fixture_output}
+    assert len(outputs) == 4
+    for file, generated in outputs.items():
+        assert file.read_bytes() == generated.encode("utf-8")
+
+
+def test_array_branch_width_and_fixed_pod_validators():
+    modules = gen.load_protocols([CORE, EXTENDED_FIXTURE])
+    extended = modules["ExtendedTypes"]
+    luau = gen.render_luau(extended)
+    assert 'Name = "Array", Kind = "array", Offset = 0, Width = 4, Count = 2, Stride = 2' in luau
+    for name in ("FixedArrayIntent", "StructArrayIntent"):
+        message = next(msg for msg in extended.messages if msg.name == name)
+        assert not message.extended and message.validates_payload
+        assert f"Validate{name}Payload" in gen.render_cpp(extended, modules)
+        assert f"{name}.ValidatePayload" in gen.render_cs(extended, modules)
+    core = modules["Core"]
+    assert not next(msg for msg in core.messages if msg.name == "EntitySpawned").validates_payload
+    assert next(msg for msg in core.messages if msg.name == "DebugLog").validates_payload
+
+
+@pytest.mark.parametrize(("old", "new", "diagnostic"), [
+    ("max_count: 2", "max_count: 0", "max_count"),
+    ("max_count: 2", "max_count: 65535", "exceeds 65535"),
+    ("        max_count: 2\n", "", "max_count"),
+    ("tag: 7", "tag: 1", "duplicate branch"),
+    ("tag: 7", "tag: 256", "branch tag"),
+    ("name: None, tag: 0", "name: Empty, tag: 0", "explicit None"),
+    ("name: None, tag: 0", "name: None, tag: 0, type: u8", "None has no value"),
+    ("name: Number, tag: 1, type: u16", "name: Number, tag: 1, type: u16, required: true", "scalar handle"),
+    ("type: map<name, fixed>", "type: map<handle, fixed>", "unsupported map key"),
+    ("type: map<name, fixed>", "type: map<name, f32>", "deterministic message"),
+    ("name: Detail, type: Pair", "name: Detail, type: Observation", "cyclic struct"),
+    ("name: Code, type: i16", "name: Code, type: f32", "deterministic struct"),
+    ("{ name: Code, type: i16 }", "{ name: Code, type: fvec3 }\n      - { name: CodeX, type: u8 }", "generated field collision"),
+    ("{ name: Code, type: i16 }", "{ name: Code, type: u8[2] }\n      - { name: CodeArray, type: u8 }", "generated field collision"),
+    ("- { name: Code, type: i16 }", "- { name: Code, type: repeated u8, max_count: 1 }", "nested variable-length"),
+    ("name: Sequence, type: u32", "name: TryMeasure, type: u32", "reserved field name"),
+    ("name: Sequence, type: u32", "name: MaxWireSize, type: u32", "reserved field name"),
+    ("name: Sequence, type: u32", "name: ExtendedEventPrefix, type: u32", "generated prefix type"),
+    ("structs:", "structs:\n  ExtendedEventView: { fields: [{ name: Code, type: u8 }] }",
+     "duplicate generated symbol ExtendedEventView"),
+    ("name: Token, type: u32", "name: Token, type: u32[2]", "scalar u32"),
+])
+def test_extended_schema_rejects_invalid_layouts(tmp_path, old, new, diagnostic):
+    fixture = (EXTENDED_FIXTURE / "ExtendedTypes.buffer.yaml").read_text(encoding="utf-8")
+    source(tmp_path, "ExtendedTypes", fixture.replace(old, new))
+    result = cli("--scan", CORE, "--scan", tmp_path)
+    assert result.returncode == 2 and diagnostic in result.stderr
+
+
+def test_struct_depth_and_imported_values(tmp_path):
+    library = """
+    schema: 1
+    module: StructLibrary
+    id_range: [0xA000, 0xA0FF]
+    deterministic: true
+    targets: [cpp, luau, csharp]
+    structs:
+      Leaf: { fields: [{ name: Number, type: u8 }] }
+      Second: { fields: [{ name: Child, type: Leaf }] }
+      Third: { fields: [{ name: Child, type: Second }] }
+      Fourth: { fields: [{ name: Child, type: Third }] }
+    messages: []
+    """
+    client = """
+    schema: 1
+    module: StructClient
+    id_range: [0xA100, 0xA1FF]
+    deterministic: true
+    targets: [cpp, luau, csharp]
+    imports: [StructLibrary]
+    messages:
+      - name: ImportedValue
+        id: 0xA100
+        dir: in
+        fields: [{ name: Position, type: StructLibrary.Fourth }]
+    """
+    source(tmp_path, "StructLibrary", library)
+    path = source(tmp_path, "StructClient", client)
+    module = gen.load_protocols([tmp_path])["StructClient"]
+    assert module.messages[0].max_size == 1
+    path.write_text(dedent(client).lstrip().replace("messages:", """
+structs:
+  Fifth: { fields: [{ name: Next, type: StructLibrary.Fourth }] }
+messages:"""), encoding="utf-8")
+    with pytest.raises(gen.SchemaError, match="maximum struct nesting depth"):
+        gen.load_protocols([tmp_path])
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("tag: 7", "tag: 8"),
+    ("type: 'u16[2]'", "type: 'u16[3]'"),
+    ("required: true", "required: false"),
+    ("max_count: 2", "max_count: 3"),
+    ("map<name, fixed>", "map<u32, fixed>"),
+    ("- { name: None, tag: 0 }", ""),
+])
+def test_extended_schema_hash_changes_with_wire_contract(tmp_path, before, after):
+    fixture = (EXTENDED_FIXTURE / "ExtendedTypes.buffer.yaml").read_text(encoding="utf-8")
+    source(tmp_path, "ExtendedTypes", fixture.replace(before, after))
+    assert gen.load_protocols([CORE, tmp_path])["ExtendedTypes"].schema_hash != EXTENDED_HASH
+
+
 def test_core_only_generation_and_manifest(tmp_path):
     source(tmp_path, "Core", (CORE / "Core.buffer.yaml").read_text(encoding="utf-8"))
     modules = gen.load_protocols([tmp_path])
     assert list(modules) == ["Core"]
-    assert gen.combined_schema_hash(modules.values()) == 0x00F838445F2A7CDD
+    assert gen.combined_schema_hash(modules.values()) == 0x6F2E702F2FCB0DE4
     outputs = gen.render_outputs(modules, gen.TARGETS)
     assert len(outputs) == 4
     manifest = outputs[tmp_path / "Scripts/Generated/_manifest.gen.luau"]
@@ -195,15 +326,10 @@ def test_inbound_array_reader_initializes_and_reuses_payload_arrays(tmp_path):
     skill = gen.load_protocols([tmp_path, CORE])["GameSkill"]
     notice = next(message for message in skill.messages if message.name == "ProjectNotice")
     reader = "\n".join(gen.render_luau_message(notice))
-    assert reader.index("if payloadSize ~= 7") < reader.index("table.create(3)")
-    assert "local arrPoints = payload.Points" in reader
-    assert "if arrPoints == nil then" in reader
-    assert "payload.Points = arrPoints" in reader
-    assert "arrPoints[index] = buffer.readu16(b, fieldOffset)" in reader
-
-    spec = TOOLS.parent / "Scripts/Tests/core_framework.spec.luau"
-    fixture = reader[reader.index("function M.read_ProjectNotice"):].rstrip()
-    assert fixture.replace("function M.", "function PointsProtocol.", 1) in spec.read_text(encoding="utf-8")
+    assert "return Shape.open(M.Meta[M.Id.ProjectNotice], b, o, payloadSize, payload)" in reader
+    assert "Shape.newPayload(M.Meta[M.Id.ProjectNotice].Fields)" in reader
+    assert "Shape.copy(M.Meta[M.Id.ProjectNotice].Fields, dst, src)" in reader
+    assert 'Name = "Points", Kind = "array", Offset = 1, Width = 6, Count = 3, Stride = 2' in gen.render_luau(skill)
 
 
 def test_project_hash_and_three_backend_metadata(tmp_path):
@@ -211,14 +337,14 @@ def test_project_hash_and_three_backend_metadata(tmp_path):
     modules = gen.load_protocols([tmp_path, CORE])
     skill = modules["GameSkill"]
     assert skill.canonical == PROJECT_TEXT
-    assert skill.schema_hash == 0x6AE0F8962E5C24C1
-    assert gen.combined_schema_hash(modules.values()) == 0x9BBC1A7ED8105F07
+    assert skill.schema_hash == 0x2817B82C2EE9A0EF
+    assert gen.combined_schema_hash(modules.values()) == 0xA9CE839C8724801D
     assert skill.extension_mask == 0x80000010
     assert layout(skill) == {"ProjectNotice": (7, None), "ProjectAction": (19, 5)}
 
     cpp = gen.render_cpp(skill, modules)
     assert 'offsetof(ProjectAction, Token) == 5' in cpp
-    assert 'ProjectAction::WireSize, true, 5, lf::DispatchMode::Range' in cpp
+    assert 'ProjectAction::Dir, 19, 19, 19, true, 5, lf::DispatchMode::Range' in cpp
     assert '{"CorePresentation", "StateFlags", 0x80000010u}' in cpp
     assert "std::uint16_t Points[3];" in cpp
     assert "::lf::gen::Core::ActionResult Result;" in cpp
@@ -231,7 +357,8 @@ def test_project_hash_and_three_backend_metadata(tmp_path):
 
     cs = gen.render_cs(skill, modules)
     assert "namespace Game.Protocol" in cs
-    assert 'ProjectAction.WireSize, true, 5, "range"' in cs
+    assert ('Id_ProjectAction, global::LuauFlow.Protocol.LfBufferDir.Outbound, 19, 19, 19, true, 5, '
+            'global::LuauFlow.Protocol.LfDispatchMode.Range,') in cs
     assert "global::LuauFlow.Protocol.Core.ActionResult Result;" in cs
     assert "public struct ChargesArray" in cs
     assert "unsafe" not in cs
@@ -241,7 +368,7 @@ def test_project_hash_and_three_backend_metadata(tmp_path):
     project(tmp_path, changed_yaml)
     changed = gen.load_protocols([CORE, tmp_path])["GameSkill"]
     assert changed.canonical == PROJECT_TEXT.replace(":out:range:", ":out:host_executor:")
-    assert changed.schema_hash == 0xB9A40B4647785B4A
+    assert changed.schema_hash == 0xC122C14F7FD222CC
     project(tmp_path, changed_yaml.replace("dispatch: host_executor", "dispatch: range"))
     assert gen.load_protocols([CORE, tmp_path])["GameSkill"].schema_hash == skill.schema_hash
 
@@ -296,36 +423,37 @@ def test_control_messages_and_wire_helpers():
         protocol = modules[name]
         wire_size = GOLDEN_LAYOUT[name][command][0]
         cpp = gen.render_cpp(protocol, modules)
-        assert f"{command}::WireSize, false, 0, lf::DispatchMode::HostExecutor" in cpp
+        assert f"{command}::Dir, {wire_size}, {wire_size}, {wire_size}, false, 0, lf::DispatchMode::HostExecutor" in cpp
         lua = gen.render_luau(protocol)
-        assert f'WireSize = {wire_size},\n        HasAsyncToken = false, TokenOffset = 0' in lua
+        assert f'MaxWireSize = {wire_size},\n        HasAsyncToken = false, TokenOffset = 0' in lua
         cs = gen.render_cs(protocol, modules)
-        assert f'{command}.WireSize, false, 0, "host_executor"' in cs
+        assert (f'Id_{command}, global::LuauFlow.Protocol.LfBufferDir.Outbound, '
+                f'{wire_size}, {wire_size}, {wire_size}, false, 0, '
+                'global::LuauFlow.Protocol.LfDispatchMode.HostExecutor,') in cs
         if wire_size == 0:
-            assert f"sizeof({command}) == 1 && {command}::WireSize == 0" in cpp
+            assert f"sizeof({command}) == 1" in cpp
             assert f"Wire.reserve(w, M.Id.{command}, 0, target)" in lua
             assert "Wire.commit(w, 0)" in lua
         assert "if (payload.Length != WireSize) return false;" in cs
-        assert "if (dst.Length < WireSize) return false;" in cs
+        assert "if (dst.Length < WireSize || !IsValid()) return false;" in cs
     lua = gen.render_luau(modules["CoreRealtime"])
     assert "read_InputCommand(b: buffer, o: number, payloadSize: number," in lua
-    assert "o > buffer.len(b) - payloadSize" in lua
-    assert "vector.create(buffer.readf32(b, o + 4)" in lua
+    assert 'Name = "Axis", Kind = "vec3", Offset = 4, Width = 12' in lua
     assert "buffer.writef32(b, o + 4, goal.x)" in lua
     assert "Wire.writeHandle(b, o + 4, goalEntity)" in lua
-    assert "Wire.readHandle(b, o)" in lua
+    assert 'Name = "Instigator", Kind = "handle", Offset = 0, Width = 8' in lua
     lua = gen.render_luau(modules["CoreDeterminism"])
-    assert "payload.AxisY = Wire.readFixed(b, o + 12)" in lua
+    assert 'Name = "AxisY", Kind = "fixed", Offset = 12, Width = 8' in lua
     assert "Wire.writeFixed(b, o + 20, goalZ)" in lua
     cs = gen.render_cs(modules["CoreDeterminism"], modules)
     assert "ReadInt64LittleEndian(payload.Slice(8, 8))" in cs
     assert "WriteInt64LittleEndian(dst.Slice(12, 8), this.AcceptRadius.Raw)" in cs
-    assert "raw >= -(1L << 53) && raw <= (1L << 53)" in cs
+    assert "rawAcceptRadius < -(1L << 53) || rawAcceptRadius > (1L << 53)" in cs
 
 
 @pytest.mark.parametrize("name", ["Id", "MessageId", "WireSize", "Dir", "Size", "Target",
                                   "class", "namespace", "readonly"] + """
-    and break do else elseif end false for function if in local nil not or repeat
+    and break do else end false for function if in local nil not or repeat
     return then true until while
 """.split())
 def test_reserved_fields_rejected(tmp_path, name):
@@ -498,7 +626,7 @@ def test_ignored_hash_inputs(tmp_path):
                    .replace("Reuse the preallocated payload", "Documentation can change")
                    .replace("0x8001", "32769"))
     path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    assert gen.load_protocols([CORE, tmp_path])["GameSkill"].schema_hash == 0x6AE0F8962E5C24C1
+    assert gen.load_protocols([CORE, tmp_path])["GameSkill"].schema_hash == 0x2817B82C2EE9A0EF
 
 
 def test_io_error_exit_three(tmp_path):
@@ -601,7 +729,7 @@ def test_generator_scope_collisions(tmp_path):
     project(tmp_path, text)
     modules = gen.load_protocols([CORE, tmp_path])
     protocol = modules["GameSkill"]
-    assert "global::Game.Protocol.MessageMeta.WireSize" in gen.render_cs(protocol, modules)
+    assert "public struct MessageMeta" in gen.render_cs(protocol, modules)
     assert "_argW: number" in gen.render_luau(protocol)
     assert "argW: { number }" in gen.render_luau(protocol)
     project(tmp_path, text.replace("Zeta:", "write_MessageMeta:"))

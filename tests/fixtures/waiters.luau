@@ -18,7 +18,7 @@ local function run(ctx)
     assert(result == Core.ActionResult.Succeeded)
     for _ = 1, 2 do
         local payload = Scheduler.waitEvent(ctx, signal)
-        assert(payload == ctx._waitPayload and payload.Param == 111 * ctx.spawnFlags)
+        assert(payload == ctx._waitWirePayloads[Core.Id.Signal] and payload.Param == 111 * ctx.spawnFlags)
         assert(LF.emitSignal(ctx, signal, payload.Param))
     end
 end

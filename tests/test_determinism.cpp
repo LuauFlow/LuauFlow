@@ -18,8 +18,8 @@ namespace Det = lf::det;
 namespace Presentation = lf::gen::CorePresentation;
 namespace Movement = lf::gen::CoreDeterminism;
 
-constexpr char EntrySource[] = "@luauflow/phase4.luau";
-constexpr char EntryBytecode[] = "@luauflow/phase4.luauc";
+constexpr char EntrySource[] = "@luauflow/det_entry.luau";
+constexpr char EntryBytecode[] = "@luauflow/det_entry.luauc";
 constexpr char ManifestPath[] = "@luauflow-gen/det_verified.manifest";
 
 struct World
@@ -37,7 +37,7 @@ struct World
                 Vfs.Scripts.emplace("@luauflow/det/" + file.path().filename().string(), ReadTextFile(file.path()));
         Core::RegisterSchema(Vm.GetSchemaRegistry());
         Config.DeterministicExecution = true;
-        Config.EntryModule = "@luauflow/phase4";
+        Config.EntryModule = "@luauflow/det_entry";
         Config.ReadScript = [](void* context, const char* path, std::uint8_t** data,
                                 std::size_t* size, bool* bytecode, VfsFreeFn* release) {
             const bool found = Host::Read(context, path, data, size, bytecode, release);
@@ -291,7 +291,7 @@ void TestManifest()
     REQUIRE(parsed.Parse(manifest, error) && parsed.Verify(EntryBytecode, Bytes(bytecode), error));
     REQUIRE(!parsed.Parse(line + "\n" + line, error));
     REQUIRE(parsed.Verify(EntryBytecode, Bytes(bytecode), error));
-    REQUIRE(!parsed.Parse("@luauflow/../phase4.luauc " + line.substr(line.find('\t') + 1), error));
+    REQUIRE(!parsed.Parse("@luauflow/../det_entry.luauc " + line.substr(line.find('\t') + 1), error));
 
     world.Vfs.Scripts.erase(EntrySource);
     world.Vfs.Scripts[EntryBytecode] = bytecode;
@@ -356,7 +356,8 @@ void TestManifest()
         luauflow_free_buffer(compiled);
         packedManifest += bytecodePath + "\t" + Hex(Det::ComputeSha256(Bytes(staged))) + "\n";
     }
-    packedScripts[ManifestPath] = std::move(packedManifest);
+    packedScripts["@luauflow-gen/deterministic_verified.manifest"] = std::move(packedManifest);
+    packedScripts["@luauflow-gen/numeric_verified.manifest"] = "# No formulas needed by this World\n";
     packaged.Vfs.Scripts = std::move(packedScripts);
     packaged.Config.BytecodeOnly = true;
     packaged.Boot();
@@ -415,7 +416,7 @@ assert(pairs == nil and next == nil and os == nil and tick == nil and vector == 
 assert(math.random == nil and math.randomseed == nil and math.sin == nil and math.sqrt == nil)
 assert(LF.query.localObservation == nil and table.foreach == nil and buffer.readf32 == nil)
 assert(LF.actionId(LF.name("Attack")) == 1 and LF.actionId(LF.name("HitReact")) == 2)
-local name = LF.name("phase4")
+local name = LF.name("det_unit")
 local det = assert(LF.det)
 Step.onPostStep(function()
     assert(det.dt() == 50 and det.frame() == LF.frame())

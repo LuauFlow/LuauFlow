@@ -7,7 +7,7 @@ namespace LuauFlow.Protocol.CorePresentation
     public static class CorePresentationSchema
     {
         public const string ModuleName = "CorePresentation";
-        public const ulong SchemaHash = 0xBB033A6D50A06C29UL;
+        public const ulong SchemaHash = 0xAE77DAA3831E6410UL;
         public const bool Deterministic = true;
         public const ushort Id_SetSyncedState = 0x0280;
         public const ushort Id_PlayAction = 0x0284;
@@ -15,33 +15,12 @@ namespace LuauFlow.Protocol.CorePresentation
         private static readonly string[] ImportedModules = { "Core" };
         public static global::System.ReadOnlySpan<string> Imports => ImportedModules;
 
-        public readonly struct MessageMeta
+        private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            public readonly ushort MessageId;
-            public readonly string Dir;
-            public readonly ushort WireSize;
-            public readonly bool HasAsyncToken;
-            public readonly ushort TokenOffset;
-            public readonly string DispatchMode;
-
-            public MessageMeta(ushort id, string dir, ushort wireSize, bool hasAsyncToken,
-                ushort tokenOffset, string dispatchMode)
-            {
-                MessageId = id;
-                Dir = dir;
-                WireSize = wireSize;
-                HasAsyncToken = hasAsyncToken;
-                TokenOffset = tokenOffset;
-                DispatchMode = dispatchMode;
-            }
-        }
-
-        private static readonly MessageMeta[] MessageMetadata =
-        {
-            new MessageMeta(Id_SetSyncedState, "out", global::LuauFlow.Protocol.CorePresentation.SetSyncedState.WireSize, false, 0, "host_executor"),
-            new MessageMeta(Id_PlayAction, "out", global::LuauFlow.Protocol.CorePresentation.PlayAction.WireSize, true, 0, "host_executor"),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_SetSyncedState, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_PlayAction, global::LuauFlow.Protocol.LfBufferDir.Outbound, 10, 10, 10, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
         };
-        public static global::System.ReadOnlySpan<MessageMeta> Messages => MessageMetadata;
+        public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
     }
 
     [global::System.Flags]
@@ -81,9 +60,14 @@ namespace LuauFlow.Protocol.CorePresentation
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), (uint)this.StateFlags);
             dst[4] = this.Stance;
             dst[5] = this.ActionId;
@@ -116,9 +100,14 @@ namespace LuauFlow.Protocol.CorePresentation
             return true;
         }
 
+        public readonly bool IsValid()
+        {
+            return true;
+        }
+
         public readonly bool TryWrite(global::System.Span<byte> dst)
         {
-            if (dst.Length < WireSize) return false;
+            if (dst.Length < WireSize || !IsValid()) return false;
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), this.Token);
             global::LuauFlow.Protocol.LfWire.WriteName(dst.Slice(4, 4), this.Action);
             global::System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(8, 2), this.PlayRateMilli);

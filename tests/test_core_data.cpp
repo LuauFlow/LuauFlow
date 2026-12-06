@@ -91,7 +91,7 @@ void TestSchema()
     SchemaRegistry core;
     RegisterCore(core, true);
     REQUIRE(core.GetModuleCount() == 1 && core.GetModule(0).Hash == Core::SchemaHash);
-    REQUIRE(core.GetCombinedHash() == Fnv1a64("Core=71BEBA074803982A\n"));
+    REQUIRE(core.GetCombinedHash() == Fnv1a64("Core=A0F1EF27AA1F6C7F\n"));
     REQUIRE(core.FindMessageMeta(Core::CancelAction::MessageId)->HasAsyncToken == false);
     REQUIRE(core.FindMessageMeta(gen::CoreRealtime::MoveTo::MessageId) == nullptr);
     REQUIRE(core.GetModule(1).Name.empty());
@@ -103,7 +103,7 @@ void TestSchema()
     Core::RegisterSchema(full);
     REQUIRE(full.Finalize(true) == SchemaStatus::NonDeterministicModule);
     REQUIRE(full.Finalize(false) == SchemaStatus::Ok);
-    REQUIRE(full.GetCombinedHash() == 0xD0DE0A058B4B4457ull);
+    REQUIRE(full.GetCombinedHash() == 0x94D51253A553B371ull);
     REQUIRE(full.GetModuleCount() == 4);
     REQUIRE(full.GetModule(0).Name == "Core" && full.GetModule(1).Name == "CoreDeterminism");
     REQUIRE(full.GetModule(2).Name == "CorePresentation" && full.GetModule(3).Name == "CoreRealtime");
@@ -815,8 +815,14 @@ void TestStaging()
     const Core::Signal signal{1, 0, {}};
     REQUIRE(staging.PushEvent(0, Core::Id::Signal, {}, Bytes(signal), {0, 1}) == Ok);
     REQUIRE(staging.Drain(nullptr, [](void*, MessageView, ProducerKey) { return Busy; }, nullptr) == Busy);
+    REQUIRE(staging.PushReceiptCandidate(0, {RuntimeId, {}, 9, 1, 0}, Core::ActionResult::Failed,
+        {0, eventsPerWorker + 1}) == Ok);
     Consumed retried;
-    REQUIRE(staging.Drain(&retried, eventConsumer, nullptr) == Ok && retried.Sequence[0] == 1);
+    REQUIRE(staging.Drain(&retried, nullptr, receiptConsumer) == InvalidArgument && retried.Sequence[0] == 0);
+    REQUIRE(staging.Drain(&retried, eventConsumer, nullptr) == InvalidArgument && retried.Sequence[0] == 1);
+    retried.Sequence[0] = eventsPerWorker;
+    REQUIRE(staging.Drain(&retried, nullptr, receiptConsumer) == Ok && retried.Receipt[0]);
+    REQUIRE(staging.Drain(nullptr, nullptr, nullptr) == Ok);
 }
 }
 

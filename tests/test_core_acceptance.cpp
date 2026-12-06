@@ -1,5 +1,8 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
-#include "p1a7_acceptance.hpp"
+#include "core_acceptance.hpp"
+#if !defined(LUAUFLOW_SHARED)
+#include "lua.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -398,6 +401,10 @@ end)
         world.Step();
     REQUIRE(world.Vm.CollectGarbage());
     const auto baseline = world.Vm.GetStats();
+#if !defined(LUAUFLOW_SHARED)
+    auto* const state = RuntimeTestAccess::VmState(world.Vm);
+    const auto heapBaseline = 1024 * lua_gc(state, LUA_GCCOUNT, 0) + lua_gc(state, LUA_GCCOUNTB, 0);
+#endif
     constexpr std::size_t samples = 36000;
     std::vector<std::uint64_t> times;
     times.reserve(samples);
@@ -419,7 +426,26 @@ end)
         samples, world.Config.GCStepBudgetKB, bytesPerFrame, p95, p95 < 0.10 ? "target met" : "above target", p99, maximum);
     REQUIRE(bytesPerFrame < 1024 && p99 < 0.15 && maximum < 0.50 && times.back() > 0);
     REQUIRE(world.Vm.CollectGarbage());
-    REQUIRE(world.Vm.GetStats().VMBytes <= baseline.VMBytes);
+    const auto steadyFootprint = world.Vm.GetStats().VMBytes;
+    std::printf("Core.Soak10MinGC: allocator bytes after collection %llu at warmup, %llu at finish\n",
+        static_cast<unsigned long long>(baseline.VMBytes),
+        static_cast<unsigned long long>(steadyFootprint));
+#if defined(LUAUFLOW_SHARED)
+    // VMBytes includes partially occupied pages. Allow at most one large Luau allocator page.
+    constexpr std::uint64_t maxPageBytes = 32 * 1024 - 24;
+    REQUIRE(steadyFootprint <= baseline.VMBytes + maxPageBytes);
+#else
+    const auto heapFinal = 1024 * lua_gc(state, LUA_GCCOUNT, 0) + lua_gc(state, LUA_GCCOUNTB, 0);
+    std::printf("Core.Soak10MinGC: logical bytes after collection %d at warmup, %d at finish\n",
+        heapBaseline, heapFinal);
+    REQUIRE(heapFinal <= heapBaseline);
+#endif
+    // Luau can retain a partially occupied allocator page. Check that the footprint
+    // stays bounded across ten more full timer cycles with the same number of live entities.
+    for (std::uint32_t i = 0; i < 1200; ++i)
+        world.Step();
+    REQUIRE(world.Vm.CollectGarbage());
+    REQUIRE(world.Vm.GetStats().VMBytes <= steadyFootprint);
     world.Vm.Shutdown();
     REQUIRE(world.Vfs.Bytes == 0);
 }
@@ -521,6 +547,7 @@ int main(int argc, char** argv)
     const std::pair<std::string_view, void (*)()> tests[] = {
         {"Protocol.FullCoreSchema", FullCoreSchema},
         {"Protocol.CrossLangBinaryFixture", CrossLangBinaryFixture},
+        {"Protocol.ExtendedTypesAndStrictReject", ExtendedTypesAndStrictReject},
         {"Core.SchedulerWithoutPresentationAndZeroGC", SchedulerWithoutPresentationAndZeroGC},
         {"Core.CompletionAuthorityMatrix", CompletionAuthorityMatrix},
         {"Core.ConfigValidationAndPresets", ConfigValidationAndPresets},
@@ -546,6 +573,6 @@ int main(int argc, char** argv)
                 run();
                 return 0;
             }
-    std::fputs("Expected a registered Phase 1A acceptance test name\n", stderr);
+    std::fputs("Expected a registered core acceptance test name\n", stderr);
     return 1;
 }

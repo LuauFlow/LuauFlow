@@ -124,7 +124,18 @@ def analyze(lsp, project, scratch, config, scripts):
         analyze_group(group)
 
 
-def stage(project, compiler, lsp, deterministic, optimization, debug):
+def resolve_numeric_formulas(requested, scripts):
+    available = {"@" + relative for _, relative in scripts}
+    formulas = set()
+    for path in requested:
+        source_path = path if path.endswith(".luau") else path + ".luau"
+        if source_path not in available:
+            raise ValueError(f"Numeric formula is outside the enabled script roots or missing: {path}")
+        formulas.add(source_path)
+    return formulas
+
+
+def stage(project, compiler, lsp, deterministic, optimization, debug, numeric_formulas=()):
     directory = project.parent
     ini = directory / "Config/DefaultGame.ini"
     if not ini.is_file() or STAGING_RULE not in ini.read_text(encoding="utf-8-sig").splitlines():
@@ -134,6 +145,7 @@ def stage(project, compiler, lsp, deterministic, optimization, debug):
     config, scripts = collect_scripts(project, core)
     if not scripts:
         raise ValueError("No Luau scripts found in the enabled roots")
+    formulas = resolve_numeric_formulas(numeric_formulas, scripts)
 
     output = directory / "Content/LuauFlowBytecode"
     if output.resolve() != output:
@@ -146,12 +158,16 @@ def stage(project, compiler, lsp, deterministic, optimization, debug):
         analyze(lsp, directory, scratch, config, scripts)
         bytecode = scratch / "bytecode"
         manifest = []
+        numeric_manifest = []
         for source, relative in scripts:
             target = (bytecode / relative).with_suffix(".luauc")
             target.parent.mkdir(parents=True, exist_ok=True)
+            numeric = "@" + relative in formulas
             command = [compiler, "--input", str(source), "--output", str(target),
-                       "--opt", str(0 if deterministic else optimization), "--debug", str(debug)]
-            if deterministic:
+                       "--opt", str(0 if deterministic or numeric else optimization), "--debug", str(debug)]
+            if numeric:
+                command.append("--numeric-formula")
+            elif deterministic:
                 command += ["--deterministic", "--virtual-path", "@" + relative]
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                     encoding="utf-8", errors="replace")
@@ -159,13 +175,17 @@ def stage(project, compiler, lsp, deterministic, optimization, debug):
                 print(result.stderr, file=sys.stderr, end="")
             if result.returncode:
                 raise ValueError(f"Compilation failed for @{relative}")
-            if deterministic:
+            if deterministic or numeric:
                 digest = result.stdout.strip()
                 if digest != hashlib.sha256(target.read_bytes()).hexdigest():
                     raise ValueError(f"Compiler reported an incorrect SHA-256 for @{relative}")
-                manifest.append(f"@{relative}c\t{digest}\n")
+                (numeric_manifest if numeric else manifest).append(f"@{relative}c\t{digest}\n")
         if deterministic:
-            (bytecode / "det_verified.manifest").write_text("".join(manifest), encoding="utf-8", newline="\n")
+            name = "deterministic_verified.manifest" if formulas else "det_verified.manifest"
+            (bytecode / name).write_text("".join(manifest), encoding="utf-8", newline="\n")
+        if numeric_manifest:
+            (bytecode / "numeric_verified.manifest").write_text(
+                "".join(numeric_manifest), encoding="utf-8", newline="\n")
 
         previous = scratch / "previous"
         if output.exists():
@@ -178,7 +198,7 @@ def stage(project, compiler, lsp, deterministic, optimization, debug):
             raise
     finally:
         shutil.rmtree(scratch)
-    print(f"Staged {len(scripts)} {'deterministic ' if deterministic else ''}Luau bytecode modules in {output}")
+    print(f"Staged {len(scripts)} Luau bytecode modules in {output}")
 
 
 def main():
@@ -191,6 +211,8 @@ def main():
     parser.add_argument("--opt", type=int, choices=range(3), default=2)
     parser.add_argument("--debug", type=int, choices=range(3), default=1)
     parser.add_argument("--deterministic", action="store_true")
+    parser.add_argument("--numeric-formula", action="append", default=[], metavar="@ALIAS/PATH",
+                        help="validate and stage a numeric formula module (repeatable)")
     args = parser.parse_args()
     try:
         projects = list(args.project.glob("*.uproject")) if args.project.is_dir() else [args.project]
@@ -202,7 +224,8 @@ def main():
         lsp = shutil.which(args.lsp)
         if not lsp:
             raise ValueError(f"luau-lsp executable unavailable: {args.lsp}")
-        stage(projects[0].resolve(), str(compiler.resolve()), lsp, args.deterministic, args.opt, args.debug)
+        stage(projects[0].resolve(), str(compiler.resolve()), lsp, args.deterministic, args.opt, args.debug,
+              args.numeric_formula)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"CompileScripts: {error}", file=sys.stderr)
         return 1

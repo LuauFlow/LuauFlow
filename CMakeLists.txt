@@ -161,6 +161,7 @@ add_library(LuauFlowCore
     src/schema.cpp
     src/version.cpp
     src/vm.cpp
+    src/numeric_formula.cpp
 )
 target_compile_features(LuauFlowCore PUBLIC cxx_std_20)
 target_include_directories(LuauFlowCore PUBLIC include)
@@ -183,43 +184,81 @@ target_link_libraries(LuauFlowCompiler PRIVATE LuauFlowThirdPartyBridge LuauFlow
 target_compile_options(LuauFlowCompiler PRIVATE ${core_options} "${no_lto}")
 
 if(BUILD_TESTING)
-    add_executable(LuauFlowP1A1ToolchainTest tests/test_p1a1_toolchain.cpp)
-    target_link_libraries(LuauFlowP1A1ToolchainTest PRIVATE LuauFlowCore LuauFlowThirdPartyBridge Luau.VM)
-    target_compile_options(LuauFlowP1A1ToolchainTest PRIVATE ${core_options})
-    add_test(NAME LuauFlow.P1A1.Toolchain COMMAND LuauFlowP1A1ToolchainTest)
-
     find_package(Threads REQUIRED)
-    add_executable(LuauFlowP1A4CoreDataTest tests/test_p1a4_core_data.cpp)
-    target_link_libraries(LuauFlowP1A4CoreDataTest PRIVATE LuauFlowCore Threads::Threads)
+
+    add_executable(LuauFlowNumericFormulaTest tests/test_numeric_formula.cpp)
+    target_link_libraries(LuauFlowNumericFormulaTest PRIVATE LuauFlowCore Threads::Threads)
+    if(NOT BUILD_SHARED_LIBS)
+        target_link_libraries(LuauFlowNumericFormulaTest PRIVATE Luau.VM)
+    endif()
+    target_compile_options(LuauFlowNumericFormulaTest PRIVATE ${core_options})
+
+    # Compile fixtures with the shipping tool so the test does not pull in the bridge's VM dependency.
+    set(numeric_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/numeric-test/$<CONFIG>")
+    set(numeric_formula_source "${numeric_fixture_dir}/numeric.luau")
+    file(GENERATE OUTPUT "${numeric_formula_source}" CONTENT "return function(x) return math.floor(x) end\n")
+    file(GLOB numeric_framework_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/LuauFlow/*.luau")
+    set(numeric_core_source "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/Generated/Core.buffer.gen.luau")
+    foreach(source IN ITEMS ${numeric_framework_sources} "${numeric_core_source}" "${numeric_formula_source}")
+        set(fixture_module luauflow)
+        set(compile_args --opt 1)
+        if(source STREQUAL numeric_formula_source)
+            set(compile_args --numeric-formula)
+        elseif(source STREQUAL numeric_core_source)
+            set(fixture_module luauflow-gen)
+        endif()
+        get_filename_component(filename "${source}" NAME)
+        set(bytecode "${numeric_fixture_dir}/${fixture_module}/${filename}c")
+        add_custom_command(OUTPUT "${bytecode}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${numeric_fixture_dir}/${fixture_module}"
+            COMMAND LuauFlowCompiler --input "${source}" --output "${bytecode}" ${compile_args}
+            DEPENDS LuauFlowCompiler "${source}"
+            VERBATIM)
+        list(APPEND numeric_fixture_bytecode "${bytecode}")
+    endforeach()
+    add_custom_target(LuauFlowNumericFormulaBytecode DEPENDS ${numeric_fixture_bytecode})
+    add_dependencies(LuauFlowNumericFormulaTest LuauFlowNumericFormulaBytecode)
+    target_compile_definitions(LuauFlowNumericFormulaTest PRIVATE LUAUFLOW_NUMERIC_FIXTURE_DIR="${numeric_fixture_dir}")
+    add_test(NAME Core.NumericFormulaEvalAndSandbox COMMAND LuauFlowNumericFormulaTest)
+
+    add_executable(LuauFlowToolchainTest tests/test_toolchain.cpp)
+    target_link_libraries(LuauFlowToolchainTest PRIVATE LuauFlowCore LuauFlowThirdPartyBridge Luau.VM)
+    target_compile_options(LuauFlowToolchainTest PRIVATE ${core_options})
+    add_test(NAME Core.Toolchain COMMAND LuauFlowToolchainTest)
+
+    add_executable(LuauFlowCoreDataTest tests/test_core_data.cpp)
+    target_link_libraries(LuauFlowCoreDataTest PRIVATE LuauFlowCore Threads::Threads)
     if(NOT BUILD_SHARED_LIBS)
         # The VM must be created and used by the same copy of the Luau static library.
-        target_link_libraries(LuauFlowP1A4CoreDataTest PRIVATE Luau.VM)
+        target_link_libraries(LuauFlowCoreDataTest PRIVATE Luau.VM)
     endif()
-    target_compile_options(LuauFlowP1A4CoreDataTest PRIVATE ${core_options})
-    add_test(NAME LuauFlow.P1A4.CoreData COMMAND LuauFlowP1A4CoreDataTest)
+    target_compile_options(LuauFlowCoreDataTest PRIVATE ${core_options})
+    add_test(NAME Core.CoreData COMMAND LuauFlowCoreDataTest)
 
-    add_executable(LuauFlowP1A5RuntimeTest tests/test_p1a5_runtime_capi.cpp)
-    target_link_libraries(LuauFlowP1A5RuntimeTest PRIVATE LuauFlowCore)
-    target_compile_options(LuauFlowP1A5RuntimeTest PRIVATE ${core_options})
-    add_test(NAME LuauFlow.P1A5.RuntimeCAPI COMMAND LuauFlowP1A5RuntimeTest)
-    set_tests_properties(LuauFlow.P1A5.RuntimeCAPI PROPERTIES TIMEOUT 30)
+    add_executable(LuauFlowRuntimeCapiTest tests/test_runtime_capi.cpp)
+    target_link_libraries(LuauFlowRuntimeCapiTest PRIVATE LuauFlowCore)
+    target_compile_options(LuauFlowRuntimeCapiTest PRIVATE ${core_options})
+    add_test(NAME Core.RuntimeCAPI COMMAND LuauFlowRuntimeCapiTest)
+    set_tests_properties(Core.RuntimeCAPI PROPERTIES TIMEOUT 30)
 
-    add_executable(LuauFlowP1A7Acceptance
-        tests/test_p1a7_acceptance.cpp
-        tests/test_p1a7_actions.cpp
-        tests/test_p1a7_protocol.cpp
-        tests/test_p5_debugger.cpp
-        tests/test_p5_hot_reload.cpp
+    add_executable(LuauFlowCoreAcceptanceTest
+        tests/test_extended_types.cpp
+        tests/test_core_acceptance.cpp
+        tests/test_actions.cpp
+        tests/test_protocol.cpp
+        tests/test_debugger.cpp
+        tests/test_hot_reload.cpp
     )
-    target_link_libraries(LuauFlowP1A7Acceptance PRIVATE LuauFlowCore)
+    target_link_libraries(LuauFlowCoreAcceptanceTest PRIVATE LuauFlowCore)
     if(NOT BUILD_SHARED_LIBS)
         # The debugger test inspects references in the registry of the core's own VM.
-        target_link_libraries(LuauFlowP1A7Acceptance PRIVATE Luau.VM)
+        target_link_libraries(LuauFlowCoreAcceptanceTest PRIVATE Luau.VM)
     endif()
-    target_compile_options(LuauFlowP1A7Acceptance PRIVATE ${core_options})
+    target_compile_options(LuauFlowCoreAcceptanceTest PRIVATE ${core_options})
     set(acceptance_tests
         Protocol.FullCoreSchema
         Protocol.CrossLangBinaryFixture
+        Protocol.ExtendedTypesAndStrictReject
         Core.SchedulerWithoutPresentationAndZeroGC
         Core.CompletionAuthorityMatrix
         Core.ConfigValidationAndPresets
@@ -239,16 +278,16 @@ if(BUILD_TESTING)
         Core.Soak10MinGC
     )
     foreach(test IN LISTS acceptance_tests)
-        add_test(NAME ${test} COMMAND LuauFlowP1A7Acceptance ${test})
+        add_test(NAME ${test} COMMAND LuauFlowCoreAcceptanceTest ${test})
         set_tests_properties(${test} PROPERTIES TIMEOUT 30)
     endforeach()
     set_tests_properties(Core.Soak10MinGC PROPERTIES RUN_SERIAL TRUE)
 
-    add_executable(LuauFlowP4Determinism tests/test_p4_determinism.cpp)
-    target_link_libraries(LuauFlowP4Determinism PRIVATE LuauFlowReplayFixture LuauFlowThirdPartyBridge Luau.VM Threads::Threads)
-    target_compile_options(LuauFlowP4Determinism PRIVATE ${core_options})
+    add_executable(LuauFlowDeterminismTest tests/test_determinism.cpp)
+    target_link_libraries(LuauFlowDeterminismTest PRIVATE LuauFlowReplayFixture LuauFlowThirdPartyBridge Luau.VM Threads::Threads)
+    target_compile_options(LuauFlowDeterminismTest PRIVATE ${core_options})
     foreach(test Det.WhitelistAndAstGuard Det.FixedPointVectors Det.WorkerShuffleAndLifecycleOrder Det.10KFramesHashMatch)
-        add_test(NAME ${test} COMMAND LuauFlowP4Determinism ${test})
+        add_test(NAME ${test} COMMAND LuauFlowDeterminismTest ${test})
         set_tests_properties(${test} PROPERTIES TIMEOUT 30)
     endforeach()
 

@@ -255,8 +255,117 @@ std::string CompileDeterministic(const char* source, size_t sourceSize)
     }
 }
 
+class NumericFormulaVisitor final : public Luau::AstVisitor
+{
+public:
+    explicit NumericFormulaVisitor(const Luau::AstExprFunction* formula) : Formula(formula) {}
+
+    Luau::AstNode* Rejected = nullptr;
+
+    bool visit(Luau::AstExpr* node) override { return Reject(node); }
+    bool visit(Luau::AstStat* node) override { return Reject(node); }
+    bool visit(Luau::AstType* node) override { return Reject(node); }
+    bool visit(Luau::AstTypePack* node) override { return Reject(node); }
+    bool visit(Luau::AstTypePackExplicit*) override { return !Rejected; }
+    bool visit(Luau::AstTypeReference* node) override
+    {
+        return !node->prefix && !node->hasParameterList && (node->name == "number" || node->name == "boolean")
+            ? !Rejected : Reject(node);
+    }
+    bool visit(Luau::AstExprFunction* node) override { return node == Formula ? !Rejected : Reject(node); }
+    bool visit(Luau::AstStatBlock*) override { return !Rejected; }
+    bool visit(Luau::AstStatIf*) override { return !Rejected; }
+    bool visit(Luau::AstStatWhile*) override { return !Rejected; }
+    bool visit(Luau::AstStatRepeat*) override { return !Rejected; }
+    bool visit(Luau::AstStatFor*) override { return !Rejected; }
+    bool visit(Luau::AstStatBreak*) override { return !Rejected; }
+    bool visit(Luau::AstStatContinue*) override { return !Rejected; }
+    bool visit(Luau::AstStatLocal*) override { return !Rejected; }
+    bool visit(Luau::AstStatAssign*) override { return !Rejected; }
+    bool visit(Luau::AstStatReturn*) override { return !Rejected; }
+    bool visit(Luau::AstExprGroup*) override { return !Rejected; }
+    bool visit(Luau::AstExprIfElse*) override { return !Rejected; }
+    bool visit(Luau::AstExprConstantBool*) override { return !Rejected; }
+    bool visit(Luau::AstExprConstantNumber* node) override
+    {
+        return std::isfinite(node->value) ? !Rejected : Reject(node);
+    }
+    bool visit(Luau::AstExprLocal* node) override { return node->upvalue ? Reject(node) : !Rejected; }
+    bool visit(Luau::AstExprUnary* node) override
+    {
+        return node->op == Luau::AstExprUnary::Op::Len ? Reject(node) : !Rejected;
+    }
+    bool visit(Luau::AstExprBinary* node) override
+    {
+        return node->op == Luau::AstExprBinary::Concat ? Reject(node) : !Rejected;
+    }
+    bool visit(Luau::AstStatCompoundAssign* node) override
+    {
+        return node->op == Luau::AstExprBinary::Concat ? Reject(node) : !Rejected;
+    }
+    bool visit(Luau::AstExprCall* node) override
+    {
+        const auto* member = node->func->as<Luau::AstExprIndexName>();
+        if (node->self || !member || !IsGlobal(member->expr, "math") ||
+            !std::any_of(std::begin(LuauFlowNumericMathFunctions), std::end(LuauFlowNumericMathFunctions),
+                [member](const char* name) { return member->index == name; }))
+            return Reject(node);
+        // Walk arguments only. Global and member lookups are forbidden outside this call form.
+        for (auto* argument : node->args)
+            argument->visit(this);
+        return false;
+    }
+
+private:
+    const Luau::AstExprFunction* Formula;
+
+    bool Reject(Luau::AstNode* node)
+    {
+        if (!Rejected)
+            Rejected = node;
+        return false;
+    }
+};
+
+std::string CompileNumericFormula(const char* source, size_t sourceSize)
+{
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    const auto parsed = Luau::Parser::parse(source, sourceSize, names, allocator);
+    const auto reject = [](const Luau::Location& where, const char* reason) {
+        return Luau::BytecodeBuilder::getError(Luau::format(":%d:%d: %s",
+            where.begin.line + 1, where.begin.column + 1, reason));
+    };
+    if (!parsed.errors.empty())
+        return reject(parsed.errors.front().getLocation(), parsed.errors.front().what());
+    for (const auto& comment : parsed.hotcomments)
+    {
+        const auto name = HeaderDirective(comment);
+        if (name == "native" || name == "optimize")
+            return reject(comment.location, "--!native and --!optimize are forbidden in numeric formulas");
+    }
+
+    const auto* result = parsed.root->body.size == 1 ? parsed.root->body.data[0]->as<Luau::AstStatReturn>() : nullptr;
+    auto* formula = result && result->list.size == 1 ? result->list.data[0]->as<Luau::AstExprFunction>() : nullptr;
+    if (!formula || formula->vararg || formula->attributes.size || formula->generics.size || formula->genericPacks.size)
+        return reject(parsed.root->location, "numeric module must return a single fixed-arity function with no attributes");
+
+    NumericFormulaVisitor visitor(formula);
+    formula->visit(&visitor);
+    if (visitor.Rejected)
+        return reject(visitor.Rejected->location, "operation is outside the numeric formula AST whitelist");
+
+    Luau::CompileOptions options;
+    options.optimizationLevel = 0; // Disables imported global and builtin FASTCALL optimizations.
+    Luau::BytecodeBuilder bytecode;
+    Luau::compileOrThrow(bytecode, parsed, names, options);
+    return bytecode.getBytecode();
+}
+
+using ValidatedCompiler = std::string (*)(const char*, size_t);
+
 int32_t Compile(const char* source, size_t sourceSize, const LuauFlowCompileOptions* options,
-    bool deterministic, char** outBuffer, size_t* outSize)
+    ValidatedCompiler validatedCompiler, char** outBuffer, size_t* outSize)
 {
     if (outBuffer == nullptr || outSize == nullptr)
         return LUAUFLOW_THIRDPARTY_INVALID_ARGUMENT;
@@ -287,9 +396,9 @@ int32_t Compile(const char* source, size_t sourceSize, const LuauFlowCompileOpti
     {
         size_t size = 0;
         char* buffer = nullptr;
-        if (deterministic)
+        if (validatedCompiler)
         {
-            const auto bytecode = CompileDeterministic(source, sourceSize);
+            const auto bytecode = validatedCompiler(source, sourceSize);
             size = bytecode.size();
             buffer = static_cast<char*>(std::malloc(size));
             if (buffer)
@@ -312,6 +421,10 @@ int32_t Compile(const char* source, size_t sourceSize, const LuauFlowCompileOpti
         *outSize = size;
         return hasDiagnostic ? LUAUFLOW_THIRDPARTY_COMPILE_ERROR : LUAUFLOW_THIRDPARTY_OK;
     }
+    catch (const Luau::CompileError&)
+    {
+        return LUAUFLOW_THIRDPARTY_COMPILE_ERROR;
+    }
     catch (const std::bad_alloc&)
     {
         return LUAUFLOW_THIRDPARTY_OUT_OF_MEMORY;
@@ -326,12 +439,17 @@ int32_t Compile(const char* source, size_t sourceSize, const LuauFlowCompileOpti
 int32_t luauflow_compile_safe(
     const char* source, size_t sourceSize, const LuauFlowCompileOptions* options, char** outBuffer, size_t* outSize)
 {
-    return Compile(source, sourceSize, options, false, outBuffer, outSize);
+    return Compile(source, sourceSize, options, nullptr, outBuffer, outSize);
 }
 
 int32_t luauflow_compile_deterministic_safe(const char* source, size_t sourceSize, char** outBuffer, size_t* outSize)
 {
-    return Compile(source, sourceSize, nullptr, true, outBuffer, outSize);
+    return Compile(source, sourceSize, nullptr, CompileDeterministic, outBuffer, outSize);
+}
+
+int32_t luauflow_compile_numeric_formula_safe(const char* source, size_t sourceSize, char** outBuffer, size_t* outSize)
+{
+    return Compile(source, sourceSize, nullptr, CompileNumericFormula, outBuffer, outSize);
 }
 
 int32_t luauflow_validate_deterministic_ast_safe(

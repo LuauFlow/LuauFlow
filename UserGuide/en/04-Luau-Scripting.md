@@ -86,11 +86,12 @@ Use `HFSM.post(ctx, "EventName", payload)` to enqueue an internal event for the 
 
 - `Scheduler.wait(ctx, seconds)`: Suspends for `seconds` on the logical clock.
 - `Scheduler.waitFrames(ctx, frames)`: Suspends for an exact number of logic frames (recommended for deterministic mode).
-- `Scheduler.waitEvent(ctx, eventName, timeout?)`: Waits for an event or optional timeout; returns the event payload table or `nil`.
+- `Scheduler.waitEvent(ctx, eventName, timeout?)`: Waits for an event or optional timeout; returns a private snapshot of the event payload table (safely isolating extended-type `repeated`/`map`/`oneof` payloads across multiple waiters in the same frame) or `nil`.
 - `Scheduler.runAction(ctx, emitFn, reemitFn?, a1, a2, a3, a4)`: Emits an async intent and yields until `ActionDone`, returning `(result, token)`.
   - If writing to the `Outbound` buffer fails (exceeds `MaxBufferBytes`), it **immediately returns `Core.ActionResult.Failed`** and never hangs.
   - Exiting or interrupting the state automatically emits `CancelAction` and rejects late completions for the old `ActionToken`.
   - Pass arguments via `a1..a4` into a module-level static `emitFn` to avoid allocating closures on every call.
+- **Reliable Terminal Delivery**: Entities that report a terminal completion message (such as `AbilityScriptFinished` for `UAbilityTask_RunLuauScript`) use a lazily allocated per-entity terminal slot that automatically retries on subsequent frames if the Outbound buffer is temporarily full, and emits a fallback failure result if the entity coroutine faults.
 
 ### Zero-GC Custom Async Action Pattern
 
@@ -135,7 +136,25 @@ Updates mark the entity dirty and flush once at frame end as a 16-byte POD `SetS
 
 ---
 
-## 5. Zero-GC & Best Practices
+## 5. Pure Numeric Formula Modules (Opt-In Sync Evaluation)
+
+When a non-deterministic authoritative world enables synchronous numeric formula evaluation (e.g., for GAS `ULuauFlowGameplayEffectExecutionCalculation`), formula modules must return a single pure Luau function accepting numeric inputs and returning one finite `number`:
+
+```lua
+--!strict
+return function(baseDamage: number, attackPower: number, targetArmor: number): number
+    local raw = baseDamage + attackPower * 1.25
+    local mitigation = math.clamp(targetArmor / (targetArmor + 100), 0, 0.75)
+    return math.max(0, raw * (1 - mitigation))
+end
+```
+
+- **Strict sandbox**: Formulas execute interpreted inside an isolated read-only Luau thread with no `_G` fallback. Only the read-only `math` subset (`abs`, `min`, `max`, `clamp`, `floor`, `ceil`, `sqrt`) is exposed; `require`, `LF`, `coroutine`, `buffer`, `debug`, `os`, `math.random`, mutable upvalues, and `yield` are forbidden and rejected at compile time by the formula AST whitelist.
+- **Hot reload**: Editing a registered numeric formula module returns `HotReloadStatus::RestartRequired` rather than hot-swapping in place.
+
+---
+
+## 6. Zero-GC & Best Practices
 
 To keep steady-state Luau allocations **< 1 KB/frame**:
 

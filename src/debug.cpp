@@ -209,7 +209,7 @@ std::string NumberText(double number)
 
 bool Runtime::SetDebuggerAttached(bool attached)
 {
-    if (!IsOwner() || !m_Lua || !m_Config.EnableDebugger || m_Config.DeterministicExecution ||
+    if (!IsOwner() || m_InNumericEval || !m_Lua || !m_Config.EnableDebugger || m_Config.DeterministicExecution ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return false;
     if (m_DebuggerAttached == attached)
@@ -245,7 +245,8 @@ bool Runtime::SetDebuggerAttached(bool attached)
 
 bool Runtime::SetDebugBreakpoints(std::string_view source, std::span<DebugBreakpoint> breakpoints)
 {
-    if (!IsOwner() || !m_DebuggerAttached || (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
+    if (!IsOwner() || m_InNumericEval || !m_DebuggerAttached ||
+        (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return false;
     std::string path(source);
     std::ranges::replace(path, '\\', '/');
@@ -445,7 +446,8 @@ int Runtime::ResumeDebugThreads(int argumentCount)
 
 bool Runtime::RequestDebugPause()
 {
-    if (!IsOwner() || !m_DebuggerAttached || m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
+    if (!IsOwner() || m_InNumericEval || !m_DebuggerAttached ||
+        m_State != RuntimeState::Running || m_Phase != FramePhase::Idle)
         return false;
     m_DebugPauseRequested = true;
     return true;

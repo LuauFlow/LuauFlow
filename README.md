@@ -12,17 +12,17 @@
 
 LuauFlow combines a **high-performance Luau ↔ C++ binary communication protocol** with a **three-layer behavior architecture** that decouples scripting, host binding, and concrete execution across players, NPCs, vehicles, abilities, Mass crowds, and simulations:
 
-- **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI (`include/luauflow/c_api.h`) + Luau 0.748 VM + multi-target `*.buffer.yaml` code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + deterministic lockstep subsystem.
-- **Unreal Engine Plugin Suite (`LuauFlowUEPlugin`, `https://github.com/LuauFlow/LuauFlowUEPlugin`)**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors or Mass Entities without forcing any movement, animation, or networking stack.
+- **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI (`include/luauflow/c_api.h`) + Luau 0.748 VM + multi-target `*.buffer.yaml` (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
+- **Unreal Engine Plugin Suite (`LuauFlowUEPlugin`, `https://github.com/LuauFlow/LuauFlowUEPlugin`)**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
 - **Project Layer**: Defines custom game protocols (`0x8000..0xFFFF`), interprets high-level intents (movement, actions, abilities, vehicle controls, interactions) via per-entity executors, and submits immutable completion tickets back to the runtime.
 
 ---
 
 ## Key Features
 
-- **High-Performance Luau ↔ C++ Binary Buffer Protocol**: Define cross-boundary events (`Inbound`) and intents (`Outbound`) once in `*.buffer.yaml`; generate verified `#pragma pack(1)` C++20 headers, Luau `buffer` codecs, and zero-GC `Span<byte>` C# (`.NET Standard 2.1`) codecs with 64-bit FNV-1a `SchemaHash` validation.
-- **Single Boundary Crossing per Frame**: Dual binary buffers execute an entire frame's script batch in one `lua_resume` per logic frame—zero per-entity FFI/reflection chatter and `< 1 KB/frame` steady-state Luau GC allocation.
-- **Universal Entity Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` `@luauflow/hfsm` and `@luauflow/scheduler` with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, and optional 16-byte POD state mirroring (`@luauflow/presentation`)—reusable across player actions, NPC AI, vehicles, abilities, and Mass ECS units.
+- **High-Performance Luau ↔ C++ Binary Buffer Protocol (`schema: 1`)**: Define cross-boundary events (`Inbound`) and intents (`Outbound`) once in `*.buffer.yaml`—supporting fixed POD messages as well as `struct`, `oneof`, bounded `repeated` (`max_count`), strictly-ascending bounded `map<K, V>`, and declarative `required` handles. Generate verified C++20 headers, Luau `buffer` codecs, and zero-GC, zero-`unsafe` `Span<byte>` C# (`.NET Standard 2.1`) codecs with automatic `ValidatePayload`, `VisitHandles`, and 64-bit FNV-1a `SchemaHash` validation.
+- **Single Orchestration Crossing per Frame + Opt-In Sync Numeric Eval**: Dual binary buffers execute an entire frame's script batch in one orchestration `lua_resume` per logic frame (`< 1 KB/frame` steady-state Luau GC allocation). Non-deterministic authoritative worlds can additionally opt into restricted synchronous numeric formula evaluation (`lua_pcall`) inside an isolated read-only formula thread with an AST whitelist and independent safepoint budget (ideal for GAS `ExecutionCalculation` formulas).
+- **Universal Entity & Virtual Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` `@luauflow/hfsm` and `@luauflow/scheduler` with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, reserved reliable terminal delivery, and optional 16-byte POD state mirroring (`@luauflow/presentation`)—reusable across players, NPCs, vehicles, `UWorldSubsystem`s, GAS `GameplayAbility` tasks, and Mass ECS units.
 - **Bit-Exact Determinism & Replay**: Optional deterministic sandbox (AST static guard, 53-bit fixed-point math, per-entity Xoshiro256\*\* PRNG, 1,024-frame FNV-1a hash ring, binary replay & desync dump), verified bit-identical over 10,000 frames across Win64 MSVC and Linux GCC.
 - **Standalone C++ / C Embedding & UE Plugin Sync**: Embed directly via CMake or C ABI, or pair with `LuauFlowUEPlugin` via `Tools/BuildLuau.py` and `Tools/SyncToUE.py`.
 
@@ -79,8 +79,8 @@ Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a c
 | 02 | [Architecture](./UserGuide/en/02-Architecture.md) | Three-layer boundary, module dependency rules, single-frame flow, threading & lifecycle |
 | 03 | [Getting Started](./UserGuide/en/03-Getting-Started.md) | Building Core, UE plugin setup, custom Buffer protocols & codegen, minimal Guard patrol setup |
 | 04 | [Luau Scripting](./UserGuide/en/04-Luau-Scripting.md) | HFSM, Coroutine Scheduler, Actions, Presentation Mirror, zero-GC practices |
-| 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, `LuauFlowActor`, `LuauFlowMass`, Actor↔Mass Rebind, GAS |
-| 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding, networking & lockstep replay, Editor tooling & `.luauc` packaging |
+| 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`), `LuauFlowMass`, Actor↔Mass Rebind |
+| 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding & sync numeric eval, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
 
 ---
 

@@ -344,9 +344,8 @@ BufferStatus InboundBuffer::WriteRaw(std::uint16_t messageId, Handle target, Buf
     if (payload.Size != 0 && !payload.Data)
         return BufferStatus::InvalidArgument;
     const auto* meta = m_Schema.FindMessageMeta(messageId);
-    if (!meta || meta->Dir != BufferDir::Inbound || meta->WireSize != payload.Size)
+    if (!meta || meta->Dir != BufferDir::Inbound || !meta->AcceptsPayload(payload.Data, payload.Size))
         return BufferStatus::InvalidSchema;
-
     const auto nextPayloadSize = m_PayloadSize + payload.Size;
     if (!ReserveArray(m_NextEvents, m_EventCapacity, m_EventEnd, m_EventEnd + 1, m_Allocation) ||
         !ReserveArray(m_NextPayload, m_PayloadCapacity, m_PayloadSize, nextPayloadSize, m_Allocation))
@@ -354,7 +353,8 @@ BufferStatus InboundBuffer::WriteRaw(std::uint16_t messageId, Handle target, Buf
 
     if (payload.Size != 0)
         std::memcpy(m_NextPayload.get() + m_PayloadSize, payload.Data, payload.Size);
-    m_NextEvents[m_EventEnd++] = {MakeMessageHeader(messageId, target, meta->WireSize), producer, m_PayloadSize};
+    m_NextEvents[m_EventEnd++] = {
+        MakeMessageHeader(messageId, target, static_cast<std::uint16_t>(payload.Size)), producer, m_PayloadSize};
     m_PayloadSize = nextPayloadSize;
     return BufferStatus::Ok;
 }
@@ -752,7 +752,8 @@ BufferStatus OutboundBuffer::Validate(std::size_t bytesWritten, std::uint32_t yi
     std::memcpy(&header, m_Storage.Data(), sizeof(header));
     if (header.Magic != FrameHeader::ExpectedMagic || header.WireVersion != FrameHeader::ExpectedWireVersion ||
         (header.Flags & FrameHeader::DirectionFlag) != static_cast<std::uint16_t>(BufferDir::Outbound) ||
-        header.PayloadBytes != bytesWritten - sizeof(header) || header.MessageCount != yieldedMsgCount)
+        header.Reserved != 0 || header.PayloadBytes != bytesWritten - sizeof(header) ||
+        header.MessageCount != yieldedMsgCount)
         return BufferStatus::InvalidFrame;
 
     const auto hash = schema.GetCombinedHash();
@@ -768,7 +769,7 @@ BufferStatus OutboundBuffer::Validate(std::size_t bytesWritten, std::uint32_t yi
         if (!ReadMessage(bytes, cursor, message))
             return BufferStatus::InvalidFrame;
         const auto* meta = schema.FindMessageMeta(message.MessageId);
-        if (!meta || meta->Dir != BufferDir::Outbound || meta->WireSize != message.PayloadSize)
+        if (!meta || meta->Dir != BufferDir::Outbound || !meta->AcceptsPayload(message.Payload, message.PayloadSize))
             return BufferStatus::InvalidFrame;
     }
     if (cursor != bytesWritten)
@@ -848,8 +849,9 @@ struct InboundStaging::Shard
 
 static_assert(std::atomic<std::size_t>::is_always_lock_free);
 
-InboundStaging::InboundStaging(std::size_t shardCount, std::size_t recordsPerShard, BufferAllocationPolicy allocation)
-    : m_Allocation(allocation), m_ShardCount(shardCount)
+InboundStaging::InboundStaging(std::size_t shardCount, std::size_t recordsPerShard,
+    BufferAllocationPolicy allocation, const SchemaRegistry* schema)
+    : m_Allocation(allocation), m_ShardCount(shardCount), m_Schema(schema)
 {
     if (recordsPerShard >= MaxArrayCount<Shard::Record>)
         return;
@@ -877,7 +879,14 @@ BufferStatus InboundStaging::PushEvent(std::size_t shard, std::uint16_t id, Hand
     if (shard >= m_ShardCount || (payload.Size != 0 && !payload.Data))
         return BufferStatus::InvalidArgument;
     if (payload.Size > (std::numeric_limits<std::uint16_t>::max)())
-        return BufferStatus::Overflow;
+        return BufferStatus::InvalidArgument;
+    if (m_Schema)
+    {
+        const auto* meta = m_Schema->FindMessageMeta(id);
+        if (!meta || meta->Dir != BufferDir::Inbound || payload.Size < meta->MinWireSize ||
+            payload.Size > meta->MaxWireSize)
+            return BufferStatus::InvalidSchema;
+    }
     if (!m_Shards)
         return BufferStatus::OutOfMemory;
 
@@ -918,10 +927,12 @@ BufferStatus InboundStaging::PushReceiptCandidate(std::size_t shard, ActionTicke
     return BufferStatus::Ok;
 }
 
-BufferStatus InboundStaging::Drain(void* context, EventConsumer eventConsumer, ReceiptConsumer receiptConsumer)
+BufferStatus InboundStaging::Drain(void* context, EventConsumer eventConsumer, ReceiptConsumer receiptConsumer,
+    RejectedRecord rejected)
 {
     if (m_ShardCount != 0 && !m_Shards)
         return BufferStatus::OutOfMemory;
+    BufferStatus retry = BufferStatus::Ok;
     for (std::size_t i = 0; i < m_ShardCount; ++i)
     {
         auto& shard = m_Shards[i];
@@ -930,25 +941,33 @@ BufferStatus InboundStaging::Drain(void* context, EventConsumer eventConsumer, R
         while (cursor != end)
         {
             const auto& record = shard.Records[cursor];
-            BufferStatus status = BufferStatus::InvalidArgument;
+            BufferStatus status;
             if (record.bReceipt)
             {
-                if (receiptConsumer)
-                    status = receiptConsumer(context, record.Candidate);
+                if (!receiptConsumer)
+                    return BufferStatus::InvalidArgument;
+                status = receiptConsumer(context, record.Candidate);
             }
-            else if (eventConsumer)
+            else
             {
+                if (!eventConsumer)
+                    return BufferStatus::InvalidArgument;
                 const auto header = record.Header;
                 status = eventConsumer(context,
                     {header.MessageId, header.PayloadSize, header.GetTarget(), record.Payload.get()},
                     record.Candidate.Producer);
             }
-            if (status != BufferStatus::Ok)
-                return status;
+            if (status == BufferStatus::OutOfMemory || status == BufferStatus::Busy || status == BufferStatus::Overflow)
+            {
+                retry = status;
+                break;
+            }
             cursor = shard.Advance(cursor);
             shard.Read.store(cursor, std::memory_order_release);
+            if (status != BufferStatus::Ok && rejected)
+                rejected(context, status);
         }
     }
-    return BufferStatus::Ok;
+    return retry;
 }
 }

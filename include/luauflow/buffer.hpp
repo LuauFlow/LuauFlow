@@ -190,6 +190,7 @@ public:
 
 private:
     friend struct det::ReplayCheckpointAccess;
+    friend class Runtime;
 
     struct PendingEvent
     {
@@ -283,9 +284,10 @@ class InboundStaging
 public:
     using EventConsumer = BufferStatus (*)(void*, MessageView, ProducerKey);
     using ReceiptConsumer = BufferStatus (*)(void*, ReceiptCandidate);
+    using RejectedRecord = void (*)(void*, BufferStatus);
 
     LF_API InboundStaging(std::size_t shardCount, std::size_t recordsPerShard,
-        BufferAllocationPolicy allocation = {});
+        BufferAllocationPolicy allocation = {}, const SchemaRegistry* schema = nullptr);
     LF_API ~InboundStaging();
     InboundStaging(const InboundStaging&) = delete;
     InboundStaging& operator=(const InboundStaging&) = delete;
@@ -295,13 +297,15 @@ public:
         ProducerKey producer = {});
     LF_API BufferStatus PushReceiptCandidate(std::size_t shard, ActionTicket ticket,
         gen::Core::ActionResult result, ProducerKey producer = {});
-    // Callbacks borrow records during the call. An error keeps that record queued for retry.
-    LF_API BufferStatus Drain(void* context, EventConsumer eventConsumer, ReceiptConsumer receiptConsumer);
+    // Callbacks borrow records during the call. Resource failures retain the record for retry.
+    LF_API BufferStatus Drain(void* context, EventConsumer eventConsumer, ReceiptConsumer receiptConsumer,
+        RejectedRecord rejected = nullptr);
 
 private:
     struct Shard;
     BufferAllocationPolicy m_Allocation;
     std::unique_ptr<Shard[]> m_Shards;
     std::size_t m_ShardCount;
+    const SchemaRegistry* m_Schema;
 };
 }

@@ -2,16 +2,13 @@
 #include "luauflow/runtime.hpp"
 #include "luauflow/replay.hpp"
 
-#include "luauflow/generated/CoreDeterminism.buffer.gen.hpp"
-#include "luauflow/generated/CorePresentation.buffer.gen.hpp"
-#include "luauflow/generated/CoreRealtime.buffer.gen.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <new>
+#include <utility>
 
 namespace lf
 {
@@ -32,13 +29,6 @@ Runtime::Runtime() : m_Owner(std::this_thread::get_id()), m_Names(std::make_uniq
 {
     RegisterScriptRoot("luauflow", "Scripts/LuauFlow");
     RegisterScriptRoot("luauflow-gen", "Scripts/Generated");
-    RegisterOutboundHandleField(Core::EmitSignal::MessageId, offsetof(Core::EmitSignal, Other));
-    RegisterOutboundHandleField(gen::CorePresentation::SetSyncedState::MessageId,
-        offsetof(gen::CorePresentation::SetSyncedState, LookAt));
-    RegisterOutboundHandleField(gen::CoreRealtime::MoveToEntity::MessageId,
-        offsetof(gen::CoreRealtime::MoveToEntity, GoalEntity), true);
-    RegisterOutboundHandleField(gen::CoreDeterminism::MoveToEntityFixed::MessageId,
-        offsetof(gen::CoreDeterminism::MoveToEntityFixed, GoalEntity), true);
 }
 
 Runtime::~Runtime() { Close(); }
@@ -49,6 +39,11 @@ bool Runtime::CanRegister() const
 {
     return IsOwner() && m_Phase == FramePhase::Idle &&
         (m_State == RuntimeState::Uninitialized || m_State == RuntimeState::Faulted);
+}
+
+std::uint64_t Runtime::AllocateRuntimeId()
+{
+    return NextRuntimeId.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Runtime::CanWrite() const
@@ -185,19 +180,6 @@ bool Runtime::RegisterDebugDispatcher(IBufferDispatcher* dispatcher)
     return true;
 }
 
-bool Runtime::RegisterOutboundHandleField(std::uint16_t messageId, std::uint16_t offset, bool required)
-{
-    if (!CanRegister())
-        return false;
-    auto& fields = m_HandleFields[messageId];
-    if (std::any_of(fields.begin(), fields.end(), [offset](HandleField existing) {
-            return std::abs(int(offset) - int(existing.Offset)) < int(sizeof(Handle));
-        }))
-        return false;
-    fields.push_back({offset, required});
-    return true;
-}
-
 bool Runtime::RegisterQueryProvider(IQueryProvider* provider)
 {
     if (!CanRegister() || !provider)
@@ -289,8 +271,17 @@ bool Runtime::Boot(const RuntimeConfig& config)
         m_Config.EntryModule = m_EntryModule.c_str();
     }
     m_State = RuntimeState::Booting;
-    m_RuntimeId = NextRuntimeId.fetch_add(1, std::memory_order_relaxed);
+    m_RuntimeId = std::exchange(m_PendingNumericRuntimeId, 0);
+    if (!m_RuntimeId)
+        m_RuntimeId = AllocateRuntimeId();
     m_Stats = {};
+
+    if (m_Config.EnableNumericEval && (m_Config.DeterministicExecution ||
+        !m_Config.NumericFormulaSafepointBudget || !m_Config.MaxNumericFormulaSourceBytes))
+    {
+        Fault("Numeric formula evaluation requires non-deterministic execution and positive limits");
+        return false;
+    }
 
     if (m_Config.DeterministicExecution && m_Config.BytecodeOnly && m_ValidateDeterministicScript)
     {
@@ -328,19 +319,15 @@ bool Runtime::Boot(const RuntimeConfig& config)
         }
     }
 
-    std::size_t largestPayload = 0;
-    for (const auto& [id, fields] : m_HandleFields)
-        if (const auto* meta = m_Schema.FindMessageMeta(id))
+    if (const auto size = m_Schema.GetMaxHandlePayloadSize(); size != 0)
+    {
+        m_DispatchPayload.reset(new (std::nothrow) std::uint8_t[size]);
+        if (!m_DispatchPayload)
         {
-            for (const auto field : fields)
-                if (meta->Dir != BufferDir::Outbound || std::size_t{field.Offset} + sizeof(Handle) > meta->WireSize)
-                {
-                    Fault("Invalid outbound handle field offset");
-                    return false;
-                }
-            largestPayload = (std::max)(largestPayload, std::size_t{meta->WireSize});
+            Fault("Could not allocate outbound handle resolution storage");
+            return false;
         }
-    m_DispatchPayload.resize(largestPayload);
+    }
 
     const auto inboundBytes = std::clamp(m_Config.InitialInboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
     const auto outboundBytes = std::clamp(m_Config.InitialOutboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
@@ -355,7 +342,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
     }
     m_Outbound.reset(new (std::nothrow) OutboundBuffer(outboundBytes, m_Config.MaxBufferBytes));
     // Each worker shard can absorb a full 2,000-entity completion burst before the next step.
-    m_Staging.reset(new (std::nothrow) InboundStaging(32, 2048));
+    m_Staging.reset(new (std::nothrow) InboundStaging(32, 2048, {}, &m_Schema));
     if (!m_Outbound || !m_Staging ||
         m_Inbound->FrontStorage().Capacity() != inboundBytes || m_Outbound->Storage().Capacity() != outboundBytes ||
         m_Staging->Drain(nullptr, nullptr, nullptr) != BufferStatus::Ok)
@@ -389,6 +376,7 @@ void Runtime::Close()
     m_Outbound.reset();
     CloseVm();
     m_Staging.reset();
+    m_DispatchPayload.reset();
     m_Handles = HandleRegistry{};
     m_Tickets.reset();
     m_TicketCapacity = 0;
@@ -410,16 +398,20 @@ void Runtime::Close()
 
 void Runtime::Shutdown()
 {
-    if (!IsOwner() || m_State == RuntimeState::Booting ||
+    if (!IsOwner() || m_InNumericEval || m_State == RuntimeState::Booting ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return;
     Close();
+    m_NumericFormulas.clear();
+    m_NumericFormulaModules.clear();
+    m_PendingNumericRuntimeId = 0;
+    m_RuntimeId = 0;
     m_State = RuntimeState::Uninitialized;
 }
 
 bool Runtime::Reboot()
 {
-    if (!IsOwner() || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
+    if (!IsOwner() || m_InNumericEval || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return false;
     Shutdown();
@@ -510,13 +502,13 @@ bool Runtime::DrainStagingForMigration()
         return false;
     const auto status = DrainStaging();
     if (status != BufferStatus::Ok && m_State != RuntimeState::Faulted)
-        RecordBufferFailure(status, "Could not drain staged inputs before Rebind", true);
+        RecordBufferFailure(status, "Could not drain staged inputs before Rebind", false);
     return status == BufferStatus::Ok && m_State == RuntimeState::Running;
 }
 
 void Runtime::FaultExternal(const char* reason)
 {
-    if (IsOwner() && (m_State == RuntimeState::Running || m_State == RuntimeState::DebugPaused))
+    if (IsOwner() && !m_InNumericEval && (m_State == RuntimeState::Running || m_State == RuntimeState::DebugPaused))
     {
         if (m_State == RuntimeState::DebugPaused && m_Phase == FramePhase::Preparing)
             DiscardFrame();
@@ -624,8 +616,23 @@ BufferStatus Runtime::DrainStaging()
 {
     return m_Staging->Drain(this,
         [](void* context, MessageView message, ProducerKey producer) {
-            return static_cast<Runtime*>(context)->WriteInboundRaw(message.MessageId, message.Target,
-                message.Payload, message.PayloadSize, producer);
+            auto& runtime = *static_cast<Runtime*>(context);
+            if (runtime.m_State != RuntimeState::Running)
+                return BufferStatus::Busy;
+            const auto status = runtime.m_Inbound->WriteRaw(message.MessageId, message.Target,
+                {message.Payload, message.PayloadSize}, producer);
+            if (status != BufferStatus::Overflow)
+                return status;
+            const auto producerStatus = runtime.m_Inbound->ValidateInput(0, producer);
+            if (producerStatus != BufferStatus::Ok)
+                return producerStatus;
+            const auto* meta = runtime.m_Schema.FindMessageMeta(message.MessageId);
+            if (!meta || !meta->AcceptsPayload(message.Payload, message.PayloadSize))
+                return BufferStatus::InvalidSchema;
+            // A single schema-valid event can permanently exceed the world's configured frame capacity.
+            runtime.RecordBufferFailure(status, "Deterministic inbound event exceeds input capacity",
+                runtime.m_Config.DeterministicExecution);
+            return BufferStatus::InvalidCapacity;
         },
         [](void* context, ReceiptCandidate candidate) {
             auto& runtime = *static_cast<Runtime*>(context);
@@ -635,26 +642,43 @@ BufferStatus Runtime::DrainStaging()
                 return BufferStatus::InvalidProducerKey;
             const auto status = runtime.SubmitActionDone(candidate.Ticket, candidate.Result, candidate.Producer);
             return status == BufferStatus::InvalidTicket ? BufferStatus::Ok : status;
+        },
+        [](void* context, BufferStatus status) {
+            auto& runtime = *static_cast<Runtime*>(context);
+            char diagnostic[96];
+            std::snprintf(diagnostic, sizeof(diagnostic), "Dropped invalid staged input (BufferStatus %u)",
+                unsigned(status));
+            runtime.Log(LogLevel::Warning, diagnostic);
         });
 }
 
 bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destination) const
 {
-    const auto fields = m_HandleFields.find(message.MessageId);
-    if (fields == m_HandleFields.end())
+    const auto* meta = m_Schema.FindMessageMeta(message.MessageId);
+    if (!meta->VisitHandles)
         return true;
     if (destination)
         std::memcpy(destination, message.Payload, message.PayloadSize);
-    for (const auto field : fields->second)
+    struct Resolution
     {
-        const auto wire = ReadUnaligned<Handle>(message.Payload + field.Offset);
-        const auto resolved = m_Handles.ResolveById(wire.GetEntityId()).Handle;
-        if ((field.Required || wire.GetEntityId() != 0) && resolved.IsZero())
-            return false;
-        if (destination)
-            std::memcpy(destination + field.Offset, &resolved, sizeof(resolved));
-    }
-    return true;
+        const HandleRegistry& Handles;
+        std::uint8_t* Destination;
+        std::uint16_t PayloadSize;
+    } resolution{m_Handles, destination, message.PayloadSize};
+    return meta->VisitHandles(message.Payload, message.PayloadSize,
+        [](std::uint16_t offset, Handle wire, bool required, void* context) noexcept
+        {
+            const auto& state = *static_cast<Resolution*>(context);
+            if (std::size_t{offset} + sizeof(wire) > state.PayloadSize)
+                return false;
+            const auto id = wire.GetEntityId();
+            const auto resolved = state.Handles.ResolveById(id).Handle;
+            if ((required || id != 0) && resolved.IsZero())
+                return false;
+            if (state.Destination)
+                std::memcpy(state.Destination + offset, &resolved, sizeof(resolved));
+            return true;
+        }, &resolution);
 }
 
 void Runtime::BuildTickets(std::uint32_t messageCount)
@@ -835,10 +859,10 @@ void Runtime::DispatchMessage(MessageView message, TicketEntry& entry)
     }
     bool accepted = false;
     ActionTicket rejectionTicket = ticket ? *ticket : ActionTicket{};
-    if (dispatcher && m_HandleFields.contains(message.MessageId))
+    if (dispatcher && meta->VisitHandles)
     {
-        if (ResolvePayload(message, m_DispatchPayload.data()))
-            message.Payload = m_DispatchPayload.data();
+        if (ResolvePayload(message, m_DispatchPayload.get()))
+            message.Payload = m_DispatchPayload.get();
         else
         {
             ++m_Stats.GhostDrops;

@@ -46,6 +46,19 @@ bool IsDebug(std::uint16_t id)
     return id >= 0x00f0 && id <= 0x00ff;
 }
 
+bool ValidateReplayInputs(std::span<const ReplayInput> inputs, const SchemaRegistry& schema, std::string& error)
+{
+    for (const auto& input : inputs)
+    {
+        const auto* meta = schema.FindMessageMeta(input.MessageId);
+        if (!meta || meta->Dir != BufferDir::Inbound ||
+            !meta->AcceptsPayload(input.Payload.data(), input.Payload.size()))
+            return Fail(error, "Invalid replay input MessageId=" + std::to_string(input.MessageId) +
+                " EntityId=" + std::to_string(input.Target.GetEntityId()));
+    }
+    return true;
+}
+
 struct RawMessage
 {
     MessageHeader Header;
@@ -78,7 +91,8 @@ bool ReadWireFrame(Bytes bytes, BufferDir direction, std::uint32_t frame, const 
         if (schema)
         {
             const auto* meta = schema->FindMessageMeta(message.MessageId);
-            if (!meta || meta->Dir != direction || meta->WireSize != message.PayloadSize)
+            if (!meta || meta->Dir != direction ||
+                !meta->AcceptsPayload(bytes.data() + sizeof(message), message.PayloadSize))
                 return false;
         }
         messages.push_back({message, bytes.first(size)});
@@ -296,10 +310,10 @@ bool DecodeReplay(Bytes bytes, ReplayRecording& recording, std::string& error)
 
 bool ApplyReplayInputs(Runtime& runtime, std::span<const ReplayInput> inputs, std::string& error)
 {
+    if (!ValidateReplayInputs(inputs, runtime.GetSchemaRegistry(), error))
+        return false;
     for (const auto& input : inputs)
     {
-        if (input.Payload.size() > MaxWirePayload)
-            return Fail(error, "Replay input exceeds wire payload limit");
         const MessageView message{input.MessageId, static_cast<std::uint16_t>(input.Payload.size()),
             input.Target, input.Payload.data()};
         bool accepted = false;
@@ -618,6 +632,8 @@ bool RestoreRestartCheckpoint(Runtime& runtime, std::uint32_t frameIndex, std::u
 
 bool ValidateReplayFrame(const ReplayFrame& frame, const SchemaRegistry& schema, std::string& error)
 {
+    if (!ValidateReplayInputs(frame.Inputs, schema, error))
+        return false;
     std::vector<RawMessage> messages;
     if (!ReadWireFrame(frame.Inbound, BufferDir::Inbound, frame.FrameIndex, &schema, messages) ||
         !ReadWireFrame(frame.Outbound, BufferDir::Outbound, frame.FrameIndex, &schema, messages))

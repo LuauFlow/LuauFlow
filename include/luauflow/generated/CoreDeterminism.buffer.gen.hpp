@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include "luauflow/types.hpp"
@@ -13,7 +15,7 @@
 
 namespace lf::gen::CoreDeterminism
 {
-inline constexpr std::uint64_t SchemaHash = 0x357F8E660830F733ull;
+inline constexpr std::uint64_t SchemaHash = 0x48C8C5DB1DB1635Cull;
 
 namespace Id
 {
@@ -34,6 +36,11 @@ struct DamagedFixed
     lf::Fixed Amount;
     lf::NameId DamageType;
 };
+static_assert(std::is_trivially_copyable_v<DamagedFixed>);
+static_assert(sizeof(DamagedFixed) == 20);
+static_assert(offsetof(DamagedFixed, Instigator) == 0);
+static_assert(offsetof(DamagedFixed, Amount) == 8);
+static_assert(offsetof(DamagedFixed, DamageType) == 16);
 
 struct InputCommandFixed
 {
@@ -44,6 +51,11 @@ struct InputCommandFixed
     lf::FixedVec3 Axis;
     std::uint8_t Pressed;
 };
+static_assert(std::is_trivially_copyable_v<InputCommandFixed>);
+static_assert(sizeof(InputCommandFixed) == 29);
+static_assert(offsetof(InputCommandFixed, Command) == 0);
+static_assert(offsetof(InputCommandFixed, Axis) == 4);
+static_assert(offsetof(InputCommandFixed, Pressed) == 28);
 
 struct MoveToFixed
 {
@@ -55,6 +67,12 @@ struct MoveToFixed
     lf::Fixed AcceptRadius;
     std::uint8_t SpeedMode;
 };
+static_assert(std::is_trivially_copyable_v<MoveToFixed>);
+static_assert(sizeof(MoveToFixed) == 37);
+static_assert(offsetof(MoveToFixed, Token) == 0);
+static_assert(offsetof(MoveToFixed, Goal) == 4);
+static_assert(offsetof(MoveToFixed, AcceptRadius) == 28);
+static_assert(offsetof(MoveToFixed, SpeedMode) == 36);
 
 struct MoveToEntityFixed
 {
@@ -66,6 +84,12 @@ struct MoveToEntityFixed
     lf::Fixed AcceptRadius;
     std::uint8_t SpeedMode;
 };
+static_assert(std::is_trivially_copyable_v<MoveToEntityFixed>);
+static_assert(sizeof(MoveToEntityFixed) == 21);
+static_assert(offsetof(MoveToEntityFixed, Token) == 0);
+static_assert(offsetof(MoveToEntityFixed, GoalEntity) == 4);
+static_assert(offsetof(MoveToEntityFixed, AcceptRadius) == 12);
+static_assert(offsetof(MoveToEntityFixed, SpeedMode) == 20);
 
 struct StopMoveFixed
 {
@@ -73,45 +97,56 @@ struct StopMoveFixed
     static constexpr lf::BufferDir Dir = lf::BufferDir::Outbound;
     static constexpr std::uint16_t WireSize = 0;
 };
+static_assert(std::is_trivially_copyable_v<StopMoveFixed>);
+static_assert(sizeof(StopMoveFixed) == 1);
 
 #pragma pack(pop)
 
-static_assert(std::is_trivially_copyable_v<DamagedFixed>);
-static_assert(sizeof(DamagedFixed) == DamagedFixed::WireSize);
-static_assert(offsetof(DamagedFixed, Instigator) == 0);
-static_assert(offsetof(DamagedFixed, Amount) == 8);
-static_assert(offsetof(DamagedFixed, DamageType) == 16);
+inline bool ValidateDamagedFixedPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 20) return false;
+    if (!lf::WireLoad<lf::Fixed>(payload + 8).IsInValidRange()) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<InputCommandFixed>);
-static_assert(sizeof(InputCommandFixed) == InputCommandFixed::WireSize);
-static_assert(offsetof(InputCommandFixed, Command) == 0);
-static_assert(offsetof(InputCommandFixed, Axis) == 4);
-static_assert(offsetof(InputCommandFixed, Pressed) == 28);
+inline bool ValidateInputCommandFixedPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 29) return false;
+    if (!lf::WireLoad<lf::FixedVec3>(payload + 4).IsInValidRange()) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<MoveToFixed>);
-static_assert(sizeof(MoveToFixed) == MoveToFixed::WireSize);
-static_assert(offsetof(MoveToFixed, Token) == 0);
-static_assert(offsetof(MoveToFixed, Goal) == 4);
-static_assert(offsetof(MoveToFixed, AcceptRadius) == 28);
-static_assert(offsetof(MoveToFixed, SpeedMode) == 36);
+inline bool ValidateMoveToFixedPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 37) return false;
+    if (!lf::WireLoad<lf::FixedVec3>(payload + 4).IsInValidRange()) return false;
+    if (!lf::WireLoad<lf::Fixed>(payload + 28).IsInValidRange()) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<MoveToEntityFixed>);
-static_assert(sizeof(MoveToEntityFixed) == MoveToEntityFixed::WireSize);
-static_assert(offsetof(MoveToEntityFixed, Token) == 0);
-static_assert(offsetof(MoveToEntityFixed, GoalEntity) == 4);
-static_assert(offsetof(MoveToEntityFixed, AcceptRadius) == 12);
-static_assert(offsetof(MoveToEntityFixed, SpeedMode) == 20);
+inline bool ValidateMoveToEntityFixedPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 21) return false;
+    if (lf::WireLoad<lf::Handle>(payload + 4).GetEntityId() == 0) return false;
+    if (!lf::WireLoad<lf::Fixed>(payload + 12).IsInValidRange()) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<StopMoveFixed>);
-static_assert(sizeof(StopMoveFixed) == 1 && StopMoveFixed::WireSize == 0);
+inline bool VisitMoveToEntityFixedHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size != 21 || !visitor) return false;
+    if (!visitor(static_cast<std::uint16_t>(4), lf::WireLoad<lf::Handle>(payload + 4), true, context)) return false;
+    return true;
+}
+
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 5> Messages{{
-    {DamagedFixed::MessageId, DamagedFixed::Dir, DamagedFixed::WireSize, false, 0, lf::DispatchMode::None},
-    {InputCommandFixed::MessageId, InputCommandFixed::Dir, InputCommandFixed::WireSize, false, 0, lf::DispatchMode::None},
-    {MoveToFixed::MessageId, MoveToFixed::Dir, MoveToFixed::WireSize, true, 0, lf::DispatchMode::HostExecutor},
-    {MoveToEntityFixed::MessageId, MoveToEntityFixed::Dir, MoveToEntityFixed::WireSize, true, 0, lf::DispatchMode::HostExecutor},
-    {StopMoveFixed::MessageId, StopMoveFixed::Dir, StopMoveFixed::WireSize, false, 0, lf::DispatchMode::HostExecutor},
+    {DamagedFixed::MessageId, DamagedFixed::Dir, 20, 20, 20, false, 0, lf::DispatchMode::None, ValidateDamagedFixedPayload, nullptr, false},
+    {InputCommandFixed::MessageId, InputCommandFixed::Dir, 29, 29, 29, false, 0, lf::DispatchMode::None, ValidateInputCommandFixedPayload, nullptr, false},
+    {MoveToFixed::MessageId, MoveToFixed::Dir, 37, 37, 37, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToFixedPayload, nullptr, false},
+    {MoveToEntityFixed::MessageId, MoveToEntityFixed::Dir, 21, 21, 21, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToEntityFixedPayload, VisitMoveToEntityFixedHandles, true},
+    {StopMoveFixed::MessageId, StopMoveFixed::Dir, 0, 0, 0, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

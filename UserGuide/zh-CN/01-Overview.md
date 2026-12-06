@@ -26,11 +26,11 @@ LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**
 
 | 能力领域 | 说明 |
 | --- | --- |
-| **Luau ↔ C++ 二进制 Buffer 通信协议** | 通过 `*.buffer.yaml` 单点定义跨边界消息，由 `LuauFlowBufferGen.py` 自动生成 `#pragma pack(1)` C++20 头文件、Luau `buffer` 编解码模块与 C#（`.NET Standard 2.1` 零 GC `Span<byte>`）代码，内置 64 位 FNV-1a `SchemaHash` 跨端一致性校验 |
-| **每帧单次跨边界批量步进** | 双向二进制 Buffer（`Inbound` 宿主→Luau 事件、`Outbound` Luau→宿主意图），每个逻辑帧仅 1 次 `lua_resume` 完成整批实体更新，稳态 Luau GC 分配 `< 1 KB/帧` |
-| **引擎无关 C++20 核心与 C ABI** | `namespace lf` 零异常、零 RTTI、零引擎依赖，同时提供平展 C ABI（`luauflow/c_api.h`）供外部 C/C++/Rust/C# 宿主嵌入 |
-| **内置 `--!strict` 行为编排框架** | 提供 `@luauflow/hfsm`（声明式层级状态机）、`@luauflow/scheduler`（对象池化协程与异步动作调度）、`@luauflow/actions`（通用移动封装）、`@luauflow/presentation`（可选 16 字节 POD 表现状态镜像） |
-| **模块化 UE 5.4–5.8 插件套件** | 必选 `LuauFlowCore` + 按需宿主插件 `LuauFlowActor` / `LuauFlowMass` + 默认关闭的可选扩展 `LuauFlowActorGAS`、`LuauFlowMassStandard`、`LuauFlowMassActorBridge` |
+| **Luau ↔ C++ 二进制 Buffer 通信协议（`schema: 1`）** | 通过 `*.buffer.yaml` 单点定义跨边界消息，同时支持纯定长 POD 与扩展复合类型（`struct`、`oneof`、有界 `repeated`、严格键升序有界 `map<K, V>` 与 `required` 句柄）；`LuauFlowBufferGen.py` 自动生成 C++20 头文件、Luau `buffer` 编解码与零 GC / 无 `unsafe` 的 C#（`.NET Standard 2.1` `Span<byte>`）代码，内置自动 `ValidatePayload`、`VisitHandles` 与 64 位 FNV-1a `SchemaHash` 跨端校验 |
+| **每帧单次编排步进 + 可选受限同步数值求值** | 双向二进制 Buffer（`Inbound` 宿主→Luau 事件、`Outbound` Luau→宿主意图）每个逻辑帧仅 1 次编排 `lua_resume` 完成整批实体更新（稳态 Luau GC 分配 `< 1 KB/帧`）；非确定性权威 World 可按需启用受限同步数值公式求值（`lua_pcall`），在隔离只读公式线程、AST 白名单与独立安全点预算下执行 |
+| **引擎无关 C++20 核心与 C ABI** | `namespace lf` 零异常、零 RTTI、零引擎依赖，同时提供平展 C ABI（`luauflow/c_api.h`）供外部 C/C++/Rust/C# 宿主嵌入与同步数值求值 |
+| **内置 `--!strict` 行为编排框架** | 提供 `@luauflow/hfsm`（声明式层级状态机）、`@luauflow/scheduler`（对象池化协程、异步动作与预留终态可靠交付）、`@luauflow/actions`（通用移动封装）、`@luauflow/presentation`（可选 16 字节 POD 表现状态镜像） |
+| **模块化 UE 5.4–5.8 插件套件** | 必选 `LuauFlowCore`（含供 `UWorldSubsystem` / `UGameplayAbility` 共用的 Virtual `ULuauFlowScriptBinding`）+ 按需宿主插件 `LuauFlowActor` / `LuauFlowMass` + 默认关闭的可选扩展 `LuauFlowActorGAS`（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、`LuauFlowMassStandard`、`LuauFlowMassActorBridge` |
 | **无损 Actor ↔ Mass 重绑** | 在保持 48 位 `EntityId` 与黑板状态不变的前提下，将实体在 Actor 与 Mass 之间动态切换，自动递增 `HostEpoch` 并过滤旧宿主滞留回执 |
 | **联机与跨平台逐比特确定性** | 支持三大正交联机维度配置；内置可选确定性模式（AST 静态护栏、53 位定点数学、每实体 Xoshiro256\*\* PRNG、逐帧 Hash 环、录像回放与分叉转储），Win64 MSVC 与 Linux GCC 连续 10,000 帧逐比特一致 |
 | **完整编辑器工具链** | 依赖图原子热重载（保留黑板、语法错回滚）、Unreal Visual Logger 行为回放、`luau-lsp` 类型导出、VSCode TCP DAP 断点调试、`.luauc` 纯字节码独立打包 |
@@ -58,7 +58,9 @@ LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**
 | **Step / StepDriver** | 每个逻辑帧一次的推进调用；每个 Runtime 启动前仅绑定一个独占 `StepDriver`（`DefaultWorldTick`、`MassPhase` 或 `ExternalLogicFrame`） |
 | **ActionToken & HostEpoch** | 异步动作单调递增令牌与宿主重绑纪元号，用于彻底拦截过期/滞留的幽灵完成事件 |
 | **ActionTicket（不可变凭据）** | 派发异步意图时签发的 `FLuauFlowActionTicket(RuntimeId, Handle, Token, StartEpoch)`，宿主/执行器完成动作时必须凭此票据提交 `SubmitActionDone` |
-| **Executor（执行器）** | 绑定到实体的项目侧意图解释器（`ILuauFlowActorIntentExecutor` / `ILuauFlowMassIntentExecutor`），声明自己支持的消息 ID 并实际执行动作 |
+| **Executor（执行器）** | 绑定到实体的项目侧意图解释器（`ILuauFlowActorIntentExecutor` / `ILuauFlowMassIntentExecutor` / `ILuauFlowVirtualIntentExecutor`），声明自己支持的消息 ID 并实际执行动作 |
+| **ScriptBinding（Virtual 绑定）** | `LuauFlowRuntime` 提供的 `ULuauFlowScriptBinding`，使 `UWorldSubsystem`、`UAbilityTask_RunLuauScript` 等非 Actor UObject 宿主共用一套 `Virtual` 实体生命周期与意图分发 |
+| **Numeric Formula（同步数值公式）** | 纯 Luau 数值函数（`return function(...): number`），仅在非确定性权威 World 的 `{Idle, Dispatching}` 窗口内，于隔离只读线程经受限 `lua_pcall` 同步求值 |
 | **SchemaHash** | 协议结构的 64 位 FNV-1a 指纹，确保 C++、Luau、C# 三端编译产物布局严格一致 |
 
 ---

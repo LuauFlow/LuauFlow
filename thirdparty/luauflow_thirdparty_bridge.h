@@ -38,6 +38,10 @@ int32_t luauflow_compile_safe(
 // Compile at optimization level 0, ignoring optimization directives and rejecting optimizing function attributes.
 int32_t luauflow_compile_deterministic_safe(const char* source, size_t sourceSize, char** outBuffer, size_t* outSize);
 
+// Validate a single numeric formula and compile it at optimization level zero.
+// See luauflow_compile_safe for diagnostic and allocation ownership.
+int32_t luauflow_compile_numeric_formula_safe(const char* source, size_t sourceSize, char** outBuffer, size_t* outSize);
+
 enum
 {
     LUAUFLOW_DETERMINISTIC_STRICT_NUMBERS = 1,
@@ -63,4 +67,6 @@ int32_t luauflow_codegen_compile_safe(struct lua_State* L, int funcIdx);
 
 #ifdef __cplusplus
 }
+
+inline constexpr const char* LuauFlowNumericMathFunctions[] = {"abs", "min", "max", "clamp", "floor", "ceil", "sqrt"};
 #endif

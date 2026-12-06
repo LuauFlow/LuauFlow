@@ -207,6 +207,7 @@ function HFSM.fault(ctx: Context, message: any)
     if not ctx._faulted then
         ctx._faulted, ctx._error = true, message
         pcall(leave, ctx, 0)
+        Entity.queueFaultTerminal(ctx)
     end
 end
 
@@ -270,8 +271,8 @@ function HFSM.transition(ctx: Context, path: string, eventId: number?)
 end
 
 function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, eventId: number?,
-    fields: { string }?, wirePayload: boolean?)
-    Scheduler.event(ctx, name, payload, eventId, fields, wirePayload)
+    fields: { string }?, wireMeta: any?)
+    Scheduler.event(ctx, name, payload, eventId, fields, wireMeta)
     for i = #ctx.active, 1, -1 do
         local handlers = ctx.active[i].on
         local handler = if handlers then handlers[name] else nil

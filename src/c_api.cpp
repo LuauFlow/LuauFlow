@@ -18,8 +18,13 @@ struct LfRuntime
     void* ValidatorData = nullptr;
     uint64_t MatchSeed = 0;
     uint64_t MaxDeterministicInstructions = 0;
+    bool EnableNumericEval = false;
+    uint32_t NumericFormulaSafepointBudget = lf::DefaultNumericFormulaSafepointBudget;
+    uint32_t MaxNumericFormulaSourceBytes = lf::DefaultMaxNumericFormulaSourceBytes;
+    const std::thread::id Owner = std::this_thread::get_id();
     mutable unsigned CallDepth = 0;
-    bool InOutboundCallback = false;
+    LfOutboundCallback StepCallback = nullptr;
+    void* StepCallbackData = nullptr;
     bool SchemasRegistered = false;
     mutable lf::Runtime Runtime;
 };
@@ -150,6 +155,9 @@ int32_t lf_runtime_boot(LfRuntime* rt)
     config.DeterministicExecution = c.DeterministicExecution != 0;
     config.MatchSeed = rt->MatchSeed;
     config.MaxDeterministicInstructions = rt->MaxDeterministicInstructions;
+    config.EnableNumericEval = rt->EnableNumericEval;
+    config.NumericFormulaSafepointBudget = rt->NumericFormulaSafepointBudget;
+    config.MaxNumericFormulaSourceBytes = rt->MaxNumericFormulaSourceBytes;
     if (c.Alloc)
         config.Alloc = [](void* ud, void* ptr, size_t oldSize, size_t newSize) {
             const auto& host = ConfigOf(ud);
@@ -176,12 +184,61 @@ int32_t lf_runtime_boot(LfRuntime* rt)
             const auto& host = ConfigOf(ud);
             host.Log(host.UserData, static_cast<uint8_t>(level), message);
         };
-    if (c.OnOutboundReady)
-        config.OnOutboundReady = [](void* ud, const uint8_t* data, uint32_t size, uint32_t count, uint32_t frame) {
-            const auto& host = ConfigOf(ud);
+    config.OnOutboundReady = [](void* ud, const uint8_t* data, uint32_t size, uint32_t count, uint32_t frame) {
+        auto& runtime = *static_cast<LfRuntime*>(ud);
+        if (runtime.StepCallback)
+        {
+            const LfBufferSlice slice{data, size, runtime.Runtime.GetOutboundCapacity(), count};
+            runtime.StepCallback(runtime.StepCallbackData, &slice, frame);
+        }
+        const auto& host = runtime.Config;
+        if (host.OnOutboundReady)
             host.OnOutboundReady(host.UserData, data, size, count, frame);
-        };
+    };
     return rt->Runtime.Boot(config) ? 0 : -1;
+}
+
+int32_t lf_runtime_configure_numeric_eval(LfRuntime* rt, uint8_t enabled, uint32_t defaultSafepointBudget,
+    uint32_t maxSourceBytes)
+{
+    if (!rt || enabled > 1 || (enabled && (!defaultSafepointBudget || !maxSourceBytes)))
+        return LF_NUMERIC_INVALID_ARGUMENT;
+    if (rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0 ||
+        (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized && rt->Runtime.GetState() != lf::RuntimeState::Faulted))
+        return LF_NUMERIC_INVALID_STATE;
+    rt->EnableNumericEval = enabled != 0;
+    rt->NumericFormulaSafepointBudget = defaultSafepointBudget;
+    rt->MaxNumericFormulaSourceBytes = maxSourceBytes;
+    return LF_NUMERIC_OK;
+}
+
+int32_t lf_runtime_register_numeric_formula(LfRuntime* rt, const char* virtualPath, uint32_t arity,
+    uint32_t safepointBudget, LfNumericFormulaHandle* outHandle)
+{
+    if (!outHandle)
+        return LF_NUMERIC_INVALID_ARGUMENT;
+    *outHandle = {};
+    if (!rt || !virtualPath)
+        return LF_NUMERIC_INVALID_ARGUMENT;
+    if (rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0)
+        return LF_NUMERIC_INVALID_STATE;
+    const RuntimeCall call(*rt);
+    lf::NumericFormulaHandle handle;
+    const auto result = rt->Runtime.RegisterNumericFormula(virtualPath, arity, handle, safepointBudget);
+    *outHandle = {handle.RuntimeId, handle.FormulaIndex, handle.Generation};
+    return static_cast<int32_t>(result);
+}
+
+int32_t lf_runtime_evaluate_numeric(LfRuntime* rt, LfNumericFormulaHandle handle,
+    const double* inputs, uint32_t inputCount, double* outResult)
+{
+    if (!rt || !outResult || (!inputs && inputCount) || inputCount > lf::MaxNumericFormulaArity)
+        return LF_NUMERIC_INVALID_ARGUMENT;
+    if (rt->Owner != std::this_thread::get_id())
+        return LF_NUMERIC_INVALID_STATE;
+    const RuntimeCall call(*rt);
+    return static_cast<int32_t>(rt->Runtime.EvaluateNumeric(
+        {handle.RuntimeId, handle.FormulaIndex, handle.Generation}, {inputs, inputCount}, *outResult));
 }
 
 int32_t lf_runtime_begin_step(LfRuntime* rt, double dt, uint32_t frameIndex)
@@ -224,7 +281,7 @@ int32_t lf_acquire_action_ticket(const LfRuntime* rt, uint32_t outboundMsgIndex,
 
 void lf_runtime_end_step(LfRuntime* rt)
 {
-    if (rt && !rt->InOutboundCallback)
+    if (rt)
     {
         const RuntimeCall call(*rt);
         rt->Runtime.EndStep();
@@ -240,12 +297,11 @@ int32_t lf_runtime_step_with_callback(LfRuntime* rt, double dt, uint32_t frameIn
     const auto status = lf_runtime_begin_step(rt, dt, frameIndex);
     if (status != 0)
         return status;
-    LfBufferSlice slice{};
-    lf_outbound_view(rt, &slice);
-    rt->InOutboundCallback = true;
-    cb(userData, &slice, frameIndex);
-    rt->InOutboundCallback = false;
+    rt->StepCallback = cb;
+    rt->StepCallbackData = userData;
     lf_runtime_end_step(rt);
+    rt->StepCallback = nullptr;
+    rt->StepCallbackData = nullptr;
     return rt->Runtime.GetState() == lf::RuntimeState::Faulted ? static_cast<int32_t>(lf::StepStatus::Faulted) : 0;
 }
 

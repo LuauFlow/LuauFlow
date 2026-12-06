@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include "luauflow/types.hpp"
@@ -12,7 +14,7 @@
 
 namespace lf::gen::Core
 {
-inline constexpr std::uint64_t SchemaHash = 0x71BEBA074803982Aull;
+inline constexpr std::uint64_t SchemaHash = 0xA0F1EF27AA1F6C7Full;
 
 enum class ActionResult : std::uint8_t
 {
@@ -55,6 +57,12 @@ struct EntitySpawned
     std::uint32_t Seed;
     std::uint16_t HostEpoch;
 };
+static_assert(std::is_trivially_copyable_v<EntitySpawned>);
+static_assert(sizeof(EntitySpawned) == 14);
+static_assert(offsetof(EntitySpawned, Script) == 0);
+static_assert(offsetof(EntitySpawned, SpawnFlags) == 4);
+static_assert(offsetof(EntitySpawned, Seed) == 8);
+static_assert(offsetof(EntitySpawned, HostEpoch) == 12);
 
 struct EntityDespawned
 {
@@ -63,6 +71,9 @@ struct EntityDespawned
     static constexpr std::uint16_t WireSize = 1;
     std::uint8_t Reason;
 };
+static_assert(std::is_trivially_copyable_v<EntityDespawned>);
+static_assert(sizeof(EntityDespawned) == 1);
+static_assert(offsetof(EntityDespawned, Reason) == 0);
 
 struct HostMigrated
 {
@@ -76,6 +87,14 @@ struct HostMigrated
     std::uint32_t ActiveToken;
     ::lf::gen::Core::MigrationHandoffPolicy HandoffPolicy;
 };
+static_assert(std::is_trivially_copyable_v<HostMigrated>);
+static_assert(sizeof(HostMigrated) == 11);
+static_assert(offsetof(HostMigrated, PrevHost) == 0);
+static_assert(offsetof(HostMigrated, NewHost) == 1);
+static_assert(offsetof(HostMigrated, PrevEpoch) == 2);
+static_assert(offsetof(HostMigrated, NewEpoch) == 4);
+static_assert(offsetof(HostMigrated, ActiveToken) == 6);
+static_assert(offsetof(HostMigrated, HandoffPolicy) == 10);
 
 struct ActionDone
 {
@@ -86,6 +105,11 @@ struct ActionDone
     std::uint16_t HostEpoch;
     ::lf::gen::Core::ActionResult Result;
 };
+static_assert(std::is_trivially_copyable_v<ActionDone>);
+static_assert(sizeof(ActionDone) == 7);
+static_assert(offsetof(ActionDone, Token) == 0);
+static_assert(offsetof(ActionDone, HostEpoch) == 4);
+static_assert(offsetof(ActionDone, Result) == 6);
 
 struct Perceived
 {
@@ -96,6 +120,11 @@ struct Perceived
     std::uint8_t Sense;
     std::uint8_t Gained;
 };
+static_assert(std::is_trivially_copyable_v<Perceived>);
+static_assert(sizeof(Perceived) == 10);
+static_assert(offsetof(Perceived, Other) == 0);
+static_assert(offsetof(Perceived, Sense) == 8);
+static_assert(offsetof(Perceived, Gained) == 9);
 
 struct Signal
 {
@@ -106,6 +135,11 @@ struct Signal
     std::int32_t Param;
     lf::Handle Other;
 };
+static_assert(std::is_trivially_copyable_v<Signal>);
+static_assert(sizeof(Signal) == 16);
+static_assert(offsetof(Signal, Name) == 0);
+static_assert(offsetof(Signal, Param) == 4);
+static_assert(offsetof(Signal, Other) == 8);
 
 struct CancelAction
 {
@@ -114,6 +148,9 @@ struct CancelAction
     static constexpr std::uint16_t WireSize = 4;
     std::uint32_t Token;
 };
+static_assert(std::is_trivially_copyable_v<CancelAction>);
+static_assert(sizeof(CancelAction) == 4);
+static_assert(offsetof(CancelAction, Token) == 0);
 
 struct RequestDespawn
 {
@@ -122,6 +159,9 @@ struct RequestDespawn
     static constexpr std::uint16_t WireSize = 1;
     std::uint8_t Reason;
 };
+static_assert(std::is_trivially_copyable_v<RequestDespawn>);
+static_assert(sizeof(RequestDespawn) == 1);
+static_assert(offsetof(RequestDespawn, Reason) == 0);
 
 struct EmitSignal
 {
@@ -132,6 +172,11 @@ struct EmitSignal
     std::int32_t Param;
     lf::Handle Other;
 };
+static_assert(std::is_trivially_copyable_v<EmitSignal>);
+static_assert(sizeof(EmitSignal) == 16);
+static_assert(offsetof(EmitSignal, Name) == 0);
+static_assert(offsetof(EmitSignal, Param) == 4);
+static_assert(offsetof(EmitSignal, Other) == 8);
 
 struct DebugStateChanged
 {
@@ -142,6 +187,11 @@ struct DebugStateChanged
     lf::NameId To;
     lf::NameId Event;
 };
+static_assert(std::is_trivially_copyable_v<DebugStateChanged>);
+static_assert(sizeof(DebugStateChanged) == 12);
+static_assert(offsetof(DebugStateChanged, From) == 0);
+static_assert(offsetof(DebugStateChanged, To) == 4);
+static_assert(offsetof(DebugStateChanged, Event) == 8);
 
 struct DebugLog
 {
@@ -152,86 +202,42 @@ struct DebugLog
     lf::NameId Text;
     lf::Fixed Value;
 };
-
-#pragma pack(pop)
-
-static_assert(std::is_trivially_copyable_v<EntitySpawned>);
-static_assert(sizeof(EntitySpawned) == EntitySpawned::WireSize);
-static_assert(offsetof(EntitySpawned, Script) == 0);
-static_assert(offsetof(EntitySpawned, SpawnFlags) == 4);
-static_assert(offsetof(EntitySpawned, Seed) == 8);
-static_assert(offsetof(EntitySpawned, HostEpoch) == 12);
-
-static_assert(std::is_trivially_copyable_v<EntityDespawned>);
-static_assert(sizeof(EntityDespawned) == EntityDespawned::WireSize);
-static_assert(offsetof(EntityDespawned, Reason) == 0);
-
-static_assert(std::is_trivially_copyable_v<HostMigrated>);
-static_assert(sizeof(HostMigrated) == HostMigrated::WireSize);
-static_assert(offsetof(HostMigrated, PrevHost) == 0);
-static_assert(offsetof(HostMigrated, NewHost) == 1);
-static_assert(offsetof(HostMigrated, PrevEpoch) == 2);
-static_assert(offsetof(HostMigrated, NewEpoch) == 4);
-static_assert(offsetof(HostMigrated, ActiveToken) == 6);
-static_assert(offsetof(HostMigrated, HandoffPolicy) == 10);
-
-static_assert(std::is_trivially_copyable_v<ActionDone>);
-static_assert(sizeof(ActionDone) == ActionDone::WireSize);
-static_assert(offsetof(ActionDone, Token) == 0);
-static_assert(offsetof(ActionDone, HostEpoch) == 4);
-static_assert(offsetof(ActionDone, Result) == 6);
-
-static_assert(std::is_trivially_copyable_v<Perceived>);
-static_assert(sizeof(Perceived) == Perceived::WireSize);
-static_assert(offsetof(Perceived, Other) == 0);
-static_assert(offsetof(Perceived, Sense) == 8);
-static_assert(offsetof(Perceived, Gained) == 9);
-
-static_assert(std::is_trivially_copyable_v<Signal>);
-static_assert(sizeof(Signal) == Signal::WireSize);
-static_assert(offsetof(Signal, Name) == 0);
-static_assert(offsetof(Signal, Param) == 4);
-static_assert(offsetof(Signal, Other) == 8);
-
-static_assert(std::is_trivially_copyable_v<CancelAction>);
-static_assert(sizeof(CancelAction) == CancelAction::WireSize);
-static_assert(offsetof(CancelAction, Token) == 0);
-
-static_assert(std::is_trivially_copyable_v<RequestDespawn>);
-static_assert(sizeof(RequestDespawn) == RequestDespawn::WireSize);
-static_assert(offsetof(RequestDespawn, Reason) == 0);
-
-static_assert(std::is_trivially_copyable_v<EmitSignal>);
-static_assert(sizeof(EmitSignal) == EmitSignal::WireSize);
-static_assert(offsetof(EmitSignal, Name) == 0);
-static_assert(offsetof(EmitSignal, Param) == 4);
-static_assert(offsetof(EmitSignal, Other) == 8);
-
-static_assert(std::is_trivially_copyable_v<DebugStateChanged>);
-static_assert(sizeof(DebugStateChanged) == DebugStateChanged::WireSize);
-static_assert(offsetof(DebugStateChanged, From) == 0);
-static_assert(offsetof(DebugStateChanged, To) == 4);
-static_assert(offsetof(DebugStateChanged, Event) == 8);
-
 static_assert(std::is_trivially_copyable_v<DebugLog>);
-static_assert(sizeof(DebugLog) == DebugLog::WireSize);
+static_assert(sizeof(DebugLog) == 13);
 static_assert(offsetof(DebugLog, Level) == 0);
 static_assert(offsetof(DebugLog, Text) == 1);
 static_assert(offsetof(DebugLog, Value) == 5);
 
+#pragma pack(pop)
+
+inline bool VisitEmitSignalHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size != 16 || !visitor) return false;
+    if (!visitor(static_cast<std::uint16_t>(8), lf::WireLoad<lf::Handle>(payload + 8), false, context)) return false;
+    return true;
+}
+
+inline bool ValidateDebugLogPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 13) return false;
+    if (!lf::WireLoad<lf::Fixed>(payload + 5).IsInValidRange()) return false;
+    return true;
+}
+
+
 inline constexpr std::array<std::string_view, 0> Imports{};
 inline constexpr std::array<lf::MessageMeta, 11> Messages{{
-    {EntitySpawned::MessageId, EntitySpawned::Dir, EntitySpawned::WireSize, false, 0, lf::DispatchMode::None},
-    {EntityDespawned::MessageId, EntityDespawned::Dir, EntityDespawned::WireSize, false, 0, lf::DispatchMode::None},
-    {HostMigrated::MessageId, HostMigrated::Dir, HostMigrated::WireSize, false, 0, lf::DispatchMode::None},
-    {ActionDone::MessageId, ActionDone::Dir, ActionDone::WireSize, false, 0, lf::DispatchMode::None},
-    {Perceived::MessageId, Perceived::Dir, Perceived::WireSize, false, 0, lf::DispatchMode::None},
-    {Signal::MessageId, Signal::Dir, Signal::WireSize, false, 0, lf::DispatchMode::None},
-    {CancelAction::MessageId, CancelAction::Dir, CancelAction::WireSize, false, 0, lf::DispatchMode::HostExecutor},
-    {RequestDespawn::MessageId, RequestDespawn::Dir, RequestDespawn::WireSize, false, 0, lf::DispatchMode::HostExecutor},
-    {EmitSignal::MessageId, EmitSignal::Dir, EmitSignal::WireSize, false, 0, lf::DispatchMode::HostExecutor},
-    {DebugStateChanged::MessageId, DebugStateChanged::Dir, DebugStateChanged::WireSize, false, 0, lf::DispatchMode::HostExecutor},
-    {DebugLog::MessageId, DebugLog::Dir, DebugLog::WireSize, false, 0, lf::DispatchMode::HostExecutor},
+    {EntitySpawned::MessageId, EntitySpawned::Dir, 14, 14, 14, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {EntityDespawned::MessageId, EntityDespawned::Dir, 1, 1, 1, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {HostMigrated::MessageId, HostMigrated::Dir, 11, 11, 11, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {ActionDone::MessageId, ActionDone::Dir, 7, 7, 7, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {Perceived::MessageId, Perceived::Dir, 10, 10, 10, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {Signal::MessageId, Signal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {CancelAction::MessageId, CancelAction::Dir, 4, 4, 4, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
+    {RequestDespawn::MessageId, RequestDespawn::Dir, 1, 1, 1, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
+    {EmitSignal::MessageId, EmitSignal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitEmitSignalHandles, false},
+    {DebugStateChanged::MessageId, DebugStateChanged::Dir, 12, 12, 12, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
+    {DebugLog::MessageId, DebugLog::Dir, 13, 13, 13, false, 0, lf::DispatchMode::HostExecutor, ValidateDebugLogPayload, nullptr, false},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

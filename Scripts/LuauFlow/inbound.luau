@@ -8,29 +8,51 @@ local Host = require("@luauflow/host")
 local LF = require("@luauflow/core")
 local Scheduler = require("@luauflow/scheduler")
 local Schema = require("@luauflow/schema")
+local Shape = require("@luauflow/wire_shape")
 local Wire = require("@luauflow/wire")
 
 local Inbound = {}
 type Context = Entity.EntityContext
 type Payload = Entity.Payload
-type Read = (buffer, number, number, Payload) -> boolean
+type Read = (buffer, number, number, Payload, boolean?) -> boolean
 type Reader = {
     name: string,
     nameId: number,
+    meta: Shape.Meta,
     read: Read,
     payload: Payload,
-    fields: { string },
-    indexed: boolean,
 }
-export type Readers = { [number]: Reader }
+type Readers = { [number]: Reader }
+type TerminalFallback = { modulePath: string, writer: Entity.TerminalWriter, result: any }
+type TerminalFallbacks = { ids: { number }, byId: { [number]: TerminalFallback } }
+type Reload = {
+    candidateFallbacks: TerminalFallbacks,
+    preparedFallbacks: TerminalFallbacks?,
+    preparedReaders: Readers?,
+}
 
 local readers: Readers = {}
+local terminalFallbacks: TerminalFallbacks = { ids = {}, byId = {} }
+local reload: Reload? = nil
 local resolveHandle: Host.Resolve? = nil
 local missingMachine: Entity.Machine = {
     name = "",
     initial = { nameId = 0, path = "", depth = 1 },
     states = {},
 }
+
+local function addTerminalFallback(target: TerminalFallbacks, messageId: number, fallback: TerminalFallback)
+    assert(not target.byId[messageId], "Duplicate terminal fallback registration")
+    target.byId[messageId] = fallback
+    table.insert(target.ids, messageId)
+end
+
+-- Host startup messages establish the contract even for entities that faulted at spawn.
+function Inbound.registerTerminalFallback(messageId: number, writer: Entity.TerminalWriter, result: any)
+    local modulePath, candidate = Host.moduleScope()
+    local target = if candidate then assert(reload).candidateFallbacks else terminalFallbacks
+    addTerminalFallback(target, messageId, { modulePath = modulePath or "", writer = writer, result = result })
+end
 
 local function readerFor(protocol: Schema.Protocol, name: string): Read
     local read = (protocol :: any)["read_" .. name]
@@ -43,29 +65,19 @@ function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
     table.clear(readers)
     for _, message in ipairs(registry.inbound) do
         local name = message.name
-        local read = readerFor(registry.modules[message.moduleName], name)
-        local fields: { string } = {}
-        -- Generated readers assign each field in wire order. Record the keys on
-        -- the first decode, including arrays initialized by the reader.
-        local payload: Payload = {}
-        setmetatable(payload, {
-            __newindex = function(target, key, value)
-                table.insert(fields, key)
-                rawset(target, key, value)
-            end,
-        })
-        readers[message.id] = {
-            name = name, nameId = LF.name(name), read = read, payload = payload :: any, fields = fields, indexed = false,
-        }
+        local meta, nameId = registry.meta[message.id], LF.name(name)
+        readers[message.id] = { name = name, nameId = nameId, meta = meta,
+            read = readerFor(registry.modules[message.moduleName], name), payload = {} }
     end
 end
 
-function Inbound.prepareReload(registry: Schema.Registry, protocols: { [string]: Schema.Protocol }): Readers
+local function prepareReaders(registry: Schema.Registry, protocols: { [string]: Schema.Protocol }): Readers
     local nextReaders = table.clone(readers)
     for _, message in ipairs(registry.inbound) do
         local protocol = protocols[message.moduleName]
         if protocol then
             local reader = table.clone(readers[message.id])
+            reader.meta = protocol.Meta[message.id]
             reader.read = readerFor(protocol, message.name)
             nextReaders[message.id] = reader
         end
@@ -73,8 +85,39 @@ function Inbound.prepareReload(registry: Schema.Registry, protocols: { [string]:
     return nextReaders
 end
 
-function Inbound.commitReload(nextReaders: Readers)
-    readers = nextReaders
+function Inbound.beginReload()
+    reload = { candidateFallbacks = { ids = {}, byId = {} } }
+end
+
+function Inbound.prepareReload(reloaded: { [string]: boolean }, registry: Schema.Registry?, protocols: { [string]: Schema.Protocol }?)
+    local transaction = assert(reload)
+    local nextFallbacks: TerminalFallbacks = { ids = {}, byId = {} }
+    for _, messageId in ipairs(terminalFallbacks.ids) do
+        local fallback = terminalFallbacks.byId[messageId]
+        if not reloaded[fallback.modulePath] then
+            addTerminalFallback(nextFallbacks, messageId, fallback)
+        end
+    end
+    local candidate = transaction.candidateFallbacks
+    for _, messageId in ipairs(candidate.ids) do
+        addTerminalFallback(nextFallbacks, messageId, candidate.byId[messageId])
+    end
+    transaction.preparedFallbacks = nextFallbacks
+    if registry and protocols then
+        transaction.preparedReaders = prepareReaders(registry, protocols)
+    end
+end
+
+function Inbound.commitReload()
+    local transaction = assert(reload)
+    -- Existing entity slots retain their captured writers until their queued terminal flushes.
+    terminalFallbacks = assert(transaction.preparedFallbacks)
+    readers = transaction.preparedReaders or readers
+    reload = nil
+end
+
+function Inbound.abortReload()
+    reload = nil
 end
 
 local function handleFor(id: number, epoch: number): any
@@ -113,7 +156,7 @@ local function migrate(ctx: Context, reader: Reader, payload: Payload)
     -- Presentation and other extensions must invalidate the old target even
     -- when the entity is faulted or the migration causes the state to exit.
     if not ctx._faulted then
-        local ok, message = Debug.protect(HFSM.dispatch, ctx, reader.name, payload, reader.nameId, reader.fields, true)
+        local ok, message = Debug.protect(HFSM.dispatch, ctx, reader.name, payload, reader.nameId, nil, reader.meta)
         if ok then
             Scheduler.migrate(ctx, activeToken, prevEpoch, newEpoch, handoffPolicy)
         else
@@ -131,7 +174,7 @@ local function dispatch(ctx: Context, id: number, reader: Reader, payload: Paylo
             Scheduler.actionDone(ctx, payload.Token, payload.HostEpoch, payload.Result)
         else
             local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
-            HFSM.dispatch(ctx, reader.name, payload, eventId, reader.fields, true)
+            HFSM.dispatch(ctx, reader.name, payload, eventId, nil, reader.meta)
         end
     end
 end
@@ -143,11 +186,7 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
         local reader = readers[id]
         assert(reader, "No reader for inbound message")
         local payload = reader.payload
-        assert(reader.read(inbound, offset, size, payload), "Invalid inbound payload")
-        if not reader.indexed then
-            setmetatable(payload, nil)
-            reader.indexed = true
-        end
+        assert(reader.read(inbound, offset, size, payload, true), "Invalid inbound payload")
         if id == Core.Id.EntitySpawned then
             spawn(target, host, payload)
         else
@@ -156,6 +195,10 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
                 if id == Core.Id.EntityDespawned then
                     HFSM.despawn(ctx)
                 else
+                    local fallback = terminalFallbacks.byId[id]
+                    if fallback then
+                        Entity.setTerminalFallback(ctx, fallback.writer, fallback.result)
+                    end
                     local ok, message = Debug.protect(dispatch, ctx, id, reader, payload)
                     if not ok then
                         HFSM.fault(ctx, message)

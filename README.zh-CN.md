@@ -12,17 +12,17 @@
 
 LuauFlow 以**高性能 Luau ↔ C++ 二进制通信协议**为底座，通过清晰的三层职责划分将**行为编排**、**宿主接入**与**项目动作执行**彻底解耦，可统一驱动玩家动作、NPC AI、载具控制、技能流程、Mass 大规模单位与各类仿真实体：
 
-- **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（`include/luauflow/c_api.h`）+ Luau 0.748 VM + `*.buffer.yaml` 三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 确定性锁步子系统。
-- **Unreal Engine 插件套件（`LuauFlowUEPlugin`，`https://github.com/LuauFlow/LuauFlowUEPlugin`）**：面向 Unreal Engine 5.8（兼容 5.4–5.8）的模块化插件（`LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，及可选扩展 `LuauFlowActorGAS`、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
+- **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（`include/luauflow/c_api.h`）+ Luau 0.748 VM + `*.buffer.yaml`（`schema: 1`）三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 可选受限同步数值公式求值入口 + 确定性锁步子系统。
+- **Unreal Engine 插件套件（`LuauFlowUEPlugin`，`https://github.com/LuauFlow/LuauFlowUEPlugin`）**：面向 Unreal Engine 5.8（兼容 5.4–5.8）的模块化插件（含共享 Virtual `ULuauFlowScriptBinding` 的 `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，以及按需扩展 `LuauFlowActorGAS`［`UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`］、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
 - **项目执行层**：定义自定义项目通信协议（`0x8000..0xFFFF`），由实体绑定的执行器解释高层意图（移动、动作、技能、载具操控、场景交互等）并提交不可变回执凭据。
 
 ---
 
 ## 核心特性
 
-- **高性能 Luau ↔ C++ 双向二进制 Buffer 通信协议**：在 `*.buffer.yaml` 单点定义跨边界事件（`Inbound`）与意图（`Outbound`），自动生成 `#pragma pack(1)` C++20 头文件、Luau `buffer` 编解码模块与零 GC `Span<byte>` C#（`.NET Standard 2.1`）代码，内置 64 位 FNV-1a `SchemaHash` 一致性校验。
-- **每帧单次跨边界批量步进**：通过双向二进制 Buffer，每个逻辑帧仅执行一次 `lua_resume` 完成整批实体逻辑，彻底消除逐实体 FFI/反射调用开销，稳态 Luau GC 分配 `< 1 KB/帧`。
-- **通用实体行为驱动（HFSM 与解耦协程调度器）**：内置 `--!strict` `@luauflow/hfsm` 与 `@luauflow/scheduler`，提供协程对象池、单调 `ActionToken` + `HostEpoch` 幽灵事件拦截、退出状态自动取消在途动作，以及可选 16 字节 POD 表现状态镜像（`@luauflow/presentation`），同一套脚本可复用于玩家、NPC、载具、技能与 Mass 单位。
+- **高性能 Luau ↔ C++ 双向二进制 Buffer 通信协议（`schema: 1`）**：在 `*.buffer.yaml` 单点定义跨边界事件（`Inbound`）与意图（`Outbound`），同时支持纯定长 POD 与扩展复合类型（`struct`、`oneof`、有界 `repeated`、`map<K, V>` 严格键升序及声明式 `required` 句柄），自动生成 C++20 头文件、Luau `buffer` 编解码与零 GC / 无 `unsafe` 的 C#（`.NET Standard 2.1` `Span<byte>`）代码，内置自动 `ValidatePayload`、`VisitHandles` 与 64 位 FNV-1a `SchemaHash` 一致性校验。
+- **每帧单次编排步进 + 可选受限同步数值求值**：双向二进制 Buffer 在每个逻辑帧仅执行一次编排 `lua_resume` 完成整批实体更新（稳态 Luau GC 分配 `< 1 KB/帧`）；非确定性权威 World 可按需启用受限同步数值公式求值（`lua_pcall`），运行在彻底隔离的只读公式线程、AST 白名单与独立安全点预算内，适配 GAS `ExecutionCalculation` 等高频同步计算。
+- **通用实体与 Virtual 宿主行为驱动（HFSM 与解耦协程调度器）**：内置 `--!strict` `@luauflow/hfsm` 与 `@luauflow/scheduler`，提供协程对象池、单调 `ActionToken` + `HostEpoch` 幽灵事件拦截、退出状态自动取消在途动作、实体预留终态可靠交付，以及可选 16 字节 POD 表现状态镜像（`@luauflow/presentation`），同一套脚本可复用于玩家、NPC、载具、`UWorldSubsystem`、GAS `GameplayAbility` 与 Mass 单位。
 - **跨平台逐比特确定性与回放**：内置可选确定性沙盒（AST 静态护栏、53 位定点数学库、每实体 Xoshiro256\*\* PRNG、1,024 帧 FNV-1a Hash 环、二进制录像回放与分叉转储），实测 Win64 MSVC 与 Linux GCC 连续 **10,000 帧逐比特一致**。
 - **独立 C++/C 嵌入与 UE 插件同步**：既可通过 CMake / C ABI 嵌入任意引擎，也可通过 `Tools/BuildLuau.py` 与 `Tools/SyncToUE.py` 与 `LuauFlowUEPlugin` 仓库协同使用。
 
@@ -79,8 +79,8 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 | 02 | [架构设计](./UserGuide/zh-CN/02-Architecture.md) | 三层职责边界、模块依赖关系、单帧流程、线程与生命周期模型 |
 | 03 | [快速开始](./UserGuide/zh-CN/03-Getting-Started.md) | 独立 Core 构建、UE 插件接入、自定义 Buffer 协议与代码生成、最小守卫巡逻示例 |
 | 04 | [Luau 脚本编写](./UserGuide/zh-CN/04-Luau-Scripting.md) | HFSM 状态机、协程调度器、动作封装、可选表现镜像与零 GC 最佳实践 |
-| 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`、Actor↔Mass 重绑与 GAS 扩展 |
-| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入、联机与确定性锁步回放、编辑器工具链与 `.luauc` 打包 |
+| 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、共享 Virtual `ScriptBinding`、`LuauFlowActor`、GAS（`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑 |
+| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入与同步数值求值、联机与确定性锁步回放、编辑器工具链与混合 `.luauc` 打包 |
 
 ---
 

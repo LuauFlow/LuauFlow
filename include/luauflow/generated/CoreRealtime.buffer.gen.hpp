@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include "luauflow/types.hpp"
@@ -13,7 +15,7 @@
 
 namespace lf::gen::CoreRealtime
 {
-inline constexpr std::uint64_t SchemaHash = 0xC01111326194E578ull;
+inline constexpr std::uint64_t SchemaHash = 0x57038C36E4FB1825ull;
 
 namespace Id
 {
@@ -35,6 +37,11 @@ struct Damaged
     float Amount;
     lf::NameId DamageType;
 };
+static_assert(std::is_trivially_copyable_v<Damaged>);
+static_assert(sizeof(Damaged) == 16);
+static_assert(offsetof(Damaged, Instigator) == 0);
+static_assert(offsetof(Damaged, Amount) == 8);
+static_assert(offsetof(Damaged, DamageType) == 12);
 
 struct InputCommand
 {
@@ -45,6 +52,11 @@ struct InputCommand
     lf::Vec3f Axis;
     std::uint8_t Pressed;
 };
+static_assert(std::is_trivially_copyable_v<InputCommand>);
+static_assert(sizeof(InputCommand) == 17);
+static_assert(offsetof(InputCommand, Command) == 0);
+static_assert(offsetof(InputCommand, Axis) == 4);
+static_assert(offsetof(InputCommand, Pressed) == 16);
 
 struct MovementEvent
 {
@@ -54,6 +66,10 @@ struct MovementEvent
     std::uint8_t Kind;
     float Speed;
 };
+static_assert(std::is_trivially_copyable_v<MovementEvent>);
+static_assert(sizeof(MovementEvent) == 5);
+static_assert(offsetof(MovementEvent, Kind) == 0);
+static_assert(offsetof(MovementEvent, Speed) == 1);
 
 struct MoveTo
 {
@@ -65,6 +81,12 @@ struct MoveTo
     float AcceptRadius;
     std::uint8_t SpeedMode;
 };
+static_assert(std::is_trivially_copyable_v<MoveTo>);
+static_assert(sizeof(MoveTo) == 21);
+static_assert(offsetof(MoveTo, Token) == 0);
+static_assert(offsetof(MoveTo, Goal) == 4);
+static_assert(offsetof(MoveTo, AcceptRadius) == 16);
+static_assert(offsetof(MoveTo, SpeedMode) == 20);
 
 struct MoveToEntity
 {
@@ -76,6 +98,12 @@ struct MoveToEntity
     float AcceptRadius;
     std::uint8_t SpeedMode;
 };
+static_assert(std::is_trivially_copyable_v<MoveToEntity>);
+static_assert(sizeof(MoveToEntity) == 17);
+static_assert(offsetof(MoveToEntity, Token) == 0);
+static_assert(offsetof(MoveToEntity, GoalEntity) == 4);
+static_assert(offsetof(MoveToEntity, AcceptRadius) == 12);
+static_assert(offsetof(MoveToEntity, SpeedMode) == 16);
 
 struct StopMove
 {
@@ -83,51 +111,34 @@ struct StopMove
     static constexpr lf::BufferDir Dir = lf::BufferDir::Outbound;
     static constexpr std::uint16_t WireSize = 0;
 };
+static_assert(std::is_trivially_copyable_v<StopMove>);
+static_assert(sizeof(StopMove) == 1);
 
 #pragma pack(pop)
 
-static_assert(std::is_trivially_copyable_v<Damaged>);
-static_assert(sizeof(Damaged) == Damaged::WireSize);
-static_assert(offsetof(Damaged, Instigator) == 0);
-static_assert(offsetof(Damaged, Amount) == 8);
-static_assert(offsetof(Damaged, DamageType) == 12);
+inline bool ValidateMoveToEntityPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
+{
+    if (!payload || size != 17) return false;
+    if (lf::WireLoad<lf::Handle>(payload + 4).GetEntityId() == 0) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<InputCommand>);
-static_assert(sizeof(InputCommand) == InputCommand::WireSize);
-static_assert(offsetof(InputCommand, Command) == 0);
-static_assert(offsetof(InputCommand, Axis) == 4);
-static_assert(offsetof(InputCommand, Pressed) == 16);
+inline bool VisitMoveToEntityHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size != 17 || !visitor) return false;
+    if (!visitor(static_cast<std::uint16_t>(4), lf::WireLoad<lf::Handle>(payload + 4), true, context)) return false;
+    return true;
+}
 
-static_assert(std::is_trivially_copyable_v<MovementEvent>);
-static_assert(sizeof(MovementEvent) == MovementEvent::WireSize);
-static_assert(offsetof(MovementEvent, Kind) == 0);
-static_assert(offsetof(MovementEvent, Speed) == 1);
-
-static_assert(std::is_trivially_copyable_v<MoveTo>);
-static_assert(sizeof(MoveTo) == MoveTo::WireSize);
-static_assert(offsetof(MoveTo, Token) == 0);
-static_assert(offsetof(MoveTo, Goal) == 4);
-static_assert(offsetof(MoveTo, AcceptRadius) == 16);
-static_assert(offsetof(MoveTo, SpeedMode) == 20);
-
-static_assert(std::is_trivially_copyable_v<MoveToEntity>);
-static_assert(sizeof(MoveToEntity) == MoveToEntity::WireSize);
-static_assert(offsetof(MoveToEntity, Token) == 0);
-static_assert(offsetof(MoveToEntity, GoalEntity) == 4);
-static_assert(offsetof(MoveToEntity, AcceptRadius) == 12);
-static_assert(offsetof(MoveToEntity, SpeedMode) == 16);
-
-static_assert(std::is_trivially_copyable_v<StopMove>);
-static_assert(sizeof(StopMove) == 1 && StopMove::WireSize == 0);
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 6> Messages{{
-    {Damaged::MessageId, Damaged::Dir, Damaged::WireSize, false, 0, lf::DispatchMode::None},
-    {InputCommand::MessageId, InputCommand::Dir, InputCommand::WireSize, false, 0, lf::DispatchMode::None},
-    {MovementEvent::MessageId, MovementEvent::Dir, MovementEvent::WireSize, false, 0, lf::DispatchMode::None},
-    {MoveTo::MessageId, MoveTo::Dir, MoveTo::WireSize, true, 0, lf::DispatchMode::HostExecutor},
-    {MoveToEntity::MessageId, MoveToEntity::Dir, MoveToEntity::WireSize, true, 0, lf::DispatchMode::HostExecutor},
-    {StopMove::MessageId, StopMove::Dir, StopMove::WireSize, false, 0, lf::DispatchMode::HostExecutor},
+    {Damaged::MessageId, Damaged::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {InputCommand::MessageId, InputCommand::Dir, 17, 17, 17, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {MovementEvent::MessageId, MovementEvent::Dir, 5, 5, 5, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {MoveTo::MessageId, MoveTo::Dir, 21, 21, 21, true, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
+    {MoveToEntity::MessageId, MoveToEntity::Dir, 17, 17, 17, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToEntityPayload, VisitMoveToEntityHandles, true},
+    {StopMove::MessageId, StopMove::Dir, 0, 0, 0, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

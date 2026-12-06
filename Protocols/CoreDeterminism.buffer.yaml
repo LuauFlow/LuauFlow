@@ -35,7 +35,7 @@ messages:
     async_token_field: Token
     fields:
       - { name: Token, type: u32 }
-      - { name: GoalEntity, type: handle }
+      - { name: GoalEntity, type: handle, required: true }
       - { name: AcceptRadius, type: fixed }
       - { name: SpeedMode, type: u8 }
   - name: StopMoveFixed

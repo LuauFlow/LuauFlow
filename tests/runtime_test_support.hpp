@@ -17,6 +17,24 @@ struct RuntimeTestAccess
 {
     static std::size_t ModuleCount(const Runtime& runtime) { return runtime.m_Modules.size(); }
     static lua_State* VmState(const Runtime& runtime) { return runtime.m_Lua; }
+    static lua_State* FormulaThread(const Runtime& runtime) { return runtime.m_FormulaThread; }
+    using FramePhase = Runtime::FramePhase;
+    static void SetPhase(Runtime& runtime, FramePhase phase)
+    {
+        runtime.m_Phase = phase;
+    }
+    static NumericEvalStatus TestDuringReload(Runtime& runtime, NumericFormulaHandle handle, double& result)
+    {
+        auto* previous = runtime.m_Reload;
+        runtime.m_Reload = reinterpret_cast<Runtime::Reload*>(&runtime);
+        const auto status = runtime.EvaluateNumeric(handle, {}, result);
+        runtime.m_Reload = previous;
+        return status;
+    }
+    static void SetDebugPaused(Runtime& runtime, bool paused)
+    {
+        runtime.m_State = paused ? RuntimeState::DebugPaused : RuntimeState::Running;
+    }
     static auto PausedThreads(const Runtime& runtime) { return runtime.m_PausedThreads.Active(); }
     static std::span<const int> DebugValueRefs(const Runtime& runtime) { return runtime.m_DebugValueRefs; }
     static BufferSlice Inbound(const Runtime& runtime) { return runtime.m_Inbound->Front(); }
