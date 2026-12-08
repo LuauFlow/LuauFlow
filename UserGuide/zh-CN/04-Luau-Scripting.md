@@ -125,14 +125,14 @@ end
 
 ### 4.2 `@luauflow/presentation`（可选，依赖 `CorePresentation`）
 
-如果你的项目采用默认表现同步协议（如动画蓝图状态机或 Mass VAT），可使用 `Mirror` API：
+如果你的项目采用默认表现同步协议（如动画状态机或 ECS VAT 渲染，UE 中对应 AnimBP / Mass VAT），可使用 `Mirror` API：
 
 - `Mirror.setFlag(ctx, Mirror.Flags.Alert, true)`：设置状态标志位。
 - `Mirror.setStance(ctx, stanceEnum)`：设置姿态枚举。
 - `Mirror.setLookAt(ctx, targetEntityId)`：设置注视目标实体。
 - `Mirror.playAction(ctx, LF.name("Attack_Light"), 1000)`：发起动作意图并同步更新 `SyncedState.ActionId` 与递增 `ActionCounter`（支持 1000 = 1.0x 播放速率）。
 
-所有变更仅标记当前实体为 Dirty，并在帧尾批量刷新为单条 16 字节 POD `SetSyncedState` 消息；当实体发生 Actor ↔ Mass 重绑时，镜像基线按 `(EntityId, HostEpoch)` 自动重置，保证新宿主必收首包。
+所有变更仅标记当前实体为 Dirty，并在帧尾批量刷新为单条 16 字节 POD `SetSyncedState` 消息；当实体发生 Object ↔ ECS 重绑（如 UE Actor ↔ Mass）时，镜像基线按 `(EntityId, HostEpoch)` 自动重置，保证新宿主必收首包。
 
 ---
 

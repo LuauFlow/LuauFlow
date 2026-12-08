@@ -110,8 +110,8 @@ LuauFlowMassActorBridge (独立可选扩展, EnabledByDefault: false — 不链�
 ### 4.1 64 位句柄编码
 
 `FLuauFlowHandle` / `lf::Handle` 为 8 字节值类型：
-- **高 8 位（Bit 56–63）**：`HostType`（`0 = Invalid`、`1 = Actor`、`2 = Mass`、`3 = Virtual`、`128+ = Custom`）。
-- **低 48 位（Bit 0–47）**：全局唯一、单调分配的 `EntityId`。实体从 Mass 重绑为 Actor 时，低 48 位保持不变，仅高 8 位与 `HostEpoch` 更新。
+- **高 8 位（Bit 56–63）**：`HostType`（`0 = Invalid`、`1 = Object`［UE 中为 Actor］、`2 = ECS`［UE 中为 Mass］、`3 = Virtual`、`128+ = Custom`）。
+- **低 48 位（Bit 0–47）**：全局唯一、单调分配的 `EntityId`。实体在 ECS 与 Object 宿主间重绑时（如 UE 的 Mass ↔ Actor），低 48 位保持不变，仅高 8 位与 `HostEpoch` 更新。
 - Outbound 中所有实体引用均通过低 48 位经 `HandleRegistry::ResolveById()` 解析，不直接信任历史高位。
 
 ### 4.2 不可变动作凭据与幽灵事件拦截

@@ -125,14 +125,14 @@ end
 
 ### 4.2 `@luauflow/presentation` (Optional, Requires `CorePresentation`)
 
-If your project uses the default presentation protocol (e.g., AnimBP state machines or Mass VAT):
+If your project uses the default presentation protocol (e.g., animation state machines or ECS VAT rendering — AnimBP / Mass VAT in UE):
 
 - `Mirror.setFlag(ctx, Mirror.Flags.Alert, true)`: Toggle a state bitflag.
 - `Mirror.setStance(ctx, stanceEnum)`: Update stance enum.
 - `Mirror.setLookAt(ctx, targetEntityId)`: Set look-at target entity.
 - `Mirror.playAction(ctx, LF.name("Attack_Light"), 1000)`: Emit a `PlayAction` intent while updating `SyncedState.ActionId` and incrementing `ActionCounter` (`1000` = 1.0x play rate).
 
-Updates mark the entity dirty and flush once at frame end as a 16-byte POD `SetSyncedState` message. On Actor ↔ Mass rebind, the mirror baseline resets per `(EntityId, HostEpoch)` so the new host always receives an initial snapshot.
+Updates mark the entity dirty and flush once at frame end as a 16-byte POD `SetSyncedState` message. On Object ↔ ECS rebind (e.g., UE Actor ↔ Mass), the mirror baseline resets per `(EntityId, HostEpoch)` so the new host always receives an initial snapshot.
 
 ---
 

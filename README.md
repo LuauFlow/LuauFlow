@@ -10,7 +10,7 @@
 
 > **Cross-engine Luau behavior orchestration and scripting integration core powered by binary buffer protocols — featuring a Luau ↔ C++20 batched wire protocol, `--!strict` HFSM/coroutine runtime, deterministic lockstep subsystem, and multi-target code generator.**
 
-LuauFlow combines a **high-performance Luau ↔ C++ binary communication protocol** with a **three-layer behavior architecture** that decouples scripting, host binding, and concrete execution across players, NPCs, vehicles, abilities, Mass crowds, and simulations:
+LuauFlow combines a **high-performance Luau ↔ C++ binary communication protocol** with a **three-layer architecture** that decouples scripting, host binding, and concrete execution across players, NPCs, vehicles, abilities, ECS crowds (e.g., UE Mass, Unity DOTS, or custom ECS), and simulations:
 
 - **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI (`include/luauflow/c_api.h`) + Luau 0.748 VM + multi-target `*.buffer.yaml` (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
 - **Unreal Engine Plugin Suite (`LuauFlowUEPlugin`, `https://github.com/LuauFlow/LuauFlowUEPlugin`)**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
@@ -22,9 +22,35 @@ LuauFlow combines a **high-performance Luau ↔ C++ binary communication protoco
 
 - **High-Performance Luau ↔ C++ Binary Buffer Protocol (`schema: 1`)**: Define cross-boundary events (`Inbound`) and intents (`Outbound`) once in `*.buffer.yaml`—supporting fixed POD messages as well as `struct`, `oneof`, bounded `repeated` (`max_count`), strictly-ascending bounded `map<K, V>`, and declarative `required` handles. Generate verified C++20 headers, Luau `buffer` codecs, and zero-GC, zero-`unsafe` `Span<byte>` C# (`.NET Standard 2.1`) codecs with automatic `ValidatePayload`, `VisitHandles`, and 64-bit FNV-1a `SchemaHash` validation.
 - **Single Orchestration Crossing per Frame + Opt-In Sync Numeric Eval**: Dual binary buffers execute an entire frame's script batch in one orchestration `lua_resume` per logic frame (`< 1 KB/frame` steady-state Luau GC allocation). Non-deterministic authoritative worlds can additionally opt into restricted synchronous numeric formula evaluation (`lua_pcall`) inside an isolated read-only formula thread with an AST whitelist and independent safepoint budget (ideal for GAS `ExecutionCalculation` formulas).
-- **Universal Entity & Virtual Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` `@luauflow/hfsm` and `@luauflow/scheduler` with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, reserved reliable terminal delivery, and optional 16-byte POD state mirroring (`@luauflow/presentation`)—reusable across players, NPCs, vehicles, `UWorldSubsystem`s, GAS `GameplayAbility` tasks, and Mass ECS units.
+- **Universal Entity & Virtual Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` `@luauflow/hfsm` and `@luauflow/scheduler` with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, reserved reliable terminal delivery, and optional 16-byte POD state mirroring (`@luauflow/presentation`)—reusable across players, NPCs, vehicles, ECS units, and logic/ability hosts (in UE, covering `Actor`, `UWorldSubsystem`, GAS `GameplayAbility`, and UE Mass entities).
 - **Bit-Exact Determinism & Replay**: Optional deterministic sandbox (AST static guard, 53-bit fixed-point math, per-entity Xoshiro256\*\* PRNG, 1,024-frame FNV-1a hash ring, binary replay & desync dump), verified bit-identical over 10,000 frames across Win64 MSVC and Linux GCC.
 - **Standalone C++ / C Embedding & UE Plugin Sync**: Embed directly via CMake or C ABI, or pair with `LuauFlowUEPlugin` via `Tools/BuildLuau.py` and `Tools/SyncToUE.py`.
+
+---
+
+## Comparison & Trade-Offs
+
+There is no silver bullet—choose based on your architecture, hot-reload scope, and performance constraints:
+
+| Dimension | LuauFlow | Reflection-Based Lua (UnLua / xLua, etc.) | Engine-Native (UE Blueprint/StateTree, Unity C#/DOTS) |
+| --- | --- | --- | --- |
+| **Authoring** | `+` Plain-text `--!strict` HFSM + coroutines, clean Git diffs<br>`-` Cross-boundary calls require YAML schemas & executors upfront—less ad-hoc than reflection | `+` Direct access to vast engine APIs out of the box<br>`-` Dynamic typing + implicit reflection coupling raise refactor risk | `+` Deep editor & debugger integration, zero extra framework<br>`-` Binary visual graphs are hard to diff/merge; C++ iteration is slower |
+| **Object / ECS Fit** | `+` One script drives both Objects and ECS frameworks (UE Mass, Unity DOTS, custom ECS)<br>`-` High-level orchestration only; projects maintain executors & component/data mappings | `+` Seamless fit for `UObject` / `MonoBehaviour`<br>`-` Tightly coupled to object reflection; hard to integrate with objectless ECS | `+` Richest native ecosystems for both Object and ECS<br>`-` Object and ECS logic are usually siloed into separate codebases |
+| **Hot Reload** | `+` Transactional script hot-reload (preserves blackboard; zero mutation on failure) & `.luauc` bytecode updates<br>`-` **Script layer only**: C++ executor bugs or YAML schema changes (`SchemaHash` mismatch) still require a C++ rebuild | `+` Script hot-fixable and can sometimes work around issues via exported APIs<br>`-` Native C++ bugs or unexported APIs still require a rebuild | `+` Smooth in-editor Blueprint / C# iteration<br>`-` Shipping native logic hot-updates face heavy platform & compiler limits |
+| **Performance** | `+` One `lua_resume` per frame + batched binary buffer, zero-alloc hot path (CI budget: `< 1 KB/frame` steady state, empty Step P95 `< 0.02 ms`)<br>`-` Async batching introduces **1-frame latency**; unsuitable for tight numeric/physics loops | `+` Low-frequency calls have modest overhead<br>`-` High-frequency per-call crossings trigger reflection lookup & GC churn | `+` Native C++ / Burst offers the highest compute ceiling and zero crossing latency<br>`-` Blueprint VM still carries interpretation overhead |
+| **AI-Assisted Dev** | `+` 100% plain text + `--!strict` + narrow YAML contract + headless unit tests<br>`-` Less public training data for Luau than Lua/C#; supply project protocol & framework docs as context | `+` Abundant public training data<br>`-` Dynamic typing + huge reflection surface increase API hallucination | `+` Massive C# / C++ training corpus<br>`-` Binary visual graphs (Blueprints / StateTrees) are hard for AI to read, edit, and diff |
+
+---
+
+## Why Luau Instead of Standard Lua / LuaJIT?
+
+| Dimension | Luau | Standard Lua (5.1–5.4) | LuaJIT |
+| --- | --- | --- | --- |
+| **Type System** | Built-in gradual typing (`--!strict`) + mature `luau-lsp`, catching typos & type bugs before runtime | Dynamically typed (relies on external annotation tools) | Dynamically typed |
+| **Binary Wire & Vectors** | Native `buffer` & value-type `vector`—zero-allocation wire codecs | No native `buffer` / `vector`; requires userdata boxing or C extensions | Relies on FFI `cdata` with platform caveats |
+| **Sandbox & Determinism** | Built-in `luaL_sandbox` + exposed `Luau.Ast` for static pre-load checks against non-deterministic APIs | Requires custom sandboxing & external static analysis | Same, plus FFI weakens strict sandboxing |
+| **Runtime & Platforms** | Modern cross-platform VM + opt-in Native CodeGen, actively maintained by Roblox (MIT) | Broad portability, lower interpreter throughput | Console / mobile / ARM64 architecture & memory limits; stagnant upstream |
+| **Trade-Offs** | **Much smaller third-party library ecosystem than Lua; no LuaJIT FFI**—native capabilities must be bridged explicitly via C API / protocols | Largest ecosystem, trivial to embed | Effortless C interop via FFI |
 
 ---
 

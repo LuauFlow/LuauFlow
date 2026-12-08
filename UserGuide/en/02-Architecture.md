@@ -110,8 +110,8 @@ The Luau VM is resumed **at most once per logic frame**:
 ### 4.1 64-Bit Handle Encoding
 
 `FLuauFlowHandle` / `lf::Handle` is an 8-byte value type:
-- **High 8 bits (bits 56–63)**: `HostType` (`0 = Invalid`, `1 = Actor`, `2 = Mass`, `3 = Virtual`, `128+ = Custom`).
-- **Low 48 bits (bits 0–47)**: Globally unique logical `EntityId`. When an entity rebinds between Mass and Actor, the low 48 bits remain unchanged while `HostType` and `HostEpoch` update.
+- **High 8 bits (bits 56–63)**: `HostType` (`0 = Invalid`, `1 = Object` [Actor in UE], `2 = ECS` [Mass in UE], `3 = Virtual`, `128+ = Custom`).
+- **Low 48 bits (bits 0–47)**: Globally unique logical `EntityId`. When an entity rebinds between ECS and Object hosts (e.g., UE Mass ↔ Actor), the low 48 bits remain unchanged while `HostType` and `HostEpoch` update.
 - All entity references inside Outbound payloads are resolved by their low 48 bits via `HandleRegistry::ResolveById()`.
 
 ### 4.2 Immutable Tickets & Ghost-Event Rejection

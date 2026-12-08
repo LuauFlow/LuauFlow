@@ -10,7 +10,7 @@
 
 Traditional C++/script integration architectures typically suffer from two structural bottlenecks:
 1. **Cross-boundary call storms**: Each entity crosses the C++/script boundary multiple times per frame to read properties or invoke engine callbacks, quickly saturating FFI, reflection, and GC budgets when scaling to hundreds of Actors or thousands of ECS entities.
-2. **Tight host coupling**: Scripts call engine-specific APIs directly (such as a specific movement component, AnimBP, or networking stack), making logic impossible to reuse across player characters, NPCs, vehicles, Mass ECS crowds, headless servers, or deterministic lockstep simulations.
+2. **Tight host coupling**: Scripts call engine-specific APIs directly (such as a specific movement component, AnimBP, or networking stack), making logic impossible to reuse across player characters, NPCs, vehicles, ECS crowds (such as UE Mass, Unity DOTS, or custom ECS), headless servers, or deterministic lockstep simulations.
 
 LuauFlow resolves both issues through a **bidirectional binary Buffer communication protocol** and a strict **three-layer separation of responsibilities**:
 
@@ -31,7 +31,7 @@ The exact same Luau script can control different unit types and host representat
 | **Engine-Agnostic C++20 Core & C ABI** | `namespace lf` with no exceptions, no RTTI, and zero engine dependencies; includes a flat C ABI (`luauflow/c_api.h`) for C/C++/Rust/C# embedding and synchronous numeric formula calls |
 | **Built-in `--!strict` Behavior Framework** | `@luauflow/hfsm` (declarative HFSM), `@luauflow/scheduler` (pooled coroutines, async actions & reliable reserved terminal delivery), `@luauflow/actions` (generic movement helpers), `@luauflow/presentation` (optional 16-byte POD state mirror) |
 | **Modular UE 5.4–5.8 Plugin Suite** | Required `LuauFlowCore` (including shared Virtual `ULuauFlowScriptBinding` for `UWorldSubsystem` / `UGameplayAbility`) + opt-in host plugins `LuauFlowActor` / `LuauFlowMass` + disabled-by-default extensions `LuauFlowActorGAS` (`UAbilityTask_RunLuauScript`, `ApplyEffectToTarget`, `ULuauFlowGameplayEffectExecutionCalculation`), `LuauFlowMassStandard`, `LuauFlowMassActorBridge` |
-| **Lossless Actor ↔ Mass Rebinding** | Dynamically migrate live entities between Actor and Mass while preserving the 48-bit `EntityId` and blackboard, incrementing `HostEpoch` to filter stale host completions |
+| **Lossless Object ↔ ECS Rebinding** | Dynamically migrate live entities between Object and ECS hosts (e.g., UE Actor ↔ Mass) while preserving the 48-bit `EntityId` and blackboard, incrementing `HostEpoch` to filter stale host completions |
 | **Networking & Bit-Exact Determinism** | Three orthogonal networking dimensions plus an optional deterministic sandbox (AST guard, 53-bit fixed-point math, per-entity Xoshiro256\*\* PRNG, per-frame hash ring, binary replay & desync dump), verified bit-identical over 10,000 frames across Win64 MSVC and Linux GCC |
 | **Full Editor Tooling** | Dependency-graph atomic hot reload (preserving blackboards with rollback on error), Unreal Visual Logger timeline & 3D intent markers, `luau-lsp` type export, VSCode TCP DAP debugging, and `.luauc` bytecode-only packaging |
 
@@ -41,7 +41,7 @@ The exact same Luau script can control different unit types and host representat
 
 - **High-Performance C++ ↔ Luau Scripting Communication Layer**: Replace chatty per-property reflection/FFI bindings with strongly typed, batched binary Buffer protocols for high-frequency gameplay events and commands.
 - **Cross-Unit Behavior Orchestration (Players / NPCs / Vehicles / Abilities / Interactables)**: Write linear, readable player climb/vault flows, NPC patrol/chase, vehicle state machines, ability combos, and world interactions with HFSM + coroutines and iterate live in PIE via atomic hot reload.
-- **Large Crowds / Urban Traffic / Battlefield Units (2,000+ Entities)**: Drive thousands of Mass ECS units with `LuauFlowMass`, promoting nearby units to full Actors (`LuauFlowMassActorBridge`) and demoting distant ones back to Mass.
+- **Large Crowds / Urban Traffic / Battlefield Units (2,000+ Entities)**: Drive thousands of ECS units with LOD promotion/demotion across host representations (for example, using `LuauFlowMass` in UE and promoting nearby units to full Actors via `LuauFlowMassActorBridge`).
 - **Server-Authoritative Multiplayer Logic**: Run the Luau VM exclusively on Dedicated Servers (`LuauFlowEditor` is strictly excluded from Server builds) and replicate compact 16-byte `SyncedState` snapshots.
 - **RTS / Lockstep Multiplayer / Headless C++ Simulations**: Enable `CoreDeterministic` mode and `CoreDeterminism` protocol for bit-exact cross-platform simulation and desync bisecting, or link `LuauFlow` directly via CMake with zero Unreal Engine dependency.
 
@@ -53,7 +53,7 @@ The exact same Luau script can control different unit types and host representat
 | --- | --- |
 | **Core** | The engine-agnostic C++20 runtime, C ABI, built-in Luau framework, and protocol tooling under `LuauFlow/` |
 | **Host** | The engine-side entity carrier (UE Actor, UE Mass Entity, or custom simulation object) |
-| **Handle / EntityId** | 64-bit value handle: upper 8 bits = `HostType` (Actor / Mass / Virtual / Custom), lower 48 bits = stable logical `EntityId` preserved across host rebinding |
+| **Handle / EntityId** | 64-bit value handle: upper 8 bits = `HostType` (Object / ECS / Virtual / Custom — mapped to Actor / Mass / Virtual / Custom in UE), lower 48 bits = stable logical `EntityId` preserved across host rebinding |
 | **Inbound / Outbound** | `Inbound` = Host→Luau event stream; `Outbound` = Luau→Host intent stream |
 | **Step / StepDriver** | Once-per-logic-frame runtime advance; each runtime binds exactly one exclusive `StepDriver` (`DefaultWorldTick`, `MassPhase`, or `ExternalLogicFrame`) |
 | **ActionToken & HostEpoch** | Monotonic per-action token and per-rebind epoch counter that eliminate ghost/stale completion callbacks |
