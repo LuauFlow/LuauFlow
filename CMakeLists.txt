@@ -275,6 +275,9 @@ if(BUILD_TESTING)
         Core.HandleGenerationAndPayload
         Core.GhostTokenAndConcurrentWait
         Core.WatchdogAndErrorIsolation
+        Core.WatchdogPhaseBudgets
+        Core.WatchdogReloadRollback
+        Core.ModuleLoadTiming
         Core.Soak10MinGC
     )
     foreach(test IN LISTS acceptance_tests)

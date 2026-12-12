@@ -59,6 +59,8 @@ RuntimeState Runtime::GetState() const { return m_State; }
 std::uint64_t Runtime::GetRuntimeId() const { return m_RuntimeId; }
 std::uint64_t Runtime::GetLastFrameHash() const { return m_LastFrameHash; }
 const RuntimeStats& Runtime::GetStats() const { return m_Stats; }
+const ModuleLoadTimings& Runtime::GetBootTimings() const { return m_BootTimings; }
+const ModuleLoadTimings& Runtime::GetHotReloadTimings() const { return m_HotReloadTimings; }
 
 bool Runtime::GetFrameHash(std::uint32_t frameIndex, std::uint64_t& outHash) const
 {
@@ -275,6 +277,9 @@ bool Runtime::Boot(const RuntimeConfig& config)
     if (!m_RuntimeId)
         m_RuntimeId = AllocateRuntimeId();
     m_Stats = {};
+    m_BootTimings = {};
+    m_HotReloadTimings = {};
+    m_FirstStepPending = true;
 
     if (m_Config.EnableNumericEval && (m_Config.DeterministicExecution ||
         !m_Config.NumericFormulaSafepointBudget || !m_Config.MaxNumericFormulaSourceBytes))

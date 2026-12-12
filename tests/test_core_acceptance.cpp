@@ -357,6 +357,7 @@ end)
 
     World bootTimeout;
     bootTimeout.Config.WatchdogMs = 50;
+    bootTimeout.Config.BootWatchdogMs = 50;
     bootTimeout.SetEntry(R"lua(
 local function spin()
     while true do end
@@ -366,6 +367,184 @@ while true do pcall(spin) end
     REQUIRE(!bootTimeout.Vm.Boot(bootTimeout.Config));
     REQUIRE(bootTimeout.Vm.GetState() == RuntimeState::Faulted);
     REQUIRE(bootTimeout.Vfs.Log.find("Watchdog exceeded") != std::string::npos);
+}
+
+void WatchdogPhaseBudgets()
+{
+    using namespace std::chrono_literals;
+    World world;
+    world.Config.WatchdogMs = 15;
+    world.Config.FirstStepWatchdogMs = 500;
+    world.SetEntry(R"lua(
+local Step = require("@luauflow/step")
+local LF = require("@luauflow/core")
+Step.onPostStep(function()
+    if LF.frame() == 72 then require("./first") else require("./later") end
+    for i = 1, 100 do assert(i > 0) end
+end)
+)lua");
+    world.Vfs.Scripts["@acceptance/first.luau"] = "return true";
+    world.Vfs.Scripts["@acceptance/later.luau"] = "return true";
+    world.Vfs.DelayOnRead = Entry;
+    world.Vfs.ReadDelay = 70ms;
+    world.Boot();
+    REQUIRE(world.Vm.GetBootTimings().BudgetMs == 2000 && world.Vm.GetBootTimings().ReadMs >= 60);
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        REQUIRE(world.Vm.BeginStep(-1, 72).Status == StepStatus::InvalidArgument);
+        RuntimeTestAccess::SetPhase(world.Vm, RuntimeTestAccess::FramePhase::Ready);
+        REQUIRE(world.Vm.BeginStep(0.01, 72).Status == StepStatus::Busy);
+        RuntimeTestAccess::SetPhase(world.Vm, RuntimeTestAccess::FramePhase::Idle);
+        world.Vfs.DelayOnRead = "@acceptance/first.luau";
+        REQUIRE(world.Vm.Step(0.01, 72).Status == StepStatus::Ok);
+        const std::string_view paths[] = {"@acceptance/first"};
+        HotReloadResult result;
+        REQUIRE(world.Vm.HotReload(paths, result) == HotReloadStatus::Ok);
+        REQUIRE(world.Vm.GetHotReloadTimings().BudgetMs == 1000);
+        world.Vfs.DelayOnRead = "@acceptance/later.luau";
+        REQUIRE(world.Vm.Step(0.01, 73).Status == StepStatus::Faulted);
+        REQUIRE(world.Vfs.Log.find("Phase=Step Budget=15ms") != std::string::npos);
+        if (!attempt)
+            REQUIRE(world.Vm.Reboot());
+    }
+
+    for (const bool globalDisable : {false, true})
+    {
+        World off;
+        off.Config.WatchdogMs = globalDisable ? 0 : 5;
+        off.Config.BootWatchdogMs = off.Config.HotReloadWatchdogMs = globalDisable ? 1 : 0;
+        off.Config.FirstStepWatchdogMs = globalDisable ? 1 : 0;
+        off.Vfs.ReadDelay = 25ms;
+        off.Vfs.DelayOnRead = Entry;
+        off.SetEntry("require('@luauflow/step').onPostStep(function() require('./slow') end)");
+        off.Vfs.Scripts["@acceptance/slow.luau"] = "return true";
+        off.Boot();
+        off.Vfs.DelayOnRead = "@acceptance/slow.luau";
+        off.Step();
+        HotReloadResult result;
+        const std::string_view paths[] = {"@acceptance/slow"};
+        REQUIRE(off.Vm.HotReload(paths, result) == HotReloadStatus::Ok);
+        REQUIRE(!off.Vm.GetBootTimings().BudgetMs && !off.Vm.GetHotReloadTimings().BudgetMs);
+    }
+    World inherited;
+    inherited.Config.WatchdogMs = 20;
+    inherited.SetEntry("require('@luauflow/step').onPostStep(function() while true do end end)");
+    inherited.Boot();
+    REQUIRE(inherited.Vm.Step(0.01, 55).Status == StepStatus::Faulted);
+    REQUIRE(inherited.Vfs.Log.find("Phase=FirstStep Budget=20ms") != std::string::npos);
+}
+
+void WatchdogReloadRollback()
+{
+    World world;
+    world.Config.WatchdogMs = 100;
+    world.Config.HotReloadWatchdogMs = 25;
+    world.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Scheduler = require("@luauflow/scheduler")
+local Wire = require("@luauflow/wire")
+local P = require("@luauflow-gen/CorePresentation.buffer.gen")
+local value = require("./policy")
+local ping = LF.name("Ping")
+local function emit(ctx, token)
+    return P.write_PlayAction(Wire.out, ctx.id, token, 1, 1000)
+end
+HFSM.register(LF.name("Active"), HFSM.define({
+    name="Active", initial="A", blackboard={n=40}, states={A={
+        run=function(ctx) ctx.bb.n += 1; Scheduler.runAction(ctx, emit, nil) end,
+        on={Signal=function(ctx) LF.emitSignal(ctx, ping, ctx.bb.n + value) end},
+    }},
+}))
+)lua");
+    Presentation::RegisterSchema(world.Vm.GetSchemaRegistry());
+    LoadFrameworkScripts(world.Vfs, true);
+    auto& policy = world.Vfs.Scripts["@acceptance/policy.luau"];
+    policy = "return 1";
+    world.Boot();
+    const auto target = world.Spawn("Active");
+    world.Begin(1);
+    const auto ticket = world.Acquire();
+    world.Vm.EndStep();
+    const std::string_view paths[] = {"@acceptance/policy"};
+    for (const bool blockRead : {true, false})
+    {
+        policy = blockRead ? "return 10" : "while true do end";
+        world.Vfs.DelayOnRead = blockRead ? "@acceptance/policy.luau" : "";
+        world.Vfs.ReadDelay = std::chrono::milliseconds(55);
+        HotReloadResult result;
+        REQUIRE(world.Vm.HotReload(paths, result) == HotReloadStatus::Failed);
+        REQUIRE(result.MigratedEntities == 0 && result.ReloadedModules.empty());
+        REQUIRE(result.Diagnostics.front().find("Watchdog exceeded the execution budget Phase=HotReload Budget=25ms") != std::string::npos);
+        REQUIRE(world.Vm.GetHotReloadTimings().TimeoutModule == paths[0]);
+        world.Signal(target, "Ping");
+        world.Begin(1);
+        REQUIRE(Payload<Core::EmitSignal>(FrameReader(world.Vm.GetOutboundView()).Next()).Param == 42);
+        std::vector<EntityDebugSnapshot> snapshots;
+        const std::uint64_t ids[] = {target.GetEntityId()};
+        REQUIRE(world.Vm.GetEntityDebugSnapshots(ids, snapshots) && snapshots.size() == 1);
+        REQUIRE(snapshots[0].ActionToken == ticket.Token && snapshots[0].HostEpoch == ticket.StartEpoch);
+        world.Vm.EndStep();
+    }
+    world.Complete(ticket);
+    world.Step();
+    policy = "return 2";
+    HotReloadResult result;
+    REQUIRE(world.Vm.HotReload(paths, result) == HotReloadStatus::Ok);
+    REQUIRE(!world.Vm.GetHotReloadTimings().TimedOut && world.Vm.GetHotReloadTimings().TimeoutModule.empty());
+}
+
+void ModuleLoadTiming()
+{
+    World world;
+    world.SetEntry("assert(require('./outer') == require('./inner'))");
+    world.Vfs.Scripts["@acceptance/outer.luau"] = "return require('./inner')";
+    world.Vfs.Scripts["@acceptance/inner.luau"] = "return {}";
+    world.Vfs.DelayOnRead = "@acceptance/inner.luau";
+    world.Vfs.ReadDelay = std::chrono::milliseconds(80);
+    world.Config.WatchdogMs = 50;
+    world.Boot();
+    const auto& t = world.Vm.GetBootTimings();
+    REQUIRE(t.ModuleCount == RuntimeTestAccess::ModuleCount(world.Vm));
+    REQUIRE(t.SlowestModule == "@acceptance/inner" && t.SlowestModuleMs >= 70 && t.ReadMs >= 70);
+    REQUIRE(t.CompileMs > 0 && t.ExecuteMs > 0 && t.LoadMs > 0);
+    REQUIRE(t.ReadMs + t.LoadMs + t.CompileMs + t.ExecuteMs + t.CodegenMs <= t.ElapsedMs + 0.001);
+    const auto before = t.ElapsedMs;
+    for (int i = 0; i < 64; ++i)
+        world.Step();
+    const auto allocated = world.Vm.GetStats().AllocatedBytes;
+    for (int i = 0; i < 256; ++i)
+        world.Step();
+    REQUIRE(world.Vm.GetStats().AllocatedBytes == allocated);
+    REQUIRE(t.ElapsedMs == before && world.Vm.GetHotReloadTimings().ModuleCount == 0);
+
+    // Two individually affordable loads share the entry deadline. The final
+    // dependency runs out of time before compiling.
+    World chain;
+    chain.Config.WatchdogMs = 50;
+    chain.Config.BootWatchdogMs = 150;
+    chain.Vfs.Scripts[std::string(Entry)] = "return require('./child')";
+    chain.Vfs.Scripts["@acceptance/child.luau"] = "return require('@luauflow/boot')";
+    chain.Vfs.DelayOnRead = "@acceptance/";
+    chain.Vfs.ReadDelay = std::chrono::milliseconds(90);
+    REQUIRE(!chain.Vm.Boot(chain.Config));
+    REQUIRE(chain.Vm.GetBootTimings().TimeoutModule == "@acceptance/child");
+    REQUIRE(chain.Vm.GetBootTimings().ModuleCount == 2);
+
+    World failed;
+    failed.Config.WatchdogMs = 50;
+    failed.Config.BootWatchdogMs = 30;
+    failed.Vfs.DelayOnRead = Entry;
+    failed.Vfs.ReadDelay = std::chrono::milliseconds(65);
+    failed.SetEntry("");
+    REQUIRE(!failed.Vm.Boot(failed.Config));
+    const auto& timeout = failed.Vm.GetBootTimings();
+    REQUIRE(timeout.TimedOut && timeout.ModuleCount == 1 && timeout.TimeoutModule == "@acceptance/entry");
+    REQUIRE(timeout.ReadMs >= 55 && timeout.SlowestModule == timeout.TimeoutModule);
+    REQUIRE(timeout.CompileMs == 0 && timeout.LoadMs == 0 && timeout.ExecuteMs == 0);
+    REQUIRE(failed.Vfs.Log.find("Phase=Boot Budget=30ms") != std::string::npos);
+    REQUIRE(failed.Vfs.Log.find("SlowestModule=@acceptance/entry") != std::string::npos);
+    REQUIRE(failed.Vm.GetState() == RuntimeState::Faulted && !RuntimeTestAccess::VmState(failed.Vm));
 }
 
 void Soak10MinGC()
@@ -564,6 +743,9 @@ int main(int argc, char** argv)
         {"Core.HandleGenerationAndPayload", HandleGenerationAndPayload},
         {"Core.GhostTokenAndConcurrentWait", GhostTokenAndConcurrentWait},
         {"Core.WatchdogAndErrorIsolation", WatchdogAndErrorIsolation},
+        {"Core.WatchdogPhaseBudgets", WatchdogPhaseBudgets},
+        {"Core.WatchdogReloadRollback", WatchdogReloadRollback},
+        {"Core.ModuleLoadTiming", ModuleLoadTiming},
         {"Core.Soak10MinGC", Soak10MinGC},
     };
     if (argc == 2)

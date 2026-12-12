@@ -11,6 +11,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #ifdef _MSC_VER
 // MSVC's time-zone implementation uses exception handling even in unrelated callers.
@@ -59,6 +60,23 @@ struct HotReloadResult
     std::vector<std::string> Diagnostics;
 };
 
+// Most recent attempt, including failed loads. Module times exclude nested requires.
+struct ModuleLoadTimings
+{
+    double ElapsedMs = 0;
+    double ReadMs = 0;
+    double CompileMs = 0;
+    double LoadMs = 0;
+    double CodegenMs = 0;
+    double ExecuteMs = 0;
+    double SlowestModuleMs = 0;
+    std::uint32_t BudgetMs = 0;
+    std::uint32_t ModuleCount = 0;
+    std::string SlowestModule;
+    std::string TimeoutModule;
+    bool TimedOut = false;
+};
+
 struct EntityDebugSnapshot
 {
     std::uint64_t EntityId = 0;
@@ -93,7 +111,7 @@ struct RuntimeConfig
     std::uint32_t MaxBufferBytes = 16 * 1024 * 1024;
     std::uint32_t MaxVMMemoryMB = 256;
     std::uint32_t GCStepBudgetKB = 64;
-    std::uint32_t WatchdogMs = 50;
+    std::uint32_t WatchdogMs = 50; // Regular frames. Zero disables all wall-clock limits.
     lf::ActionCatalog* ActionCatalog = nullptr;
     BufferAllocationPolicy InboundAllocation{};
     std::uint64_t MatchSeed = 0;
@@ -103,6 +121,9 @@ struct RuntimeConfig
     bool EnableNumericEval = false;
     std::uint32_t NumericFormulaSafepointBudget = DefaultNumericFormulaSafepointBudget;
     std::uint32_t MaxNumericFormulaSourceBytes = DefaultMaxNumericFormulaSourceBytes;
+    std::uint32_t BootWatchdogMs = 2000;
+    std::uint32_t HotReloadWatchdogMs = 1000;
+    std::optional<std::uint32_t> FirstStepWatchdogMs; // Unset inherits WatchdogMs, zero disables only the first frame.
 };
 
 struct RuntimeStats
@@ -114,6 +135,8 @@ struct RuntimeStats
     std::uint64_t GCNanoseconds = 0;
     std::uint64_t OverflowCount = 0;
     std::uint64_t GhostDrops = 0;
+    std::uint32_t FirstStepWatchdogMs = 0;
+    std::uint32_t LastStepWatchdogMs = 0;
 };
 
 // The owning thread drives the VM and all entity mutations. Workers use InboundStaging.
@@ -207,6 +230,8 @@ public:
     LF_API det::CoreDeterministicSim* GetDeterministicSim();
     LF_API const det::CoreDeterministicSim* GetDeterministicSim() const;
     LF_API const RuntimeStats& GetStats() const;
+    LF_API const ModuleLoadTimings& GetBootTimings() const;
+    LF_API const ModuleLoadTimings& GetHotReloadTimings() const;
     LF_API ResolvedHandle CheckHandle(lua_State* state, int index) const;
 
 private:
@@ -238,6 +263,20 @@ private:
         std::set<std::string, std::less<>> Dependencies;
     };
     struct ModuleLoad;
+    enum class WatchdogPhase : std::uint8_t { None, Boot, HotReload, FirstStep, Step };
+    struct Watchdog
+    {
+        WatchdogPhase Phase = WatchdogPhase::None;
+        std::uint32_t BudgetMs = 0;
+        Clock::time_point Started{}, Deadline{}, PausedAt{};
+        lua_State* TimedOutThread = nullptr;
+        bool RecoveryUsed = false;
+        bool Paused = false;
+    };
+    void BeginWatchdog(WatchdogPhase phase);
+    bool LoadExpired(Clock::time_point now);
+    bool EndLoadWatchdog();
+    std::string LoadDiagnostic(const ModuleLoadTimings& timings) const;
     struct Reload;
     struct ReloadCall;
     struct DebugSnapshotCall;
@@ -426,8 +465,11 @@ private:
     std::map<std::string, std::vector<DebugBreakpoint>, std::less<>> m_DebugBreakpoints;
     std::vector<int> m_DebugValueRefs;
     bool m_DebugOutputEnabled = false;
-    bool m_WatchdogActive = false;
+    Watchdog m_Watchdog;
+    bool m_FirstStepPending = true;
+    ModuleLoadTimings m_BootTimings, m_HotReloadTimings;
+    ModuleLoadTimings* m_LoadTimings = nullptr;
+    ModuleLoad* m_TimedLoad = nullptr;
     unsigned m_ModuleLoadDepth = 0;
-    Clock::time_point m_Deadline;
 };
 }

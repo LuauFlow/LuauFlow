@@ -152,6 +152,7 @@ void DebuggerPausedThreadStack()
     World world;
     world.Config.EnableDebugger = true;
     world.Config.WatchdogMs = 1000;
+    world.Config.FirstStepWatchdogMs = 150;
     world.SetEntry(R"lua(
 local LF = require('@luauflow/core')
 local HFSM = require('@luauflow/hfsm')
@@ -238,7 +239,12 @@ return HFSM.define({ name = 'Agent', initial = 'Active', blackboard = { counter 
     REQUIRE(find("helper").Type == "function");
     REQUIRE(world.Vm.BeginStep(world.LogicDt, world.Frame + 1).Status == StepStatus::DebugPaused);
 
+    REQUIRE(RuntimeTestAccess::PausedBudget(world.Vm) == 150);
+    const auto remaining = RuntimeTestAccess::RemainingAtPause(world.Vm);
+    std::this_thread::sleep_for(std::chrono::milliseconds(175));
     REQUIRE(world.Vm.ResumeDebugStep(DebugResumeMode::StepInto).Status == StepStatus::DebugPaused);
+    REQUIRE(RuntimeTestAccess::PausedBudget(world.Vm) == 150);
+    REQUIRE(RuntimeTestAccess::RemainingAtPause(world.Vm) <= remaining);
     paused(line("-- helper"));
     REQUIRE(world.Vm.ResumeDebugStep(DebugResumeMode::StepOut).Status == StepStatus::DebugPaused);
     paused(line("-- return"));

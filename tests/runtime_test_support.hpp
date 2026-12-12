@@ -15,6 +15,14 @@ namespace lf
 {
 struct RuntimeTestAccess
 {
+    static auto RemainingAtPause(const Runtime& runtime)
+    {
+        return runtime.m_Watchdog.Deadline - runtime.m_Watchdog.PausedAt;
+    }
+    static auto PausedBudget(const Runtime& runtime)
+    {
+        return runtime.m_Watchdog.Paused ? runtime.m_Watchdog.BudgetMs : 0u;
+    }
     static std::size_t ModuleCount(const Runtime& runtime) { return runtime.m_Modules.size(); }
     static lua_State* VmState(const Runtime& runtime) { return runtime.m_Lua; }
     static lua_State* FormulaThread(const Runtime& runtime) { return runtime.m_FormulaThread; }
@@ -72,6 +80,8 @@ struct Host
     std::size_t FailAt = (std::numeric_limits<std::size_t>::max)();
     std::size_t RejectSize = (std::numeric_limits<std::size_t>::max)();
     std::string_view FailOnRead;
+    std::string_view DelayOnRead;
+    std::chrono::milliseconds ReadDelay{0};
     std::size_t Bytes = 0;
     unsigned Released = 0;
     unsigned Observed = 0;
@@ -107,6 +117,8 @@ struct Host
         const auto found = host.Scripts.find(path);
         if (found == host.Scripts.end())
             return false;
+        if (!host.DelayOnRead.empty() && std::string_view(path).starts_with(host.DelayOnRead))
+            std::this_thread::sleep_for(host.ReadDelay);
         *bytecode = false;
         *size = found->second.size();
         *data = static_cast<std::uint8_t*>(std::malloc(*size));

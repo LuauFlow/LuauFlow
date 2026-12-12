@@ -37,6 +37,23 @@ Enable only the plugins your project needs (all 3 optional extension plugins def
 
 Generated `*.buffer.gen.hpp` headers use engine-agnostic POD types (`lf::Vec3`, etc.). Include `LuauFlowUEConvert.h` in UE C++ for zero-overhead inline conversion to `FVector`, `FRotator`, and related UE types.
 
+### 2.3 Configuring the watchdog in PIE
+
+Set these optional fields on `FLuauFlowWorldConfig` before `BootWithConfig`. Each budget CVar defaults to `-1` and inherits the World setting. Overrides apply at the next Boot.
+
+| World field | Console variable | Default |
+| --- | --- | --- |
+| `ScriptWatchdogMs` | `luauflow.watchdog.Ms` | 50 ms for regular frames |
+| `BootWatchdogMs` | `luauflow.watchdog.BootMs` | 2000 ms |
+| `HotReloadWatchdogMs` | `luauflow.watchdog.HotReloadMs` | 1000 ms |
+| `FirstStepWatchdogMs` | `luauflow.watchdog.FirstStepMs` | Resolved regular frame budget |
+
+For a large initial Mass spawn, set `Config.FirstStepWatchdogMs = 1000u;` on the project's existing configuration. Later frames retain the regular limit. Inspect `ULuauFlowSubsystem::GetWorldConfig()` after Boot to see the resolved settings.
+
+Shipping and deterministic worlds disable wall-clock timeouts. The deterministic preset requires a zero master setting. An explicit `ScriptWatchdogMs = 0` disables all phases even if a console override is positive. Setting `luauflow.watchdog.Ms 0` also disables all phases. Zero on a phase-specific setting only disables that phase.
+
+Run `luauflow.watchdog.LogTimings 1` before entering PIE to log successful Boot and HotReload timings in the Output Log. Use `0` to turn these summaries off. Failure diagnostics remain available. For `Watchdog exceeded`, check `Phase` and `Budget`. Boot and HotReload diagnostics also report `Elapsed`, `CurrentModule` and `SlowestModule`. See [load timing fields and timeout behavior](./06-Advanced-Topics.md#13-watchdog-budgets-and-load-timings).
+
 ---
 
 ## 3. `LuauFlowActor`: Object / Actor Host Integration

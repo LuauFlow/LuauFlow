@@ -63,6 +63,35 @@ if (lf_runtime_boot(rt) == 0) {
 }
 ```
 
+### 1.3 Watchdog budgets and load timings
+
+A slow cold start and an expensive first batch of entities have separate budgets. Use these `lf::RuntimeConfig` fields to change only the phase that needs more time.
+
+| Phase | Field | Default | What the deadline covers |
+| --- | --- | --- | --- |
+| Boot | `BootWatchdogMs` | 2000 ms | Loading the entry module, its dependencies and the Step coroutine |
+| HotReload | `HotReloadWatchdogMs` | 1000 ms | Candidate loading and transaction preparation through `prepareReload` |
+| FirstStep | `FirstStepWatchdogMs` | Inherits `WatchdogMs` | The first frame that actually runs after Boot or Reboot |
+| Step | `WatchdogMs` | 50 ms | Each subsequent logical frame |
+
+`WatchdogMs = 0` disables all wall-clock limits. With a positive master setting, zero on any other field disables just that phase. Leave `FirstStepWatchdogMs` unset to inherit. Deterministic execution uses its instruction budget, and synchronous numeric evaluation has a separate safepoint budget.
+
+One deadline spans the entire recursive `require` chain. Luau checks it at VM safepoints and the loader checks it between native operations and before accepting a load. A blocking native call must return before the loader can react. A Boot timeout leaves the runtime `Faulted`. A timed-out reload aborts before commit, preserving the live modules, blackboards and pending actions. Commit and rollback run outside the preparation deadline.
+
+The host's frame index does not determine FirstStep. Rejected calls leave the first frame available, hot reload does not renew it, and debugger pauses preserve the remaining time. The scheduler gets one bounded recovery window to isolate a timed-out child coroutine. A timeout in the main Step coroutine faults the runtime.
+
+**C hosts.** `LfRuntimeConfigC` keeps its existing layout and `WatchdogMs` field. To allow a 1000 ms first frame, call the following on the owner thread after creating `rt` and before `lf_runtime_boot`.
+
+```c
+int32_t status = lf_runtime_configure_watchdogs(rt, 2000, 1000, 1000);
+```
+
+Arguments are Boot, HotReload and FirstStep in milliseconds. The call returns `0` on success or `-1` on rejection. It also accepts a faulted runtime. Calls during another runtime operation are rejected. Omit the call to use all three defaults.
+
+**C++ diagnostics.** Read `Runtime::GetBootTimings()` and `Runtime::GetHotReloadTimings()` for the latest `ModuleLoadTimings` snapshots, including failed loads. `BudgetMs` and `ElapsedMs` cover the phase. `ReadMs`, `CompileMs`, `LoadMs`, `CodegenMs` and `ExecuteMs` measure module work exclusively, subtracting nested dependencies from their parent. Phase overhead can make the total larger than the sum. Cached imports do not increase `ModuleCount`.
+
+When `TimedOut` is true, `TimeoutModule` identifies the module active at detection, if any. Use `SlowestModule` and `SlowestModuleMs` to find the most expensive module. Check `HotReloadResult::Diagnostics` for reload failures and `Runtime::GetStats()` for the effective `FirstStepWatchdogMs` and `LastStepWatchdogMs`.
+
 ---
 
 ## 2. Networking & Cross-Platform Determinism

@@ -80,6 +80,8 @@ LF_C_API int32_t lf_runtime_register_script_root(LfRuntime* rt, const char* alia
 /* Return nonzero only when the exact source satisfies the deterministic AST policy. */
 LF_C_API int32_t lf_runtime_register_deterministic_script_validator(LfRuntime* rt,
     LfDeterministicScriptValidatorFn validator, void* userData);
+/* Before boot or after a fault. Zero disables that phase. WatchdogMs=0 disables all phases. */
+LF_C_API int32_t lf_runtime_configure_watchdogs(LfRuntime* rt, uint32_t bootMs, uint32_t hotReloadMs, uint32_t firstStepMs);
 /* Configure before Boot. A zero budget disables the deterministic interrupt limit. */
 LF_C_API int32_t lf_runtime_configure_determinism(LfRuntime* rt, uint64_t matchSeed, uint64_t maxInstructions);
 LF_C_API int32_t lf_runtime_register_deterministic_manifest(LfRuntime* rt, const char* manifestText, size_t size);

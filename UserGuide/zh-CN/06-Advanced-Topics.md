@@ -63,6 +63,35 @@ if (lf_runtime_boot(rt) == 0) {
 }
 ```
 
+### 1.3 分阶段 Watchdog 与加载耗时
+
+脚本冷启动和首批实体激活各有独立预算。可以通过 `lf::RuntimeConfig` 单独调整耗时较长的阶段。
+
+| 阶段 | 字段 | 默认值 | 计时范围 |
+| --- | --- | --- | --- |
+| Boot | `BootWatchdogMs` | 2000 ms | 从加载入口模块及其依赖到创建 Step 协程 |
+| HotReload | `HotReloadWatchdogMs` | 1000 ms | 从开始候选事务到 `prepareReload` 完成 |
+| FirstStep | `FirstStepWatchdogMs` | 继承 `WatchdogMs` | Boot 或 Reboot 后实际执行的首个逻辑帧 |
+| Step | `WatchdogMs` | 50 ms | 后续每个逻辑帧 |
+
+`WatchdogMs = 0` 会关闭所有阶段的墙钟超时保护。主开关为正值时，其他字段设为零只关闭对应阶段。`FirstStepWatchdogMs` 留空时继承常规帧预算。确定性执行使用指令预算，同步数值求值使用独立的安全点预算。
+
+整条递归 `require` 链共享一个截止时间。Luau 在 VM 安全点检查超时，加载器还会在原生操作之间和接受加载结果前检查。阻塞中的原生调用必须先返回，加载器才能处理超时。Boot 超时后 Runtime 进入 `Faulted`。热重载超时会在提交前中止候选事务，保留原模块、黑板和在途动作。提交与回滚都在准备阶段的计时范围之外执行。
+
+首帧资格与宿主传入的帧号无关。被拒绝的调用不消耗首帧资格，热重载不重置资格，调试器暂停期间保留剩余时间。子协程超时后，调度器有一次受限的恢复窗口用于隔离出错实体。主 Step 协程超时会使 Runtime 进入 `Faulted`。
+
+**C 接入。** `LfRuntimeConfigC` 保持原有布局和 `WatchdogMs` 字段。若需给首帧 1000 ms，可在所有者线程创建 `rt` 后、调用 `lf_runtime_boot` 前执行以下配置。
+
+```c
+int32_t status = lf_runtime_configure_watchdogs(rt, 2000, 1000, 1000);
+```
+
+后三个参数依次设置 Boot、HotReload 和 FirstStep 的毫秒预算。成功返回 `0`，拒绝返回 `-1`。处于 `Faulted` 时也可重新配置，运行中或重入时会拒绝。省略调用即可沿用三个阶段的默认值。
+
+**C++ 诊断。** `Runtime::GetBootTimings()` 和 `Runtime::GetHotReloadTimings()` 返回最近一次加载的 `ModuleLoadTimings` 快照，失败时也可读取。`BudgetMs` 和 `ElapsedMs` 对应整个阶段。`ReadMs`、`CompileMs`、`LoadMs`、`CodegenMs`、`ExecuteMs` 依次记录文件读取、源码编译、字节码加载与线程准备、原生代码生成、模块顶层执行的独占耗时。父模块会扣除嵌套依赖的耗时。阶段总耗时还包含其他开销，可能大于各项之和。命中缓存的导入不重复计入 `ModuleCount`。
+
+`TimedOut` 为真时，`TimeoutModule` 记录检测到超时时正在处理的模块，当前没有活动模块时留空。定位耗时最高的模块请看 `SlowestModule` 和 `SlowestModuleMs`。重载失败详情见 `HotReloadResult::Diagnostics`。`Runtime::GetStats()` 中的 `FirstStepWatchdogMs` 和 `LastStepWatchdogMs` 分别记录首帧和最近一帧实际使用的预算。
+
 ---
 
 ## 2. 联机模式与跨平台确定性锁步

@@ -106,7 +106,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 | 03 | [快速开始](./UserGuide/zh-CN/03-Getting-Started.md) | 独立 Core 构建、UE 插件接入、自定义 Buffer 协议与代码生成、最小守卫巡逻示例 |
 | 04 | [Luau 脚本编写](./UserGuide/zh-CN/04-Luau-Scripting.md) | HFSM 状态机、协程调度器、动作封装、可选表现镜像与零 GC 最佳实践 |
 | 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、共享 Virtual `ScriptBinding`、`LuauFlowActor`、GAS（`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑 |
-| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入与同步数值求值、联机与确定性锁步回放、编辑器工具链与混合 `.luauc` 打包 |
+| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入、同步数值求值、分阶段 Watchdog 与加载耗时、联机与确定性锁步回放、编辑器工具链与混合 `.luauc` 打包 |
 
 ---
 

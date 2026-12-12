@@ -18,15 +18,6 @@ namespace
 {
 bool OwnsLiveFrameworkState(std::string_view path);
 
-struct WatchdogRecovery
-{
-    const Runtime* Owner;
-    lua_State* TimedOutThread = nullptr;
-    bool WindowUsed = false;
-};
-
-thread_local WatchdogRecovery* ActiveWatchdogRecovery = nullptr;
-
 bool ReadUInt(lua_State* state, int index, double limit, double& value)
 {
     if (lua_type(state, index) != LUA_TNUMBER)
@@ -293,6 +284,35 @@ struct Runtime::ModuleLoad
     std::size_t Size = 0;
     char* Compiled = nullptr;
     bool Native = false;
+
+    using Bucket = double ModuleLoadTimings::*;
+    Bucket Current = nullptr;
+    Clock::time_point Last{};
+    double SelfMs = 0;
+
+    // All records live on LoadModule's stack outside the protected Luau calls.
+    // A nested require suspends its parent until this record is finalized.
+    void Switch(Bucket next, Clock::time_point now)
+    {
+        if (Current)
+        {
+            const double elapsed = std::chrono::duration<double, std::milli>(now - Last).count();
+            Owner.m_LoadTimings->*Current += elapsed;
+            SelfMs += elapsed;
+        }
+        Last = now;
+        Current = next;
+    }
+
+    // A native call cannot be preempted. Check before starting the next one.
+    bool BeginPart(Bucket next)
+    {
+        if (!Owner.m_LoadTimings)
+            return true;
+        const auto now = Clock::now();
+        Switch(next, now);
+        return !Owner.LoadExpired(now);
+    }
 };
 
 struct Runtime::Reload
@@ -358,6 +378,80 @@ void Runtime::Panic(lua_State* state, int)
     FromVm(state).Log(LogLevel::Fatal, ErrorText(state));
 }
 
+void Runtime::BeginWatchdog(WatchdogPhase phase)
+{
+    m_Watchdog = {};
+    auto& timer = m_Watchdog;
+    timer.Phase = phase;
+    switch (phase)
+    {
+    case WatchdogPhase::Boot:
+        m_LoadTimings = &m_BootTimings;
+        timer.BudgetMs = m_Config.BootWatchdogMs;
+        break;
+    case WatchdogPhase::HotReload:
+        m_LoadTimings = &m_HotReloadTimings;
+        timer.BudgetMs = m_Config.HotReloadWatchdogMs;
+        break;
+    case WatchdogPhase::FirstStep:
+        timer.BudgetMs = m_Config.FirstStepWatchdogMs.value_or(m_Config.WatchdogMs);
+        break;
+    case WatchdogPhase::Step:
+        timer.BudgetMs = m_Config.WatchdogMs;
+        break;
+    case WatchdogPhase::None:
+        return;
+    }
+    if (m_Config.DeterministicExecution || !m_Config.WatchdogMs)
+        timer.BudgetMs = 0;
+    if (m_LoadTimings)
+        m_LoadTimings->BudgetMs = timer.BudgetMs;
+    if (m_LoadTimings || timer.BudgetMs)
+    {
+        timer.Started = Clock::now();
+        timer.Deadline = timer.Started + std::chrono::milliseconds(timer.BudgetMs);
+    }
+}
+
+bool Runtime::LoadExpired(Clock::time_point now)
+{
+    if (!m_Watchdog.BudgetMs || now < m_Watchdog.Deadline)
+        return false;
+    if (!m_LoadTimings->TimedOut)
+    {
+        m_LoadTimings->TimedOut = true;
+        if (m_TimedLoad)
+            m_LoadTimings->TimeoutModule = m_TimedLoad->Script.Path;
+    }
+    return true;
+}
+
+bool Runtime::EndLoadWatchdog()
+{
+    const auto now = Clock::now();
+    m_LoadTimings->ElapsedMs = std::chrono::duration<double, std::milli>(now - m_Watchdog.Started).count();
+    LoadExpired(now); // The last native call may have returned without another VM safepoint.
+    const bool ok = !m_LoadTimings->TimedOut;
+    m_LoadTimings = nullptr;
+    m_Watchdog = {};
+    return ok;
+}
+
+std::string Runtime::LoadDiagnostic(const ModuleLoadTimings& timings) const
+{
+    const auto& t = timings;
+    char fields[512];
+    std::snprintf(fields, sizeof(fields),
+        "%s Phase=%s Budget=%ums Elapsed=%.3fms Modules=%u Read=%.3fms Compile=%.3fms "
+        "Load=%.3fms Codegen=%.3fms Execute=%.3fms SlowestModuleMs=%.3f",
+        t.TimedOut ? "LuauFlow Watchdog exceeded the execution budget" : "LuauFlow module loading failed",
+        &t == &m_BootTimings ? "Boot" : "HotReload", t.BudgetMs, t.ElapsedMs, t.ModuleCount,
+        t.ReadMs, t.CompileMs, t.LoadMs, t.CodegenMs, t.ExecuteMs, t.SlowestModuleMs);
+    return std::string(fields) + " Entry=" + m_EntryModule + " CurrentModule=" +
+        (t.TimeoutModule.empty() ? "<none>" : t.TimeoutModule) + " SlowestModule=" +
+        (t.SlowestModule.empty() ? "<none>" : t.SlowestModule);
+}
+
 void Runtime::Interrupt(lua_State* state, int gc)
 {
     auto& runtime = FromVm(state);
@@ -385,24 +479,29 @@ void Runtime::Interrupt(lua_State* state, int gc)
         ++runtime.m_DeterministicInterrupts;
         return;
     }
-    if (!runtime.m_WatchdogActive)
+    auto& timer = runtime.m_Watchdog;
+    if (!timer.BudgetMs || timer.Paused)
         return;
 
-    auto* recovery = ActiveWatchdogRecovery;
-    if (recovery && recovery->Owner != &runtime)
-        recovery = nullptr;
     const auto now = Clock::now();
-    if (now >= runtime.m_Deadline || (recovery && recovery->TimedOutThread == state))
+    if (now >= timer.Deadline || timer.TimedOutThread == state)
     {
-        if (recovery && !recovery->WindowUsed && state != runtime.m_StepThread)
+        if (runtime.m_LoadTimings)
         {
-            // Give the StepThread one bounded window to isolate the child.
-            // The same child stays over budget if it catches the error.
-            recovery->TimedOutThread = state;
-            recovery->WindowUsed = true;
-            runtime.m_Deadline = now + std::chrono::milliseconds(runtime.m_Config.WatchdogMs);
+            runtime.LoadExpired(now);
+            luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
         }
-        luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
+        if (!timer.RecoveryUsed && state != runtime.m_StepThread)
+        {
+            // One bounded window for the scheduler to isolate a failing child.
+            timer.TimedOutThread = state;
+            timer.RecoveryUsed = true;
+            timer.Deadline = now + std::chrono::milliseconds(timer.BudgetMs);
+        }
+        char diagnostic[128];
+        std::snprintf(diagnostic, sizeof(diagnostic), "LuauFlow Watchdog exceeded the execution budget Phase=%s Budget=%ums",
+            timer.Phase == WatchdogPhase::FirstStep ? "FirstStep" : "Step", timer.BudgetMs);
+        luaL_error(state, "%s", diagnostic);
     }
 }
 
@@ -461,17 +560,17 @@ bool Runtime::BootVm()
         Log(LogLevel::Error, "Luau frame buffer allocation failed");
         return false;
     }
-    if (!m_Config.DeterministicExecution && m_Config.WatchdogMs > 0)
-    {
-        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
-        m_WatchdogActive = true;
-    }
+    BeginWatchdog(WatchdogPhase::Boot);
     const bool ready = ProtectedCall(m_Lua, LoadEntry, this) == LUA_OK &&
         ProtectedCall(m_Lua, CreateStepThread, this) == LUA_OK;
-    m_WatchdogActive = false;
+    const bool withinBudget = EndLoadWatchdog();
+    // Compiler, VFS and VM errors already have error-level diagnostics. A
+    // deadline crossed in native code may only be reported by this check.
+    if (!ready || !withinBudget || m_DeterministicBudgetExceeded)
+        Log(withinBudget ? LogLevel::Info : LogLevel::Error, LoadDiagnostic(m_BootTimings).c_str());
     if (m_DeterministicBudgetExceeded)
         Log(LogLevel::Error, "LuauFlow deterministic instruction budget exceeded during Boot");
-    return ready && !m_DeterministicBudgetExceeded;
+    return ready && withinBudget && !m_DeterministicBudgetExceeded;
 }
 
 void Runtime::SetupVm(lua_State* state, void* context)
@@ -502,9 +601,8 @@ void Runtime::SetupVm(lua_State* state, void* context)
         callbacks->interrupt = Interrupt;
         callbacks->userthread = [](lua_State* parent, lua_State* child) {
             // GC can recycle the child's address before the StepThread yields.
-            auto* recovery = ActiveWatchdogRecovery;
-            if (!parent && recovery && recovery->TimedOutThread == child)
-                recovery->TimedOutThread = nullptr;
+            if (!parent && FromVm(child).m_Watchdog.TimedOutThread == child)
+                FromVm(child).m_Watchdog.TimedOutThread = nullptr;
         };
     }
 }
@@ -521,7 +619,10 @@ void Runtime::CloseVm()
         formula.Reference = LUA_NOREF;
     m_TrampolineRef = m_GlobalsRef = m_EntryRef = m_StepThreadRef = LUA_NOREF;
     m_Modules.clear();
-    m_Codegen = m_WatchdogActive = false;
+    m_Codegen = false;
+    m_Watchdog = {};
+    m_LoadTimings = nullptr;
+    m_TimedLoad = nullptr;
     m_DebugOutputEnabled = false;
 }
 
@@ -684,11 +785,15 @@ bool Runtime::ReadModule(ModuleLoad& load)
     bool bytecode = !m_Reload;
     auto virtualPath = load.Script.Path + (bytecode ? ".luauc" : ".luau");
     auto read = ReadScriptFile(virtualPath, bytecode, load.Bytes, load.Size);
+    if (m_LoadTimings && LoadExpired(Clock::now()))
+        return false;
     if (read == FileStatus::Missing && !m_Reload && !m_Config.BytecodeOnly)
     {
         bytecode = false;
         virtualPath = load.Script.Path + ".luau";
         read = ReadScriptFile(virtualPath, bytecode, load.Bytes, load.Size);
+        if (m_LoadTimings && LoadExpired(Clock::now()))
+            return false;
     }
     if (read != FileStatus::Found || (m_Reload && bytecode))
     {
@@ -738,6 +843,8 @@ bool Runtime::ReadModule(ModuleLoad& load)
     }
     load.Native = !deterministic &&
         (source.starts_with("--!native") || source.find("\n--!native") != std::string_view::npos);
+    if (!load.BeginPart(&ModuleLoadTimings::CompileMs))
+        return false;
     const auto status = deterministic
         ? luauflow_compile_deterministic_safe(source.data(), source.size(), &load.Compiled, &load.Size)
         : [&] {
@@ -776,8 +883,19 @@ bool Runtime::LoadModule(lua_State* caller, Module& module)
         return false;
     }
     ModuleLoad load{*this, module};
+    auto* parent = m_TimedLoad;
+    const auto suspended = parent ? parent->Current : nullptr;
+    if (m_LoadTimings)
+    {
+        const auto now = Clock::now();
+        if (parent)
+            parent->Switch(nullptr, now);
+        m_TimedLoad = &load;
+        ++m_LoadTimings->ModuleCount;
+        load.Switch(&ModuleLoadTimings::ReadMs, now);
+    }
     bool loaded = false;
-    if (ReadModule(load))
+    if (ReadModule(load) && load.BeginPart(&ModuleLoadTimings::LoadMs))
     {
         module.Loading = true;
         ++m_ModuleLoadDepth;
@@ -790,10 +908,25 @@ bool Runtime::LoadModule(lua_State* caller, Module& module)
     }
     else
         Log(LogLevel::Error, module.Path.c_str());
-    if (!loaded)
-        ReleaseModuleReferences(module);
     luauflow_free_buffer(load.Compiled);
     std::free(load.Bytes);
+    if (m_LoadTimings)
+    {
+        const auto now = Clock::now();
+        load.Switch(nullptr, now);
+        if (LoadExpired(now))
+            loaded = false;
+        if (load.SelfMs > m_LoadTimings->SlowestModuleMs || m_LoadTimings->SlowestModule.empty())
+        {
+            m_LoadTimings->SlowestModule = module.Path;
+            m_LoadTimings->SlowestModuleMs = load.SelfMs;
+        }
+        m_TimedLoad = parent;
+        if (parent)
+            parent->Switch(suspended, now);
+    }
+    if (!loaded)
+        ReleaseModuleReferences(module);
     if (m_Reload && loaded && !module.Rejected)
         m_Reload->LoadOrder.push_back(module.Path);
     return loaded;
@@ -828,10 +961,18 @@ void Runtime::ExecuteModule(lua_State* state, void* context)
         if (load.Owner.m_DebuggerAttached && !load.Owner.m_Reload)
             load.Owner.ApplyDebugBreakpoints(state, load.Script, -1, true);
     }
-    if (load.Native && load.Owner.m_Codegen && !load.Owner.m_DebuggerAttached &&
-        luauflow_codegen_compile_safe(state, -1) != LUAUFLOW_THIRDPARTY_OK)
-        load.Owner.Log(LogLevel::Warning, "Luau CodeGen compilation failed");
+    if (load.Native && load.Owner.m_Codegen && !load.Owner.m_DebuggerAttached)
+    {
+        if (!load.BeginPart(&ModuleLoadTimings::CodegenMs))
+            luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
+        if (luauflow_codegen_compile_safe(state, -1) != LUAUFLOW_THIRDPARTY_OK)
+            load.Owner.Log(LogLevel::Warning, "Luau CodeGen compilation failed");
+    }
+    if (!load.BeginPart(&ModuleLoadTimings::ExecuteMs))
+        luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
     lua_call(state, 0, 1);
+    if (!load.BeginPart(&ModuleLoadTimings::LoadMs))
+        luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
     if (lua_isnil(state, -1))
         luaL_error(state, "Module must return a non-nil value");
     if (load.Owner.m_Reload && load.Script.Path.ends_with(".buffer.gen"))
@@ -1033,6 +1174,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         return finish(HotReloadStatus::DisabledInDeterministic);
     }
 
+    m_HotReloadTimings = {};
     std::set<std::string, std::less<>> changed;
     for (const auto request : changedModules)
     {
@@ -1061,9 +1203,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     Reload reload{m_Names->CreateCandidate(), result, {}, {}, {}};
     m_Reload = &reload;
     m_Phase = FramePhase::Ending;
-    m_WatchdogActive = !m_Config.DeterministicExecution && m_Config.WatchdogMs > 0;
-    if (m_WatchdogActive)
-        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
+    BeginWatchdog(WatchdogPhase::HotReload);
     ReloadCall hook{*this, "beginReload"};
     const auto invoke = [&] { return ProtectedCall(m_Lua, CallReloadHook, &hook, &reload.Error) == LUA_OK; };
     reload.Failed = !invoke();
@@ -1106,7 +1246,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         reload.Failed = !invoke();
         hook.Prepare = false;
     }
-    m_WatchdogActive = false;
+    // Never interrupt the commit/abort hooks after the transaction decision.
+    if (!EndLoadWatchdog())
+        reload.Failed = true;
     const bool committing = !reload.Failed && !reload.LoadOrder.empty();
     hook.Hook = committing ? "commitReload" : "abortReload";
     if (!invoke())
@@ -1162,7 +1304,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     if (reload.Failed)
     {
         result.MigratedEntities = 0;
-        result.Diagnostics.push_back(reload.Error.empty() ? "Hot reload failed" : std::move(reload.Error));
+        result.Diagnostics.push_back(LoadDiagnostic(m_HotReloadTimings));
+        if (!reload.Error.empty())
+            result.Diagnostics.push_back(std::move(reload.Error));
     }
     return finish(reload.Failed ? HotReloadStatus::Failed : HotReloadStatus::Ok);
 }
@@ -1605,20 +1749,36 @@ StepResult Runtime::DiscardFrame()
 StepResult Runtime::ResumeFrame(int argumentCount)
 {
     auto* thread = m_StepThread;
-    WatchdogRecovery recovery{this};
-    auto* previousRecovery = ActiveWatchdogRecovery;
-    if (!m_Config.DeterministicExecution && m_Config.WatchdogMs > 0)
+    if (m_Watchdog.Paused)
     {
-        m_Deadline = Clock::now() + std::chrono::milliseconds(m_Config.WatchdogMs);
-        m_WatchdogActive = true;
-        ActiveWatchdogRecovery = &recovery;
+        if (m_Watchdog.BudgetMs)
+        {
+            const auto paused = Clock::now() - m_Watchdog.PausedAt;
+            m_Watchdog.Started += paused;
+            m_Watchdog.Deadline += paused;
+        }
+        m_Watchdog.Paused = false;
+    }
+    else
+    {
+        BeginWatchdog(m_FirstStepPending ? WatchdogPhase::FirstStep : WatchdogPhase::Step);
+        if (m_FirstStepPending)
+            m_Stats.FirstStepWatchdogMs = m_Watchdog.BudgetMs;
+        m_Stats.LastStepWatchdogMs = m_Watchdog.BudgetMs;
+        m_FirstStepPending = false;
     }
     const int resumeStatus = m_DebuggerAttached || m_PausedThreads.Count != 0
         ? ResumeDebugThreads(argumentCount) : lua_resume(thread, nullptr, argumentCount);
-    ActiveWatchdogRecovery = previousRecovery;
-    m_WatchdogActive = false;
     if (m_DeterministicBudgetExceeded)
         Fault("LuauFlow deterministic instruction budget exceeded");
+    if (resumeStatus == LUA_BREAK && m_State != RuntimeState::Faulted)
+    {
+        m_Watchdog.Paused = true;
+        if (m_Watchdog.BudgetMs)
+            m_Watchdog.PausedAt = Clock::now();
+    }
+    else
+        m_Watchdog = {};
     if (m_State == RuntimeState::Faulted)
         return DiscardFrame();
     if (resumeStatus == LUA_BREAK)

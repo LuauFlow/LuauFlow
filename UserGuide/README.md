@@ -16,7 +16,7 @@ Choose your language / 选择语言：
 | 03 | [Getting Started](./en/03-Getting-Started.md) | [快速开始](./zh-CN/03-Getting-Started.md) | Core build, UE plugin setup, `schema: 1` Buffer protocols (`struct`/`oneof`/`repeated`/`map`), minimal Guard example / 独立 Core 构建、UE 接入、`schema: 1` Buffer 协议与代码生成、最小守卫示例 |
 | 04 | [Luau Scripting](./en/04-Luau-Scripting.md) | [Luau 脚本编写](./zh-CN/04-Luau-Scripting.md) | HFSM, Coroutine Scheduler, reliable terminal delivery, numeric formula rules, zero-GC practices / HFSM、协程调度器、终态可靠交付、数值公式编写与零 GC 规范 |
 | 05 | [Unreal Engine Integration](./en/05-UE-Integration.md) | [Unreal Engine 接入](./zh-CN/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask`/`ApplyEffectToTarget`/`ExecutionCalculation`), `LuauFlowMass`, Rebind / UE 插件套件、共享 Virtual 绑定、GAS 全套接入、Mass 与重绑交接 |
-| 06 | [Advanced Topics](./en/06-Advanced-Topics.md) | [高级主题](./zh-CN/06-Advanced-Topics.md) | C/C++ embedding & sync numeric eval, networking & determinism, Editor tooling & mixed `.luauc` packaging / C/C++ 嵌入与同步数值求值、联机与确定性回放、编辑器工具链与混合打包 |
+| 06 | [Advanced Topics](./en/06-Advanced-Topics.md) | [高级主题](./zh-CN/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & determinism, Editor tooling & mixed `.luauc` packaging / C/C++ 嵌入、同步数值求值、分阶段 Watchdog 与加载耗时、联机与确定性回放、编辑器工具链与混合打包 |
 
 ---
 

@@ -568,8 +568,7 @@ return boot
     LfRuntimeConfigC config;
     lf_runtime_config_init(&config);
     config.EnableNativeCodegen = 0;
-    // The CTest timeout bounds this smoke test independently of debug VM speed.
-    config.WatchdogMs = 0;
+    config.WatchdogMs = 1000;
     config.EntryModule = "@acceptance/entry";
     config.UserData = &host;
     config.ReadScript = [](void* context, const char* path, std::uint8_t** data, std::size_t* size,
@@ -582,7 +581,15 @@ return boot
     auto* runtime = lf_runtime_create(&config);
     REQUIRE(runtime && lf_runtime_register_script_root(runtime, "acceptance", ".") == 0);
     REQUIRE(lf_runtime_register_core_schemas(runtime, LF_CORE_SCHEMA_REALTIME) == 0);
+    static_assert(sizeof(void*) != 8 || (sizeof(LfRuntimeConfigC) == 80 && offsetof(LfRuntimeConfigC, WatchdogMs) == 68));
+    REQUIRE(lf_runtime_configure_watchdogs(nullptr, 1, 1, 1) == -1);
+    host.DelayOnRead = Entry;
+    host.ReadDelay = std::chrono::milliseconds(40);
+    REQUIRE(lf_runtime_configure_watchdogs(runtime, 10, 1, 1) == 0);
+    REQUIRE(lf_runtime_boot(runtime) == -1);
+    REQUIRE(lf_runtime_configure_watchdogs(runtime, 0, 1000, 1000) == 0);
     REQUIRE(lf_runtime_boot(runtime) == 0);
+    REQUIRE(lf_runtime_configure_watchdogs(runtime, 1, 1, 1) == -1);
     const auto name = lf_intern_name(runtime, "CAbi");
     REQUIRE(name != 0);
     const auto entity = lf_entity_create(runtime, 1, name, 0, 0);

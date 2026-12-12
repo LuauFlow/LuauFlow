@@ -12,6 +12,8 @@
 struct LfRuntime
 {
     LfRuntimeConfigC Config{};
+    struct WatchdogOverrides { uint32_t Boot, HotReload, FirstStep; };
+    std::optional<WatchdogOverrides> Watchdogs;
     std::string EntryModule;
     LfVfsFreeFn ReleaseScript = nullptr;
     LfDeterministicScriptValidatorFn ValidateScript = nullptr;
@@ -100,6 +102,15 @@ int32_t lf_runtime_register_deterministic_script_validator(LfRuntime* rt, LfDete
     return 0;
 }
 
+int32_t lf_runtime_configure_watchdogs(LfRuntime* rt, uint32_t bootMs, uint32_t hotReloadMs, uint32_t firstStepMs)
+{
+    if (!rt || rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0 ||
+        (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized && rt->Runtime.GetState() != lf::RuntimeState::Faulted))
+        return -1;
+    rt->Watchdogs = LfRuntime::WatchdogOverrides{bootMs, hotReloadMs, firstStepMs};
+    return 0;
+}
+
 int32_t lf_runtime_configure_determinism(LfRuntime* rt, uint64_t matchSeed, uint64_t maxInstructions)
 {
     if (!rt || rt->CallDepth != 0 || (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized &&
@@ -151,6 +162,12 @@ int32_t lf_runtime_boot(LfRuntime* rt)
     config.MaxVMMemoryMB = c.MaxVMMemoryMB;
     config.GCStepBudgetKB = c.GCStepBudgetKB;
     config.WatchdogMs = c.WatchdogMs;
+    if (rt->Watchdogs)
+    {
+        config.BootWatchdogMs = rt->Watchdogs->Boot;
+        config.HotReloadWatchdogMs = rt->Watchdogs->HotReload;
+        config.FirstStepWatchdogMs = rt->Watchdogs->FirstStep;
+    }
     config.EnableNativeCodegen = c.EnableNativeCodegen != 0;
     config.DeterministicExecution = c.DeterministicExecution != 0;
     config.MatchSeed = rt->MatchSeed;

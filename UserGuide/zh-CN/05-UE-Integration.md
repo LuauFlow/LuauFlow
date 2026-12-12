@@ -37,6 +37,23 @@
 
 通用核心生成的 `*.buffer.gen.hpp` 使用引擎无关的 `lf::Vec3` 等 POD 类型。在 UE C++ 中包含 `LuauFlowUEConvert.h` 即可零开销内联转换为 `FVector`、`FRotator` 等 UE 类型。
 
+### 2.3 在 PIE 中配置 Watchdog
+
+调用 `BootWithConfig` 之前，可按需设置 `FLuauFlowWorldConfig` 中的以下字段。预算类控制台变量默认均为 `-1`，表示继承 World 配置。修改预算在下一次 Boot 生效。
+
+| World 字段 | 控制台变量 | 默认值 |
+| --- | --- | --- |
+| `ScriptWatchdogMs` | `luauflow.watchdog.Ms` | 常规帧 50 ms |
+| `BootWatchdogMs` | `luauflow.watchdog.BootMs` | 2000 ms |
+| `HotReloadWatchdogMs` | `luauflow.watchdog.HotReloadMs` | 1000 ms |
+| `FirstStepWatchdogMs` | `luauflow.watchdog.FirstStepMs` | 继承最终生效的常规帧预算 |
+
+若 Mass 在首帧集中激活大量实体，可在现有配置上设置 `Config.FirstStepWatchdogMs = 1000u;`。后续帧沿用常规预算。启动后通过 `ULuauFlowSubsystem::GetWorldConfig()` 查看生效值。
+
+Shipping 与确定性 World 关闭全部墙钟保护。确定性预设要求主开关为零。World 显式设置 `ScriptWatchdogMs = 0` 后，正值控制台覆写无法重新开启保护。`luauflow.watchdog.Ms 0` 同样全局禁用。单独将某个阶段的预算设为零只关闭该阶段。
+
+进入 PIE 前执行 `luauflow.watchdog.LogTimings 1`，即可在输出日志查看成功启动和热重载的耗时。设为 `0` 关闭成功摘要，失败诊断始终保留。遇到 `Watchdog exceeded` 时，先看 `Phase` 和 `Budget`。Boot 和 HotReload 的超时摘要还会给出 `Elapsed`、`CurrentModule` 与 `SlowestModule`。详见[分阶段 Watchdog 与加载耗时](./06-Advanced-Topics.md#13-分阶段-watchdog-与加载耗时)。
+
 ---
 
 ## 3. `LuauFlowActor`：Object / Actor 宿主接入

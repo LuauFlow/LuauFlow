@@ -106,7 +106,7 @@ Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a c
 | 03 | [Getting Started](./UserGuide/en/03-Getting-Started.md) | Building Core, UE plugin setup, custom Buffer protocols & codegen, minimal Guard patrol setup |
 | 04 | [Luau Scripting](./UserGuide/en/04-Luau-Scripting.md) | HFSM, Coroutine Scheduler, Actions, Presentation Mirror, zero-GC practices |
 | 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`), `LuauFlowMass`, Actor↔Mass Rebind |
-| 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding & sync numeric eval, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
+| 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
 
 ---
 
