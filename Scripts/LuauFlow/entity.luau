@@ -47,11 +47,14 @@ export type Machine = {
 }
 export type WaitSlot = {
     kind: string?,
+    state: string | false,
     token: number,
     hostEpoch: number,
     continuedMinEpoch: number,
     timerId: Timer.Entry?,
-    eventName: string | number?,
+    eventName: (string | number)?,
+    timer: Timer.Entry | false,
+    event: string | number | false,
 }
 export type PendingActionSlot = {
     [number]: any,
@@ -91,7 +94,7 @@ export type EntityContext = {
     _pendingAction: PendingActionSlot,
     _pendingTerminal: TerminalSlot?,
     _pendingReemitEpoch: number,
-    _resumeKind: (string | ActionDoneFn)?,
+    _resumeKind: (string | ActionDoneFn | false)?,
     _resumeValue: any,
     _transitionFrame: number,
     _transitionCount: number,
@@ -121,16 +124,37 @@ local defaults: { [string]: number | boolean } = {
 }
 table.freeze(defaults)
 local defaultBlackboardMetatable = table.freeze({})
+local waitFields: { [string]: string } = table.freeze({ kind = "state", timerId = "timer", eventName = "event" })
+local waitMetatable = table.freeze({
+    __index = function(wait: {}, key: string): any
+        local field = waitFields[key]
+        return if field then rawget(wait, field) or nil else nil
+    end,
+    __newindex = function(wait: {}, key: string, value: any)
+        local field = waitFields[key]
+        if field then
+            rawset(wait, field, if value == nil then false else value)
+        else
+            rawset(wait, key, value)
+        end
+    end,
+})
 
 local contextMetatable = table.freeze({
     __index = function(ctx: {}, key: string): any
         local slot: any
         if key == "_wait" then
-            slot = { token = 0, hostEpoch = 0, continuedMinEpoch = 0 }
+            -- Keep the hash keys alive between waits. Clearing them with nil makes GC reclaim them.
+            slot = setmetatable({
+                token = 0, hostEpoch = 0, continuedMinEpoch = 0, state = false, timer = false, event = false,
+            }, waitMetatable)
         elseif key == "_pendingAction" then
-            -- Movement usually needs three arguments; a fourth grows this array on demand.
-            slot = table.create(3) :: any
-            slot.active, slot.token, slot.hostEpoch = false, 0, 0
+            -- Reserve the optional handoff fields on first use. They are populated while actions are in flight.
+            slot = {
+                nil, nil, nil, nil,
+                active = false, token = 0, hostEpoch = 0,
+                reemit = nil, onDone = nil, continuedMinEpoch = nil, reemitEpoch = nil, completedToken = 0,
+            }
         elseif key == "bb" then
             slot = setmetatable({}, defaultBlackboardMetatable)
         elseif key == "_waitPayload" or key == "_waitPayloadChildren" or key == "_waitWirePayloads" then
@@ -277,11 +301,12 @@ function Entity.release(ctx: EntityContext)
         blackboard = nil
     end
     if wait then
-        if wait.timerId then
-            Timer.cancel(wait.timerId)
+        if wait.timer then
+            Timer.cancel(wait.timer)
         end
         table.clear(wait)
         wait.token, wait.hostEpoch, wait.continuedMinEpoch = 0, 0, 0
+        wait.state, wait.timer, wait.event = false, false, false
     end
     if action then
         table.clear(action)

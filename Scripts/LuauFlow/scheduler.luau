@@ -19,6 +19,7 @@ export type PendingActionSlot = Entity.PendingActionSlot
 local POOL_IDLE = {}
 local POOL_IDLE_RESULT = {}
 local WAITING = {}
+local NO_RESUME_VALUE = {}
 local idle: { thread } = {}
 local resumes: { number } = {}
 local reemits: { number } = {}
@@ -54,20 +55,20 @@ function Scheduler.idleCount(): number
 end
 
 local function enqueue(ctx: Context, kind: string | Entity.ActionDoneFn, value: any)
-    if ctx._resumeKind == nil then
+    if not ctx._resumeKind then
         table.insert(resumes, ctx.id)
     end
-    ctx._resumeKind, ctx._resumeValue = kind, value
+    ctx._resumeKind, ctx._resumeValue = kind, if value == nil then NO_RESUME_VALUE else value
 end
 
 local function clearWait(ctx: Context)
-    local wait = rawget(ctx, "_wait")
+    local wait = rawget(ctx, "_wait") :: WaitSlot?
     if not wait then
         return
     end
-    local timer = wait.timerId
-    wait.kind, wait.timerId, wait.eventName = nil, nil, nil
-    if timer then
+    local timer = wait.timer
+    wait.state, wait.timer, wait.event = false, false, false
+    if type(timer) == "table" then
         Timer.cancel(timer)
     end
     wait.token, wait.hostEpoch, wait.continuedMinEpoch = 0, 0, 0
@@ -109,7 +110,7 @@ function Scheduler.nextToken(ctx: Context): number
 end
 
 local function checkWait(ctx: Context)
-    assert(ctx._co and coroutine.running() == ctx._co and ctx._wait.kind == nil, "Wait must run in the active state coroutine")
+    assert(ctx._co and coroutine.running() == ctx._co and not ctx._wait.state, "Wait must run in the active state coroutine")
 end
 
 local function beginAction(ctx: Context, emit: EmitFn, reemit: EmitFn?, onDone: Entity.ActionDoneFn?,
@@ -136,7 +137,7 @@ function Scheduler.startAction(ctx: Context, emit: EmitFn, reemit: EmitFn?, onDo
     if not canSchedule(ctx) then
         return false
     end
-    assert(not ctx._co and (ctx._resumeKind == nil or ctx._resumeKind == "Skip"), "Action requires an event-driven state")
+    assert(not ctx._co and (not ctx._resumeKind or ctx._resumeKind == "Skip"), "Action requires an event-driven state")
     return beginAction(ctx, emit, reemit, onDone, a1, a2, a3, a4) ~= 0
 end
 
@@ -150,13 +151,13 @@ function Scheduler.runAction(ctx: Context, emit: EmitFn, reemit: EmitFn?, a1: an
         return Core.ActionResult.Failed, 0
     end
     local wait = ctx._wait
-    wait.kind, wait.token, wait.hostEpoch = "Token", token, ctx.hostEpoch
+    wait.state, wait.token, wait.hostEpoch = "Token", token, ctx.hostEpoch
     local result = coroutine.yield(WAITING)
     return result, token
 end
 
 local function onTimer(ctx: Context)
-    ctx._wait.timerId = nil
+    ctx._wait.timer = false
     wake(ctx, nil)
 end
 
@@ -166,8 +167,8 @@ function Scheduler.wait(ctx: Context, seconds: number)
     end
     checkWait(ctx)
     assert(seconds >= 0, "Invalid wait duration")
-    ctx._wait.timerId = Timer.schedule(Clock.now + seconds, false, onTimer, ctx)
-    ctx._wait.kind = "Timer"
+    ctx._wait.timer = Timer.schedule(Clock.now + seconds, false, onTimer, ctx)
+    ctx._wait.state = "Timer"
     coroutine.yield(WAITING)
 end
 
@@ -177,8 +178,8 @@ function Scheduler.waitFrames(ctx: Context, frames: number)
     end
     checkWait(ctx)
     assert(frames >= 0 and frames == math.floor(frames), "Invalid frame count")
-    ctx._wait.timerId = Timer.schedule(Clock.stepCount + math.max(1, frames), true, onTimer, ctx)
-    ctx._wait.kind = "Timer"
+    ctx._wait.timer = Timer.schedule(Clock.stepCount + math.max(1, frames), true, onTimer, ctx)
+    ctx._wait.state = "Timer"
     coroutine.yield(WAITING)
 end
 
@@ -190,9 +191,9 @@ function Scheduler.waitEvent(ctx: Context, name: string | number, timeout: numbe
     table.clear(ctx._waitPayload)
     if timeout ~= nil then
         assert(timeout >= 0, "Invalid event timeout")
-        ctx._wait.timerId = Timer.schedule(Clock.now + timeout, false, onTimer, ctx)
+        ctx._wait.timer = Timer.schedule(Clock.now + timeout, false, onTimer, ctx)
     end
-    ctx._wait.kind, ctx._wait.eventName = "Event", name
+    ctx._wait.state, ctx._wait.event = "Event", name
     return coroutine.yield(WAITING)
 end
 
@@ -223,7 +224,7 @@ end
 function Scheduler.event(ctx: Context, name: string, payload: Entity.Payload, nameId: number?,
     fields: { string }?, wireMeta: Shape.Meta?)
     local wait = rawget(ctx, "_wait")
-    if wait and wait.kind == "Event" and (wait.eventName == name or wait.eventName == nameId) then
+    if wait and wait.state == "Event" and (wait.event == name or wait.event == nameId) then
         if wireMeta then
             local slots = ctx._waitWirePayloads
             local id = wireMeta.MessageId
@@ -296,7 +297,7 @@ function Scheduler.interrupt(ctx: Context): number
     local token = 0
     if action then
         token = action.completedToken or 0
-        action.completedToken = nil
+        action.completedToken = 0
         if action.active then
             token = action.token
             if not Schema.core().write_CancelAction(Wire.out, ctx.id, token) then
@@ -307,13 +308,11 @@ function Scheduler.interrupt(ctx: Context): number
         end
     end
     clearWait(ctx)
-    if ctx._resumeKind ~= nil then
+    if ctx._resumeKind then
         -- Leave the queued ID in place so a replacement state can use it.
         ctx._resumeKind = "Skip"
     end
-    if ctx._resumeValue ~= nil then
-        ctx._resumeValue = nil
-    end
+    ctx._resumeValue = false
     local co = ctx._co
     if co then
         coroutine.close(co)
@@ -386,7 +385,7 @@ local function resume(ctx: Context, co: thread, ...: any)
         if nextState ~= nil then
             onResult(ctx, nextState)
         end
-    elseif marker ~= WAITING or ctx._wait.kind == nil then
+    elseif marker ~= WAITING or not ctx._wait.state then
         onFault(ctx, "State coroutine yielded without a Scheduler wait")
     end
 end
@@ -396,11 +395,12 @@ function Scheduler.flushResumes()
     for _, id in ipairs(resumes) do
         local ctx = Entity.find(id)
         if ctx then
-            local kind, value = ctx._resumeKind, ctx._resumeValue
-            ctx._resumeKind, ctx._resumeValue = nil, nil
+            local kind, stored = ctx._resumeKind, ctx._resumeValue
+            local value = if stored == NO_RESUME_VALUE then nil else stored
+            ctx._resumeKind, ctx._resumeValue = false, false
             local action = rawget(ctx, "_pendingAction") :: PendingActionSlot?
             if action then
-                action.completedToken = nil
+                action.completedToken = 0
             end
             if not ctx._faulted then
                 if kind == "Start" then
