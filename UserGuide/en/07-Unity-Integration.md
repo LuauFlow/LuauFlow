@@ -2,7 +2,7 @@
 
 **English** · [简体中文](../zh-CN/07-Unity-Integration.md) · [Contents](../README.md)
 
-The [Unity SDK v0.1.0](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) ships as three UPM packages. For a quick installation check, use the Object configuration and move a cube in section 3. You supply one Luau entry module and one executor.
+The [Unity SDK v0.1.0](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) ships as three UPM packages. For a quick installation check, use the [Object configuration](#object) and [move a cube in section 3](#3-move-one-cube-two-metres). You supply one Luau entry module and one executor.
 
 ## 1. Requirements and installation
 
@@ -68,8 +68,8 @@ Install Git on the PATH inherited by Unity. Choose one configuration and merge t
 | Module | Editor | Desktop Player |
 | --- | --- | --- |
 | `@game/main` | Project file `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau` | `StreamingAssets/LuauFlow/Scripts/Game/main.luau` |
-| `@luauflow` | Core package `Scripts~/LuauFlow` | `StreamingAssets/LuauFlow/PackageScripts/LuauFlow` |
-| `@luauflow-gen` | Core package `Scripts~/Generated` | `StreamingAssets/LuauFlow/PackageScripts/Generated` |
+| `@luauflow` | Core package [`Scripts~/LuauFlow`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core/Scripts~/LuauFlow) | `StreamingAssets/LuauFlow/PackageScripts/LuauFlow` |
+| `@luauflow-gen` | Core package [`Scripts~/Generated`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core/Scripts~/Generated) | `StreamingAssets/LuauFlow/PackageScripts/Generated` |
 
 `LuauFlowWorld.CreateScriptSource()` uses Package Manager to locate the installed package. The Player build includes the built-in scripts automatically. Save game modules as UTF-8. Use forward slashes and omit the extension in require calls. `DirectoryScriptSource` still supports legacy projects with sibling Game, LuauFlow and Generated folders. For custom storage, implement `ILuauFlowScriptSource.TryRead` and return UTF-8 bytes for each requested virtual path.
 
@@ -79,7 +79,7 @@ Run one managed session per process. The default Object clock is `EnginePlayerLo
 
 ## 3. Move one cube two metres
 
-Create a Cube at the origin in an empty scene. Use the default project assembly or reference `LuauFlow.Unity.Core` and `LuauFlow.Unity.Object` from your asmdef and keep the precompiled DLL references. Start with the `main.luau` path from section 2.
+Create a Cube at the origin in an empty scene. Use the default project assembly or reference `LuauFlow.Unity.Core` and `LuauFlow.Unity.Object` from your asmdef and keep the precompiled DLL references. Start with the `main.luau` path from [section 2](#2-script-roots-and-the-frame-clock).
 
 ```luau
 local boot = require("@luauflow/boot")
@@ -301,7 +301,7 @@ Call `runtime.TryGetStats(out var stats)` from `AfterStep` or between steps. An 
 
 ## 7. Deterministic simulation
 
-In a separate startup flow use [lockstep.luau](../../tests/fixtures/host/lockstep.luau) as `Game/lockstep.luau`. Use the imports from section 3 and run this code in a startup method. These entities have no visual shells. The native simulation owns completion.
+In a separate startup flow use [lockstep.luau](../../tests/fixtures/host/lockstep.luau) as `Game/lockstep.luau`. Use the imports from [section 3](#3-move-one-cube-two-metres) and run this code in a startup method. These entities have no visual shells. The native simulation owns completion.
 
 ```csharp
 var options = LuauFlowOptions.CoreDeterministic(
@@ -328,14 +328,14 @@ Continue with increasing frame numbers and a fixed 20 ms step from your external
 
 ## 8. Building and troubleshooting
 
-- **Missing modules in a Player.** Check the package script source, file name case, `StreamingAssets/LuauFlow/PackageScripts` and the Game folder. Core uses `BuildPlayerProcessor` to include scripts and `IUnityLinkerProcessor` to supply `Linker~/link.xml`. Mono and IL2CPP High share the same script layout. The package handles SDK scripts and stripping rules without creating files in Assets.
+- **Missing modules in a Player.** Check the package script source, file name case, `StreamingAssets/LuauFlow/PackageScripts` and the Game folder. Core uses `BuildPlayerProcessor` to include scripts and `IUnityLinkerProcessor` to supply [`Linker~/link.xml`](https://github.com/LuauFlow/LuauFlowUnity/blob/v0.1.0/Packages/com.luauflow.core/Linker~/link.xml). Mono and IL2CPP High share the same script layout. The package handles SDK scripts and stripping rules without creating files in Assets.
 - **Native library missing or ABI mismatch.** Check x86_64 import settings for `luauflow.dll` on Win64 or `libluauflow.so` on Linux. Confirm ownership and back up conflicting copies before removing them. Close Editors that hold native library locks before upgrading.
 - **No actions.** Check the Agent script name, executor capabilities, Runtime.State and LastError. Multiple bootstrap components can cause `World already started`. Check for a mix of embedded and Git packages.
 - **Upgrade or remove.** Change all Git tags together and verify the lock file. To uninstall, shut down the World, remove project code and asmdef references to the adapters, then remove optional hosts before Core. Your own Game scripts stay in the project.
 
 ## 9. Building from source and validating
 
-Git UPM users can skip compilation. For local builds use sibling checkouts at `LuauFlow/` and `LuauFlowWorkspace/LuauFlowUnity/`. Install CMake 3.28+, a C++20 toolchain, Python, .NET 10 SDK and the .NET 8 runtime. On Windows use an x64 VS developer shell with an MSVC ABI toolchain. Run these commands from the workspace root.
+Git UPM users can skip compilation. For local builds use sibling checkouts at [`LuauFlow/`](https://github.com/LuauFlow/LuauFlow) and [`LuauFlowWorkspace/LuauFlowUnity/`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). Install CMake 3.28+, a C++20 toolchain, Python, .NET 10 SDK and the .NET 8 runtime. On Windows use an x64 VS developer shell with an MSVC ABI toolchain. Run these commands from the workspace root.
 
 ```sh
 git clone https://github.com/LuauFlow/LuauFlow.git LuauFlow
@@ -346,6 +346,6 @@ python LuauFlow/Tools/SyncToUnity.py --copy --clean --target MyUnityProject
 
 In a fresh target project, `--source` replaces the managed DLLs with sources. `--without-entities` selects Core and Object only. `--bundle` requires both native libraries and adds the generator and Core YAML files. SDK maintainers can use `--refresh-sdk` to refresh dependencies matching the exact Git baseline in the Unity checkout. Normal sync protects unowned files and local edits.
 
-For Win64, first generate the local reference data with the host tests above. Run `python LuauFlow/Tools/RunUnityValidation.py --editor "<Unity.exe>" --version 6000.3.18f1 --git-ref v0.1.0`. Object builds both backends by default. Add `--mixed` for the IL2CPP mixed-host check. The tool reads isolated [Object inputs](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object/Tests~) and [ECS inputs](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities/Tests~) from the same commit. Logs and verification projects stay in the local build directory.
+For Win64, first generate the local reference data with the [host tests](../../Tools/RunHostTests.py) above. Run `python LuauFlow/Tools/RunUnityValidation.py --editor "<Unity.exe>" --version 6000.3.18f1 --git-ref v0.1.0`. Object builds both backends by default. Add `--mixed` for the IL2CPP mixed-host check. The tool reads isolated [Object inputs](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object/Tests~) and [ECS inputs](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities/Tests~) from the same commit. Logs and verification projects stay in the local build directory.
 
 [Previous · Advanced topics](06-Advanced-Topics.md) · [Contents](../README.md)

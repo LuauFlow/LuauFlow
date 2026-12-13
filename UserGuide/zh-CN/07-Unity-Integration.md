@@ -2,7 +2,7 @@
 
 [English](../en/07-Unity-Integration.md) · **简体中文** · [目录](../README.md)
 
-[Unity SDK v0.1.0](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 包含三个 UPM 包。想快速验证安装，可以先用 Object 配置，完成第 3 节的方块移动示例。项目只需提供一个 Luau 入口和一个执行器。
+[Unity SDK v0.1.0](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 包含三个 UPM 包。想快速验证安装，可以先用 [Object 配置](#object)，完成[第 3 节的方块移动示例](#3-让一个方块移动两米)。项目只需提供一个 Luau 入口和一个执行器。
 
 ## 1. 环境与安装
 
@@ -68,8 +68,8 @@
 | 模块 | Editor | 桌面 Player |
 | --- | --- | --- |
 | `@game/main` | 项目 `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau` | `StreamingAssets/LuauFlow/Scripts/Game/main.luau` |
-| `@luauflow` | Core 包 `Scripts~/LuauFlow` | `StreamingAssets/LuauFlow/PackageScripts/LuauFlow` |
-| `@luauflow-gen` | Core 包 `Scripts~/Generated` | `StreamingAssets/LuauFlow/PackageScripts/Generated` |
+| `@luauflow` | Core 包 [`Scripts~/LuauFlow`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core/Scripts~/LuauFlow) | `StreamingAssets/LuauFlow/PackageScripts/LuauFlow` |
+| `@luauflow-gen` | Core 包 [`Scripts~/Generated`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core/Scripts~/Generated) | `StreamingAssets/LuauFlow/PackageScripts/Generated` |
 
 `LuauFlowWorld.CreateScriptSource()` 通过 Package Manager 定位已安装的包。Player 构建阶段自动加入内置脚本。业务模块以 UTF-8 保存，require 使用正斜杠、省略扩展名。`DirectoryScriptSource` 仍可读取旧工程中并列的 Game、LuauFlow 和 Generated 目录。自定义资源系统可以实现 `ILuauFlowScriptSource.TryRead`，按传入的虚拟路径返回 UTF-8 字节。
 
@@ -79,7 +79,7 @@
 
 ## 3. 让一个方块移动两米
 
-在空场景的原点创建一个 Cube。使用项目默认程序集，或让项目 asmdef 引用 `LuauFlow.Unity.Core` 和 `LuauFlow.Unity.Object`，保留对预编译 DLL 的引用。先创建第 2 节的 `main.luau`。
+在空场景的原点创建一个 Cube。使用项目默认程序集，或让项目 asmdef 引用 `LuauFlow.Unity.Core` 和 `LuauFlow.Unity.Object`，保留对预编译 DLL 的引用。先创建[第 2 节](#2-脚本根与时钟)的 `main.luau`。
 
 ```luau
 local boot = require("@luauflow/boot")
@@ -301,7 +301,7 @@ Luau 通过 `LF.query.isVisible(ctx.id)` 同步调用。回调内禁止 Step、�
 
 ## 7. 确定性模拟
 
-在一个独立启动流程中，用 [lockstep.luau](../../tests/fixtures/host/lockstep.luau) 作为 `Game/lockstep.luau`。沿用第 3 节的 using，在一个启动方法中执行下列代码。示例没有表现壳，完成权归原生模拟。
+在一个独立启动流程中，用 [lockstep.luau](../../tests/fixtures/host/lockstep.luau) 作为 `Game/lockstep.luau`。沿用[第 3 节](#3-让一个方块移动两米)的 using，在一个启动方法中执行下列代码。示例没有表现壳，完成权归原生模拟。
 
 ```csharp
 var options = LuauFlowOptions.CoreDeterministic(
@@ -328,14 +328,14 @@ if (!runtime.SetPositionFixed(a, -4000, 2000, 500) ||
 
 ## 8. 构建与排错
 
-- **Player 缺模块**。确认使用包脚本源及正确的大小写。检查 `StreamingAssets/LuauFlow/PackageScripts` 和 Game 目录。Core 的 `BuildPlayerProcessor` 注入脚本，`IUnityLinkerProcessor` 提供 `Linker~/link.xml`。Mono 和 IL2CPP High 使用相同脚本目录。无需在 Assets 下复制 SDK 或维护其裁剪文件。
+- **Player 缺模块**。确认使用包脚本源及正确的大小写。检查 `StreamingAssets/LuauFlow/PackageScripts` 和 Game 目录。Core 的 `BuildPlayerProcessor` 注入脚本，`IUnityLinkerProcessor` 提供 [`Linker~/link.xml`](https://github.com/LuauFlow/LuauFlowUnity/blob/v0.1.0/Packages/com.luauflow.core/Linker~/link.xml)。Mono 和 IL2CPP High 使用相同脚本目录。无需在 Assets 下复制 SDK 或维护其裁剪文件。
 - **找不到原生库或 ABI 不匹配**。检查 x86_64 平台设置，保留 Win64 的 `luauflow.dll` 或 Linux 的 `libluauflow.so`。移除项目内冲突的旧副本之前先确认所有权和备份。关闭占用库的 Editor 再更新。
 - **未执行动作**。检查 Agent 脚本名、执行器能力、Runtime.State 和 LastError。`World already started` 通常表示同一场景存在多个引导。检查项目是否混用了嵌入包和 Git 包。
 - **升级与卸载**。同步更换所有 Git 标签，核对锁文件。卸载前停掉 World，移除项目脚本与 asmdef 对适配器的引用，再依次移除可选宿主和 Core。项目自己的 Game 脚本保留。
 
 ## 9. 从源码同步与验证
 
-仅安装 UPM 时无需编译。在工作区并列准备 `LuauFlow/` 和 `LuauFlowWorkspace/LuauFlowUnity/` 两个仓库。使用 CMake 3.28+、C++20、Python、.NET 10 SDK 与 .NET 8 运行时。Windows 使用 支持 MSVC ABI 的 x64 VS 开发者终端。下面从工作区根目录执行。
+仅安装 UPM 时无需编译。在工作区并列准备 [`LuauFlow/`](https://github.com/LuauFlow/LuauFlow) 和 [`LuauFlowWorkspace/LuauFlowUnity/`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 两个仓库。使用 CMake 3.28+、C++20、Python、.NET 10 SDK 与 .NET 8 运行时。Windows 使用 支持 MSVC ABI 的 x64 VS 开发者终端。下面从工作区根目录执行。
 
 ```sh
 git clone https://github.com/LuauFlow/LuauFlow.git LuauFlow
@@ -346,6 +346,6 @@ python LuauFlow/Tools/SyncToUnity.py --copy --clean --target MyUnityProject
 
 在空白目标工程中使用 `--source` 可替换托管 DLL，`--without-entities` 仅同步 Core 和 Object。`--bundle` 需要两平台原生库，并附带协议生成器和 Core YAML。维护 Unity SDK 仓库时可用 `--refresh-sdk` 更新与 Git 基线字节一致的受管依赖。普通项目同步会保护未托管和本地改过的文件。
 
-Win64 先运行上述 Host 测试生成本地基准，再运行 `python LuauFlow/Tools/RunUnityValidation.py --editor "<Unity.exe>" --version 6000.3.18f1 --git-ref v0.1.0`。Object 默认构建两个后端。添加 `--mixed` 验证 IL2CPP 混合场景。工具按同一提交取得隔离的 [Object 测试输入](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object/Tests~) 和 [ECS 测试输入](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities/Tests~)。日志和测试工程保留在本地 build 目录。
+Win64 先运行上述 [Host 测试](../../Tools/RunHostTests.py)生成本地基准，再运行 `python LuauFlow/Tools/RunUnityValidation.py --editor "<Unity.exe>" --version 6000.3.18f1 --git-ref v0.1.0`。Object 默认构建两个后端。添加 `--mixed` 验证 IL2CPP 混合场景。工具按同一提交取得隔离的 [Object 测试输入](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object/Tests~) 和 [ECS 测试输入](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities/Tests~)。日志和测试工程保留在本地 build 目录。
 
 [上一章 · 高级主题](06-Advanced-Topics.md) · [目录](../README.md)

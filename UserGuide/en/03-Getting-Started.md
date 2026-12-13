@@ -46,7 +46,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ### Step 1: Clone the UE Plugin Repo & Sync Core / Precompiled Luau
 
-Clone the companion **`LuauFlowUEPlugin` (`https://github.com/LuauFlow/LuauFlowUEPlugin`)** repository into `<YourUEProject>/Plugins/`, then run from the `LuauFlow` core repository:
+Clone the companion **[LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin)** repository into `<YourUEProject>/Plugins/`, then run from the [`LuauFlow`](../../README.md) core repository:
 
 ```powershell
 # 1. Build platform static libraries for Luau (with LUA_USE_LONGJMP=1 and exception-safe C bridge)
@@ -61,9 +61,9 @@ python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundl
 ### Step 2: Copy & Enable Plugins
 
 Copy the required plugin folders into `<YourUEProject>/Plugins/`:
-- **Required**: `LuauFlowCore`
-- **Host plugins (pick what you need)**: `LuauFlowActor` and/or `LuauFlowMass`
-- **Optional extensions**: `LuauFlowActorGAS`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`
+- **Required**: [`LuauFlowCore`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore)
+- **Host plugins (pick what you need)**: [`LuauFlowActor`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor) and/or [`LuauFlowMass`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass)
+- **Optional extensions**: [`LuauFlowActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS), [`LuauFlowMassStandard`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard), [`LuauFlowMassActorBridge`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge)
 
 Enable them in `<YourUEProject>.uproject` (example for an Actor-based project):
 
@@ -98,15 +98,15 @@ Open **Project Settings → Plugins → LuauFlow** (or edit `Config/DefaultLuauF
 
 > The packaged Unity host uses the built-in schemas. Generating a C# codec alone does not register a custom message with the native shared library. Use the built-in movement and signal messages for [07 · Unity Integration](./07-Unity-Integration.md).
 
-In LuauFlow, all Host→Luau events (`dir: in`) and Luau→Host intents (`dir: out`) are defined once in `*.buffer.yaml` and compiled into C++20, Luau, and optional C# (`.NET Standard 2.1`) codecs by `LuauFlowBufferGen.py`. Authoring your project protocol is a foundational step for every integration.
+In LuauFlow, all Host→Luau events (`dir: in`) and Luau→Host intents (`dir: out`) are defined once in [`*.buffer.yaml`](../../Protocols) and compiled into C++20, Luau, and optional C# (`.NET Standard 2.1`) codecs by [`LuauFlowBufferGen.py`](../../Tools/LuauFlowBufferGen.py). Authoring your project protocol is a foundational step for every integration.
 
 ### 4.1 Message ID Ranges
 
 | Range | Allocation |
 | --- | --- |
-| `0x0000 .. 0x00FF` | Required `Core` orchestration & debug messages (`0x00F0..0x00FF` excluded from deterministic frame hashes) |
-| `0x0100 .. 0x0FFF` | Built-in optional protocols: `CorePresentation`, `CoreRealtime`, `CoreDeterminism` |
-| `0x1000 .. 0x7FFF` | Official extension plugin protocols (e.g., `ActorGAS`) |
+| `0x0000 .. 0x00FF` | Required [`Core`](../../Protocols/Core.buffer.yaml) orchestration & debug messages (`0x00F0..0x00FF` excluded from deterministic frame hashes) |
+| `0x0100 .. 0x0FFF` | Built-in optional protocols: [`CorePresentation`](../../Protocols/CorePresentation.buffer.yaml), [`CoreRealtime`](../../Protocols/CoreRealtime.buffer.yaml), [`CoreDeterminism`](../../Protocols/CoreDeterminism.buffer.yaml) |
+| `0x1000 .. 0x7FFF` | Official extension plugin protocols (e.g., [`ActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Protocols/ActorGAS.buffer.yaml)) |
 | `0x8000 .. 0xFFFF` | **Reserved for project-specific custom protocols** |
 
 ### 4.2 Authoring a Project Protocol YAML
@@ -348,7 +348,7 @@ private:
 2. Add a `ULuauFlowComponent` to your Guard Character and set `ScriptName` to `"AI.Guard"`.
 3. Press **Play in Editor (PIE)**. Send `"TargetSpotted"` via `ULuauFlowActorSubsystem::SendEvent` to transition into `Chase`.
 
-*(Note: For Mass ECS, GAS, or custom protocols, see Chapters 05 and 06.)*
+*(Note: For Mass ECS, GAS, or custom protocols, see [05 · Unreal Engine Integration](./05-UE-Integration.md) and [06 · Advanced Topics](./06-Advanced-Topics.md).)*
 
 ---
 

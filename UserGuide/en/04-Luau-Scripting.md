@@ -10,14 +10,14 @@ All built-in LuauFlow modules and generated protocol codecs use `--!strict` and 
 
 | Alias | Purpose |
 | --- | --- |
-| `@luauflow/core` | Core utilities: `LF.name()`, `LF.entity()`, `LF.now()`, `LF.frame()`, `LF.dt()`, `LF.emitSignal()`, `LF.requestDespawn()`, `LF.query.*`, `LF.log()` |
-| `@luauflow/hfsm` | Declarative Hierarchical Finite State Machine (`HFSM.define`, `HFSM.register`, `HFSM.transition`, `HFSM.post`) |
-| `@luauflow/scheduler` | Pooled coroutine scheduler & async action waiting (`Scheduler.runAction`, `Scheduler.startAction`, `Scheduler.wait`, `Scheduler.waitFrames`, `Scheduler.waitEvent`) |
-| `@luauflow/actions` | Generic movement helpers (`Actions.moveTo`, `Actions.moveToFixed`, `Actions.moveToEntity`, `Actions.startMove`, `Actions.stopMove`) |
-| `@luauflow/presentation` | Optional 16-byte presentation state mirror (`Mirror.setFlag`, `Mirror.setStance`, `Mirror.setLookAt`, `Mirror.playAction`) |
-| `@luauflow/det/fx` | Deterministic 53-bit fixed-point math (`SCALE = 10000`) |
-| `@luauflow/det/ordered` | Deterministic ordered table iteration |
-| `@luauflow-gen/*` | Generated protocol codecs from `LuauFlowBufferGen.py` (`Core.buffer.gen`, `CoreRealtime.buffer.gen`, `CorePresentation.buffer.gen`, etc.) |
+| [`@luauflow/core`](../../Scripts/LuauFlow/core.luau) | Core utilities: `LF.name()`, `LF.entity()`, `LF.now()`, `LF.frame()`, `LF.dt()`, `LF.emitSignal()`, `LF.requestDespawn()`, `LF.query.*`, `LF.log()` |
+| [`@luauflow/hfsm`](../../Scripts/LuauFlow/hfsm.luau) | Declarative Hierarchical Finite State Machine (`HFSM.define`, `HFSM.register`, `HFSM.transition`, `HFSM.post`) |
+| [`@luauflow/scheduler`](../../Scripts/LuauFlow/scheduler.luau) | Pooled coroutine scheduler & async action waiting (`Scheduler.runAction`, `Scheduler.startAction`, `Scheduler.wait`, `Scheduler.waitFrames`, `Scheduler.waitEvent`) |
+| [`@luauflow/actions`](../../Scripts/LuauFlow/actions.luau) | Generic movement helpers (`Actions.moveTo`, `Actions.moveToFixed`, `Actions.moveToEntity`, `Actions.startMove`, `Actions.stopMove`) |
+| [`@luauflow/presentation`](../../Scripts/LuauFlow/presentation.luau) | Optional 16-byte presentation state mirror (`Mirror.setFlag`, `Mirror.setStance`, `Mirror.setLookAt`, `Mirror.playAction`) |
+| [`@luauflow/det/fx`](../../Scripts/LuauFlow/det/fx.luau) | Deterministic 53-bit fixed-point math (`SCALE = 10000`) |
+| [`@luauflow/det/ordered`](../../Scripts/LuauFlow/det/ordered.luau) | Deterministic ordered table iteration |
+| [`@luauflow-gen/*`](../../Scripts/Generated) | Generated protocol codecs from [`LuauFlowBufferGen.py`](../../Tools/LuauFlowBufferGen.py) (`Core.buffer.gen`, `CoreRealtime.buffer.gen`, `CorePresentation.buffer.gen`, etc.) |
 | `@game/*` | Project modules. In Unity, `@game/AI/Guard` maps to `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau` |
 
 Unity resolves framework and generated modules through `LuauFlowWorld.CreateScriptSource()`. See [07 · Unity Integration](./07-Unity-Integration.md) for Player packaging. When a LookAt target is destroyed, the presentation mirror clears the reference and retries its dirty snapshot. Required payload targets still undergo strict validation.

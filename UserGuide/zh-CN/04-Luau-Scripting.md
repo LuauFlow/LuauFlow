@@ -10,14 +10,14 @@ LuauFlow 的内置框架与生成协议均开启 `--!strict`，并通过 `.luaur
 
 | 别名 | 用途 |
 | --- | --- |
-| `@luauflow/core` | 核心工具：`LF.name()`、`LF.entity()`、`LF.now()`、`LF.frame()`、`LF.dt()`、`LF.emitSignal()`、`LF.requestDespawn()`、`LF.query.*`、`LF.log()` |
-| `@luauflow/hfsm` | 声明式层级状态机（`HFSM.define`、`HFSM.register`、`HFSM.transition`、`HFSM.post`） |
-| `@luauflow/scheduler` | 协程调度与异步动作等待（`Scheduler.runAction`、`Scheduler.startAction`、`Scheduler.wait`、`Scheduler.waitFrames`、`Scheduler.waitEvent`） |
-| `@luauflow/actions` | 通用移动封装（`Actions.moveTo`、`Actions.moveToFixed`、`Actions.moveToEntity`、`Actions.startMove`、`Actions.stopMove`） |
-| `@luauflow/presentation` | 可选 16 字节表现状态镜像（`Mirror.setFlag`、`Mirror.setStance`、`Mirror.setLookAt`、`Mirror.playAction`） |
-| `@luauflow/det/fx` | 确定性 53 位定点数学（`SCALE = 10000`） |
-| `@luauflow/det/ordered` | 确定性有序表迭代工具 |
-| `@luauflow-gen/*` | 由 `LuauFlowBufferGen.py` 生成的协议编解码模块（如 `Core.buffer.gen`、`CoreRealtime.buffer.gen`、`CorePresentation.buffer.gen`） |
+| [`@luauflow/core`](../../Scripts/LuauFlow/core.luau) | 核心工具：`LF.name()`、`LF.entity()`、`LF.now()`、`LF.frame()`、`LF.dt()`、`LF.emitSignal()`、`LF.requestDespawn()`、`LF.query.*`、`LF.log()` |
+| [`@luauflow/hfsm`](../../Scripts/LuauFlow/hfsm.luau) | 声明式层级状态机（`HFSM.define`、`HFSM.register`、`HFSM.transition`、`HFSM.post`） |
+| [`@luauflow/scheduler`](../../Scripts/LuauFlow/scheduler.luau) | 协程调度与异步动作等待（`Scheduler.runAction`、`Scheduler.startAction`、`Scheduler.wait`、`Scheduler.waitFrames`、`Scheduler.waitEvent`） |
+| [`@luauflow/actions`](../../Scripts/LuauFlow/actions.luau) | 通用移动封装（`Actions.moveTo`、`Actions.moveToFixed`、`Actions.moveToEntity`、`Actions.startMove`、`Actions.stopMove`） |
+| [`@luauflow/presentation`](../../Scripts/LuauFlow/presentation.luau) | 可选 16 字节表现状态镜像（`Mirror.setFlag`、`Mirror.setStance`、`Mirror.setLookAt`、`Mirror.playAction`） |
+| [`@luauflow/det/fx`](../../Scripts/LuauFlow/det/fx.luau) | 确定性 53 位定点数学（`SCALE = 10000`） |
+| [`@luauflow/det/ordered`](../../Scripts/LuauFlow/det/ordered.luau) | 确定性有序表迭代工具 |
+| [`@luauflow-gen/*`](../../Scripts/Generated) | 由 [`LuauFlowBufferGen.py`](../../Tools/LuauFlowBufferGen.py) 生成的协议编解码模块（如 `Core.buffer.gen`、`CoreRealtime.buffer.gen`、`CorePresentation.buffer.gen`） |
 | `@game/*` | 项目模块。在 Unity 中，`@game/AI/Guard` 对应 `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau` |
 
 Unity 通过 `LuauFlowWorld.CreateScriptSource()` 加载内置框架和生成协议，Player 打包见[07 · Unity 接入](./07-Unity-Integration.md)。LookAt 目标销毁时表现镜像清空引用并重试脏快照。必需的 Payload 目标仍须严格校验。

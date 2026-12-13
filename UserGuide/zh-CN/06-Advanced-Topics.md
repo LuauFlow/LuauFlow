@@ -8,7 +8,7 @@
 
 ## 1. 将通用核心嵌入自定义 C++ / C 引擎
 
-`LuauFlow/` 不依赖 Unreal Engine，可通过 CMake 直接嵌入任意 C++20 引擎，或通过 `include/luauflow/c_api.h` 暴露给 C / Rust / C#（P/Invoke）。
+`LuauFlow/` 不依赖 Unreal Engine，可通过 [CMake](../../CMakeLists.txt) 直接嵌入任意 C++20 引擎，或通过 [`include/luauflow/c_api.h`](../../include/luauflow/c_api.h) 暴露给 C / Rust / C#（P/Invoke）。
 
 ### 1.1 C ABI 最小步进循环
 
@@ -120,9 +120,9 @@ int32_t status = lf_runtime_configure_watchdogs(rt, 2000, 1000, 1000);
 开启 `DeterministicExecution = true` 后，通用核心自动启用全套确定性护栏：
 1. **AST 静态护栏**：编译前拒绝广义 `for..in`、`^` 幂运算、非整数/科学计数法浮点字面量、`loadstring` 及函数级 `@native`；禁用 Native CodeGen。
 2. **运行期沙盒裁剪**：移除非确定全局库，替换为确定性白名单 `string.format`、禁弱表与冻结元表的 `setmetatable`，加载期冻结 `NameTable` 与 `ActionCatalog`。
-3. **53 位定点数学、有序 Map 与 PRNG**：提供 `@luauflow/det/fx`（128 位中间整数防溢出、纯整数 CORDIC `sin`/`cos`/`atan2`/`sqrt`）、配合冻结 `NameTable` 的严格键升序 `map<K, V>` 校验，以及全局/每实体独立 SplitMix64 + Xoshiro256\*\* PRNG（支持快照/恢复）。
-4. **逐帧 Hash 环与录像回放**：保留最近 1,024 帧的 FNV-1a 64 位 Outbound Hash（剔除调试段 `0x00F0..0x00FF`）；通过 `lf::det::ReplayRecorder` / `LuauFlowReplay` 录制二进制录像、按检查点回放并执行 `DumpDesync` 二分定位分叉帧。
-   - 使用 `python LuauFlow/Tools/BuildReplayLinux.py` 可一键在 Win64 MSVC 与 WSL Linux GCC 之间运行跨平台 10,000 帧逐比特对账。
+3. **53 位定点数学、有序 Map 与 PRNG**：提供 [`@luauflow/det/fx`](../../Scripts/LuauFlow/det/fx.luau)（128 位中间整数防溢出、纯整数 CORDIC `sin`/`cos`/`atan2`/`sqrt`）、配合冻结 `NameTable` 的严格键升序 `map<K, V>` 校验，以及全局/每实体独立 SplitMix64 + Xoshiro256\*\* PRNG（支持快照/恢复）。
+4. **逐帧 Hash 环与录像回放**：保留最近 1,024 帧的 FNV-1a 64 位 Outbound Hash（剔除调试段 `0x00F0..0x00FF`）；通过 [`lf::det::ReplayRecorder`](../../include/luauflow/replay.hpp) / `LuauFlowReplay` 录制二进制录像、按检查点回放并执行 `DumpDesync` 二分定位分叉帧。
+   - 使用 [`python LuauFlow/Tools/BuildReplayLinux.py`](../../Tools/BuildReplayLinux.py) 可一键在 Win64 MSVC 与 WSL Linux GCC 之间运行跨平台 10,000 帧逐比特对账。
 5. **GAS 技能任务与同步公式的准入约束**：`UAbilityTask_RunLuauScript` 与同步数值公式求值（`EnableNumericEval`）均面向**非确定性权威 World**（单 World 内与 `DeterministicExecution` 严格互斥；预测客户端入口自动跳过 GAS `ExecutionCalculation` 求值）。
 
 ---

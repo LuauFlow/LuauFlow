@@ -8,7 +8,7 @@
 
 ## 1. Embedding Core in a Custom C++ / C Engine
 
-`LuauFlow/` has zero Unreal Engine dependencies. Link it directly via CMake or consume its flat C ABI (`include/luauflow/c_api.h`) from C, Rust, or C# P/Invoke.
+`LuauFlow/` has zero Unreal Engine dependencies. Link it directly via [CMake](../../CMakeLists.txt) or consume its flat C ABI ([`include/luauflow/c_api.h`](../../include/luauflow/c_api.h)) from C, Rust, or C# P/Invoke.
 
 ### 1.1 Minimal C ABI Step Loop
 
@@ -120,9 +120,9 @@ When `TimedOut` is true, `TimeoutModule` identifies the module active at detecti
 Enabling `DeterministicExecution = true` activates the full deterministic guard suite:
 1. **AST Static Guard**: Rejects generalized `for..in`, `^` exponentiation, non-integer/scientific-notation float literals, `loadstring`, and function-level `@native`; disables Native CodeGen.
 2. **Runtime Sandbox**: Strips non-deterministic globals, replaces `string.format` with a deterministic whitelist, disallows weak tables (`__mode`) and freezes metatables, and freezes `NameTable` / `ActionCatalog` after load.
-3. **53-Bit Fixed-Point Math, Ordered Maps & PRNG**: `@luauflow/det/fx` (128-bit overflow-checked arithmetic, integer CORDIC `sin`/`cos`/`atan2`/`sqrt`), strictly-ascending `map<K, V>` wire validation with frozen `NameTable`, plus global and per-entity SplitMix64 + Xoshiro256\*\* PRNGs with snapshot/restore.
-4. **Per-Frame Hash Ring & Binary Replay**: Maintains a 1,024-frame FNV-1a 64-bit Outbound hash ring (excluding debug range `0x00F0..0x00FF`). Record replays, jump to checkpoints, and run `DumpDesync` bisecting via `lf::det::ReplayRecorder` / `LuauFlowReplay`.
-   - Run `python LuauFlow/Tools/BuildReplayLinux.py` to verify 10,000-frame bit-exact parity between Win64 MSVC and WSL Linux GCC.
+3. **53-Bit Fixed-Point Math, Ordered Maps & PRNG**: [`@luauflow/det/fx`](../../Scripts/LuauFlow/det/fx.luau) (128-bit overflow-checked arithmetic, integer CORDIC `sin`/`cos`/`atan2`/`sqrt`), strictly-ascending `map<K, V>` wire validation with frozen `NameTable`, plus global and per-entity SplitMix64 + Xoshiro256\*\* PRNGs with snapshot/restore.
+4. **Per-Frame Hash Ring & Binary Replay**: Maintains a 1,024-frame FNV-1a 64-bit Outbound hash ring (excluding debug range `0x00F0..0x00FF`). Record replays, jump to checkpoints, and run `DumpDesync` bisecting via [`lf::det::ReplayRecorder`](../../include/luauflow/replay.hpp) / `LuauFlowReplay`.
+   - Run [`python LuauFlow/Tools/BuildReplayLinux.py`](../../Tools/BuildReplayLinux.py) to verify 10,000-frame bit-exact parity between Win64 MSVC and WSL Linux GCC.
 5. **Admission Matrix for GAS Ability Tasks & Sync Formulas**: Both `UAbilityTask_RunLuauScript` and synchronous numeric formula evaluation (`EnableNumericEval`) are designed for **non-deterministic authoritative worlds** (mutually exclusive with `DeterministicExecution` per World; predicting clients skip GAS ExecutionCalculation evaluation at entry).
 
 ---

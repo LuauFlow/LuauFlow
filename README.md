@@ -12,9 +12,9 @@
 
 LuauFlow combines a **high-performance Luau ↔ C++ binary communication protocol** with a **three-layer architecture** that decouples scripting, host binding, and concrete execution across players, NPCs, vehicles, abilities, ECS crowds (e.g., UE Mass, Unity DOTS, or custom ECS), and simulations:
 
-- **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI (`include/luauflow/c_api.h`) + Luau 0.748 VM + multi-target `*.buffer.yaml` (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
-- **Unreal Engine Plugin Suite (`LuauFlowUEPlugin`, `https://github.com/LuauFlow/LuauFlowUEPlugin`)**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
-- **C# hosts and Unity**. `LuauFlow.Runtime` calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/07-Unity-Integration.md).
+- **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI ([`include/luauflow/c_api.h`](./include/luauflow/c_api.h)) + Luau 0.748 VM + multi-target [`*.buffer.yaml`](./Protocols) (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
+- **Unreal Engine Plugin Suite ([LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin))**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
+- **C# hosts and Unity**. [`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/07-Unity-Integration.md).
 - **Project Layer**: Defines custom game protocols (`0x8000..0xFFFF`), interprets high-level intents (movement, actions, abilities, vehicle controls, interactions) via per-entity executors, and submits immutable completion tickets back to the runtime.
 
 ---
@@ -23,9 +23,9 @@ LuauFlow combines a **high-performance Luau ↔ C++ binary communication protoco
 
 - **High-Performance Luau ↔ C++ Binary Buffer Protocol (`schema: 1`)**: Define cross-boundary events (`Inbound`) and intents (`Outbound`) once in `*.buffer.yaml`—supporting fixed POD messages as well as `struct`, `oneof`, bounded `repeated` (`max_count`), strictly-ascending bounded `map<K, V>`, and declarative `required` handles. Generate verified C++20 headers, Luau `buffer` codecs, and zero-GC, zero-`unsafe` `Span<byte>` C# (`.NET Standard 2.1`) codecs with automatic `ValidatePayload`, `VisitHandles`, and 64-bit FNV-1a `SchemaHash` validation.
 - **Single Orchestration Crossing per Frame + Opt-In Sync Numeric Eval**: Dual binary buffers execute an entire frame's script batch in one orchestration `lua_resume` per logic frame (`< 1 KB/frame` steady-state Luau GC allocation). Non-deterministic authoritative worlds can additionally opt into restricted synchronous numeric formula evaluation (`lua_pcall`) inside an isolated read-only formula thread with an AST whitelist and independent safepoint budget (ideal for GAS `ExecutionCalculation` formulas).
-- **Universal Entity & Virtual Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` `@luauflow/hfsm` and `@luauflow/scheduler` with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, reserved reliable terminal delivery, and optional 16-byte POD state mirroring (`@luauflow/presentation`)—reusable across players, NPCs, vehicles, ECS units, and logic/ability hosts (in UE, covering `Actor`, `UWorldSubsystem`, GAS `GameplayAbility`, and UE Mass entities).
+- **Universal Entity & Virtual Behavior Orchestration (HFSM & Coroutines)**: Built-in `--!strict` [`@luauflow/hfsm`](./Scripts/LuauFlow/hfsm.luau) and [`@luauflow/scheduler`](./Scripts/LuauFlow/scheduler.luau) with pooled coroutines, monotonic `ActionToken` + `HostEpoch` ghost-event rejection, automatic `CancelAction` on state exit, reserved reliable terminal delivery, and optional 16-byte POD state mirroring ([`@luauflow/presentation`](./Scripts/LuauFlow/presentation.luau))—reusable across players, NPCs, vehicles, ECS units, and logic/ability hosts (in UE, covering `Actor`, `UWorldSubsystem`, GAS `GameplayAbility`, and UE Mass entities).
 - **Bit-Exact Determinism & Replay**: Optional deterministic sandbox (AST static guard, 53-bit fixed-point math, per-entity Xoshiro256\*\* PRNG, 1,024-frame FNV-1a hash ring, binary replay & desync dump), verified bit-identical over 10,000 frames across Win64 MSVC and Linux GCC.
-- **Standalone C++ / C Embedding & UE Plugin Sync**: Embed directly via CMake or C ABI, or pair with `LuauFlowUEPlugin` via `Tools/BuildLuau.py` and `Tools/SyncToUE.py`.
+- **Standalone C++ / C Embedding & UE Plugin Sync**: Embed directly via CMake or C ABI, or pair with [`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin) via [`Tools/BuildLuau.py`](./Tools/BuildLuau.py) and [`Tools/SyncToUE.py`](./Tools/SyncToUE.py).
 
 ---
 
@@ -81,7 +81,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ### 2. Pair with Unreal Engine (`LuauFlowUEPlugin`)
 
-1. Clone the companion Unreal Engine plugin repository (`https://github.com/LuauFlow/LuauFlowUEPlugin`) into `<YourUEProject>/Plugins/`.
+1. Clone the [LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin) repository into `<YourUEProject>/Plugins/`.
 2. Build precompiled Luau static libraries and sync Core into `LuauFlowCore`:
    ```powershell
    # Development link (Windows Junction)
@@ -92,15 +92,15 @@ dotnet test csharp/LuauFlow.Protocol.Tests
    python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundle
    ```
 
-For full step-by-step instructions, custom Buffer protocol authoring, and minimal working examples, see the **[User Guide](./UserGuide/en/03-Getting-Started.md)**.
+For full step-by-step instructions, custom Buffer protocol authoring, and minimal working examples, see the [Getting Started](./UserGuide/en/03-Getting-Started.md) and [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md).
 
 ---
 
 ## Install Unity packages
 
-Use the Git entries in [Unity Integration](./UserGuide/en/07-Unity-Integration.md) to install [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). Pin all packages to `v0.1.0`. Keep Core in all profiles and add Object or Entities as needed. Core supplies native libraries for Win64 and Linux x64, built-in scripts and linker rules. Project scripts start at `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`.
+Use the Git entries in [Unity Integration](./UserGuide/en/07-Unity-Integration.md) to install [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). Pin all packages to `v0.1.0`. Keep [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core) in all profiles and add [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object) or [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities) as needed. Core supplies native libraries for Win64 and Linux x64, built-in scripts and linker rules. Project scripts start at `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`.
 
-Unity 6000.3.18f1 is the primary Editor. Core and Object also run on 2022.3.14f1. By default UPM resolves the Entities dependency. To reproduce the ECS test baseline, pin `com.unity.entities` to 1.3.14 in the project manifest. Its Editor minimum is 2022.3.20f1. For a standalone source build, run `python Tools/RunHostTests.py` from a native developer shell.
+Unity 6000.3.18f1 is the primary Editor. Core and Object also run on 2022.3.14f1. By default UPM resolves the Entities dependency. To reproduce the ECS test baseline, pin `com.unity.entities` to 1.3.14 in the project manifest. Its Editor minimum is 2022.3.20f1. For a standalone source build, run [`python Tools/RunHostTests.py`](./Tools/RunHostTests.py) from a native developer shell.
 
 ## User Guide
 
@@ -134,9 +134,9 @@ LuauFlow embeds Luau (MIT License, Copyright (c) Roblox Corporation).
 
 ## Contributing
 
-Issues, bug reports, and pull requests are welcome at `https://github.com/LuauFlow/LuauFlow`. Before submitting a PR:
+We welcome [issues and bug reports](https://github.com/LuauFlow/LuauFlow/issues) and [pull requests](https://github.com/LuauFlow/LuauFlow/pulls). Before submitting a PR:
 
 1. Keep this repository strictly engine-agnostic (C++20, no exceptions, no RTTI, zero UE/Unity/Godot headers).
-2. Never hand-edit `*.buffer.gen.*` files—edit the source `*.buffer.yaml` and run `python Tools/LuauFlowBufferGen.py --scan Protocols --check`.
+2. Never hand-edit `*.buffer.gen.*` files—edit the source [`*.buffer.yaml`](./Protocols) and run `python Tools/LuauFlowBufferGen.py --scan Protocols --check`.
 3. Ensure `ctest`, `pytest Tools/tests`, and `dotnet test csharp/LuauFlow.Protocol.Tests` pass cleanly.
 4. All contributions submitted to this repository are licensed under the Apache License, Version 2.0 (Section 5).

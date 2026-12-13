@@ -46,7 +46,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ### 步骤 1：获取 UE 插件仓库并同步核心源码与预编译 Luau
 
-将配套插件仓库 **`LuauFlowUEPlugin`（`https://github.com/LuauFlow/LuauFlowUEPlugin`）** 克隆或复制到 `<YourUEProject>/Plugins/`，然后在 `LuauFlow` 仓库目录执行：
+将配套插件仓库 **[LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin)** 克隆或复制到 `<YourUEProject>/Plugins/`，然后在 [`LuauFlow`](../../README.zh-CN.md) 仓库目录执行：
 
 ```powershell
 # 1. 编译目标平台预编译 Luau 静态库（含 LUA_USE_LONGJMP=1 与异常隔离桥接）
@@ -61,9 +61,9 @@ python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundl
 ### 步骤 2：复制并启用所需插件
 
 将以下目录复制到 `<YourUEProject>/Plugins/`：
-- **必选**：`LuauFlowCore`
-- **按需选择宿主插件**：`LuauFlowActor`（Actor 项目）和/或 `LuauFlowMass`（Mass ECS 项目）
-- **按需选择扩展插件**：`LuauFlowActorGAS`、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`
+- **必选**：[`LuauFlowCore`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore)
+- **按需选择宿主插件**：[`LuauFlowActor`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor)（Actor 项目）和/或 [`LuauFlowMass`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass)（Mass ECS 项目）
+- **按需选择扩展插件**：[`LuauFlowActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS)、[`LuauFlowMassStandard`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard)、[`LuauFlowMassActorBridge`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge)
 
 在 `<YourUEProject>.uproject` 中启用对应插件（例如仅使用 Actor）：
 
@@ -98,15 +98,15 @@ PublicDependencyModuleNames.AddRange(new string[] {
 
 > Unity 分发包使用内置协议。单独生成 C# 编解码文件不会向原生共享库注册自定义消息。[07 · Unity 接入](./07-Unity-Integration.md) 使用内置移动与信号协议。
 
-在 LuauFlow 中，宿主与脚本之间的所有事件（`dir: in`）与意图命令（`dir: out`）都以 `*.buffer.yaml` 为唯一事实来源，由 `LuauFlowBufferGen.py` 同步生成 C++20、Luau（以及可选 C# `.NET Standard 2.1`）编解码代码。自定义业务意图是接入项目的第一步。
+在 LuauFlow 中，宿主与脚本之间的所有事件（`dir: in`）与意图命令（`dir: out`）都以 [`*.buffer.yaml`](../../Protocols) 为唯一事实来源，由 [`LuauFlowBufferGen.py`](../../Tools/LuauFlowBufferGen.py) 同步生成 C++20、Luau（以及可选 C# `.NET Standard 2.1`）编解码代码。自定义业务意图是接入项目的第一步。
 
 ### 4.1 协议 ID 分段约定
 
 | ID 区间 | 用途 |
 | --- | --- |
-| `0x0000 .. 0x00FF` | 必选 `Core` 编排机制与调试段（`0x00F0..0x00FF` 不参与确定性帧 Hash） |
-| `0x0100 .. 0x0FFF` | 内置可选协议：`CorePresentation`、`CoreRealtime`、`CoreDeterminism` |
-| `0x1000 .. 0x7FFF` | 官方扩展插件协议（如 `ActorGAS`） |
+| `0x0000 .. 0x00FF` | 必选 [`Core`](../../Protocols/Core.buffer.yaml) 编排机制与调试段（`0x00F0..0x00FF` 不参与确定性帧 Hash） |
+| `0x0100 .. 0x0FFF` | 内置可选协议：[`CorePresentation`](../../Protocols/CorePresentation.buffer.yaml)、[`CoreRealtime`](../../Protocols/CoreRealtime.buffer.yaml)、[`CoreDeterminism`](../../Protocols/CoreDeterminism.buffer.yaml) |
+| `0x1000 .. 0x7FFF` | 官方扩展插件协议（如 [`ActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Protocols/ActorGAS.buffer.yaml)） |
 | `0x8000 .. 0xFFFF` | **项目自定义协议保留段** |
 
 ### 4.2 编写项目协议 YAML
@@ -348,7 +348,7 @@ private:
 2. 给守卫 Character 添加 `ULuauFlowComponent`，将 `ScriptName` 设为 `"AI.Guard"`。
 3. 启动 PIE 即可看到守卫按巡逻点移动；调用 `ULuauFlowActorSubsystem::SendEvent` 发送 `"TargetSpotted"` 即可触发追击切换。
 
-*(注：如需参考更复杂的攀爬/翻越或大规模交通实现，详见第 05 章与第 06 章的接口与最佳实践说明。)*
+*(注：如需参考更复杂的攀爬/翻越或大规模交通实现，详见[第 05 章 · Unreal Engine 接入](./05-UE-Integration.md)与[第 06 章 · 高级主题](./06-Advanced-Topics.md)的接口与最佳实践说明。)*
 
 ---
 

@@ -8,15 +8,15 @@ GameObject 和 Unity Entities 的接入见[07 · Unity 接入](./07-Unity-Integr
 
 ## 1. 插件组合选型
 
-根据项目技术栈按需启用插件（3 个可选扩展插件默认 `EnabledByDefault: false`，未启用时完全不编入工程）：
+根据项目技术栈按需启用 [UE 插件](https://github.com/LuauFlow/LuauFlowUEPlugin)（3 个可选扩展插件默认 `EnabledByDefault: false`，未启用时完全不编入工程）：
 
 | 场景 | 必选插件 | 按需启用的插件 |
 | --- | --- | --- |
-| 纯 Actor NPC / 载具 AI | `LuauFlowCore` | `LuauFlowActor` |
-| Actor + Gameplay Ability System (GAS) | `LuauFlowCore` | `LuauFlowActor`, `LuauFlowActorGAS` |
-| 自定义 ECS / 锁步 Mass 仿真 | `LuauFlowCore` | `LuauFlowMass` |
-| 标准 UE Mass 人群（自带移动/VAT/Bubble） | `LuauFlowCore` | `LuauFlowMass`, `LuauFlowMassStandard` |
-| 大规模 Mass 远景 ↔ 高模 Actor 近景动态切换 | `LuauFlowCore` | `LuauFlowActor`, `LuauFlowMass`, `LuauFlowMassActorBridge`（可选 `LuauFlowMassStandard`） |
+| 纯 Actor NPC / 载具 AI | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor] |
+| Actor + Gameplay Ability System (GAS) | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor], [`LuauFlowActorGAS`][LuauFlowActorGAS] |
+| 自定义 ECS / 锁步 Mass 仿真 | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowMass`][LuauFlowMass] |
+| 标准 UE Mass 人群（自带移动/VAT/Bubble） | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowMass`][LuauFlowMass], [`LuauFlowMassStandard`][LuauFlowMassStandard] |
+| 大规模 Mass 远景 ↔ 高模 Actor 近景动态切换 | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor], [`LuauFlowMass`][LuauFlowMass], [`LuauFlowMassActorBridge`][LuauFlowMassActorBridge]（可选 [`LuauFlowMassStandard`][LuauFlowMassStandard]） |
 
 ---
 
@@ -88,7 +88,7 @@ Shipping 与确定性 World 关闭全部墙钟保护。确定性预设要求主�
 - 技能结束、取消或 Runtime 故障/重置时自动撤销 `(RuntimeId, Handle)` 执行资格并清理在途动作与委托，防止技能永久挂起。
 
 ### 4.3 来源/目标 GameplayEffect 施加（`ApplyEffectToTarget`，`0x1284`）
-- 保留既有 `ApplyEffect` 的自身施加语义，新增可等待的 `ApplyEffectToTarget` 意图（`ActorGAS.buffer.yaml` / `@luauflow-gas/gas`）：
+- 保留既有 `ApplyEffect` 的自身施加语义，新增可等待的 `ApplyEffectToTarget` 意图（[`ActorGAS.buffer.yaml`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Protocols/ActorGAS.buffer.yaml) / [`@luauflow-gas/gas`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Scripts/gas.luau)）：
   - **`EffectTarget`（`oneof`）**：支持 `Entity`（`handle`、`required: true`，由生成的 `VisitHandles` 自动解析）或 `Slot`（`u16`，1-based 索引指向扁平化且严格保洞的 `FGameplayAbilityTargetDataHandle` 目标槽，上限 32 槽，允许命中无 LuauFlow 实体的纯 ASC Actor）。
   - **归池防串扰与权限门禁**：捕获目标槽时，对挂载 `ULuauFlowComponent` 的目标额外快照 `(RuntimeId, Handle, HostEpoch)`，对象池重绑后旧槽自动返回 `Failed`；Actor 与 Ability 两条路径均在构建 Spec 前校验来源 ASC 权威性。
   - **来源上下文与动态 `SetByCaller`**：Ability 路径对 `Ability->MakeEffectContext(...)` 执行 `Duplicate()`（保留 `Instigator`、`EffectCauser`、`Ability`、`SourceObject`），按需补入槽内 `FHitResult` 值副本，叠加白名单内的 `SetByCaller: map<name, f32>`（最多 64 项），并按 `AppliedHandle.WasSuccessfullyApplied()` 真值表回写 `ActionDone`（Instant / Duration / Periodic 成功为 `Succeeded`，免疫或标签拦截为 `Failed`）。
@@ -137,3 +137,10 @@ Shipping 与确定性 World 关闭全部墙钟保护。确定性预设要求主�
 ---
 
 上一章：[04 · Luau 脚本编写](./04-Luau-Scripting.md) | 下一章：[06 · 高级主题](./06-Advanced-Topics.md)
+
+[LuauFlowCore]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore
+[LuauFlowActor]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor
+[LuauFlowMass]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass
+[LuauFlowActorGAS]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS
+[LuauFlowMassStandard]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard
+[LuauFlowMassActorBridge]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge

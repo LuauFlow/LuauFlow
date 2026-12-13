@@ -8,15 +8,15 @@ For GameObjects and Unity Entities, follow [07 · Unity Integration](./07-Unity-
 
 ## 1. Choosing Your Plugin Combination
 
-Enable only the plugins your project needs (all 3 optional extension plugins default to `"EnabledByDefault": false` and are excluded from UBT unless explicitly enabled):
+Enable only the [UE plugins](https://github.com/LuauFlow/LuauFlowUEPlugin) your project needs (all 3 optional extension plugins default to `"EnabledByDefault": false` and are excluded from UBT unless explicitly enabled):
 
 | Use Case | Required | Opt-in Plugins |
 | --- | --- | --- |
-| Actor-based NPC / Vehicle AI | `LuauFlowCore` | `LuauFlowActor` |
-| Actor + Gameplay Ability System (GAS) | `LuauFlowCore` | `LuauFlowActor`, `LuauFlowActorGAS` |
-| Custom ECS / Lockstep Mass Simulation | `LuauFlowCore` | `LuauFlowMass` |
-| Standard UE Mass Crowds (Movement/VAT/Bubble) | `LuauFlowCore` | `LuauFlowMass`, `LuauFlowMassStandard` |
-| Dynamic Mass Crowd ↔ Full Actor LOD Migration | `LuauFlowCore` | `LuauFlowActor`, `LuauFlowMass`, `LuauFlowMassActorBridge` (and optionally `LuauFlowMassStandard`) |
+| Actor-based NPC / Vehicle AI | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor] |
+| Actor + Gameplay Ability System (GAS) | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor], [`LuauFlowActorGAS`][LuauFlowActorGAS] |
+| Custom ECS / Lockstep Mass Simulation | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowMass`][LuauFlowMass] |
+| Standard UE Mass Crowds (Movement/VAT/Bubble) | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowMass`][LuauFlowMass], [`LuauFlowMassStandard`][LuauFlowMassStandard] |
+| Dynamic Mass Crowd ↔ Full Actor LOD Migration | [`LuauFlowCore`][LuauFlowCore] | [`LuauFlowActor`][LuauFlowActor], [`LuauFlowMass`][LuauFlowMass], [`LuauFlowMassActorBridge`][LuauFlowMassActorBridge] (and optionally [`LuauFlowMassStandard`][LuauFlowMassStandard]) |
 
 ---
 
@@ -88,7 +88,7 @@ Enable `LuauFlowActorGAS` (`EnabledByDefault: false`) for full Gameplay Ability 
 - Automatically cancels in-flight actions, revokes binding identity `(RuntimeId, Handle)`, and cleans up on Ability end/cancel, Runtime fault, or World reset so Abilities never hang.
 
 ### 4.3 Source/Target GameplayEffect Application (`ApplyEffectToTarget`, `0x1284`)
-- Retains existing self-apply `ApplyEffect` semantics while adding an awaitable `ApplyEffectToTarget` intent (`ActorGAS.buffer.yaml` / `@luauflow-gas/gas`):
+- Retains existing self-apply `ApplyEffect` semantics while adding an awaitable `ApplyEffectToTarget` intent ([`ActorGAS.buffer.yaml`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Protocols/ActorGAS.buffer.yaml) / [`@luauflow-gas/gas`](https://github.com/LuauFlow/LuauFlowUEPlugin/blob/main/LuauFlowActorGAS/Scripts/gas.luau)):
   - **`EffectTarget` (`oneof`)**: Either `Entity` (`handle`, `required: true`, automatically visited by generated `VisitHandles`) or `Slot` (`u16`, 1-based index into the flattened, hole-preserving `FGameplayAbilityTargetDataHandle` slot table—max 32 slots—allowing abilities to affect ASC-only Actors without LuauFlow entities).
   - **Pooled-Actor & Authority Safety**: Captured slots snapshot `(RuntimeId, Handle, HostEpoch)` for targets with `ULuauFlowComponent` so pooled/rebound Actors are rejected (`Failed`); both Actor and Ability paths enforce source ASC authority before creating specs.
   - **Context & Dynamic `SetByCaller`**: Ability activations `Duplicate()` `Ability->MakeEffectContext(...)` (preserving `Instigator`, `EffectCauser`, `Ability`, and `SourceObject`), attach the slot's copied `FHitResult` when present, apply whitelisted `SetByCaller: map<name, f32>` (up to 64 entries), and map `AppliedHandle.WasSuccessfullyApplied()` to `ActionDone` (`Succeeded` for Instant/Duration/Periodic; `Failed` when blocked by Immunity or Application Tags).
@@ -137,3 +137,10 @@ Enable `LuauFlowMassActorBridge` to explicitly rebind live entities between Mass
 ---
 
 Previous: [04 · Luau Scripting](./04-Luau-Scripting.md) | Next: [06 · Advanced Topics](./06-Advanced-Topics.md)
+
+[LuauFlowCore]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore
+[LuauFlowActor]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor
+[LuauFlowMass]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass
+[LuauFlowActorGAS]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS
+[LuauFlowMassStandard]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard
+[LuauFlowMassActorBridge]: https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge
