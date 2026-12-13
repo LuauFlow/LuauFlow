@@ -4,6 +4,8 @@
 
 ---
 
+GameObject 和 Unity Entities 的接入见[07 · Unity 接入](./07-Unity-Integration.md)。UE Actor 与 Mass 共享动作契约。UE 复制、GAS 和宿主迁移属于 UE 专用能力。
+
 ## 1. 插件组合选型
 
 根据项目技术栈按需启用插件（3 个可选扩展插件默认 `EnabledByDefault: false`，未启用时完全不编入工程）：

@@ -18,6 +18,9 @@ All built-in LuauFlow modules and generated protocol codecs use `--!strict` and 
 | `@luauflow/det/fx` | Deterministic 53-bit fixed-point math (`SCALE = 10000`) |
 | `@luauflow/det/ordered` | Deterministic ordered table iteration |
 | `@luauflow-gen/*` | Generated protocol codecs from `LuauFlowBufferGen.py` (`Core.buffer.gen`, `CoreRealtime.buffer.gen`, `CorePresentation.buffer.gen`, etc.) |
+| `@game/*` | Project modules. In Unity, `@game/AI/Guard` maps to `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau` |
+
+Unity resolves framework and generated modules through `LuauFlowWorld.CreateScriptSource()`. See [07 · Unity Integration](./07-Unity-Integration.md) for Player packaging. When a LookAt target is destroyed, the presentation mirror clears the reference and retries its dirty snapshot. Required payload targets still undergo strict validation.
 
 ---
 

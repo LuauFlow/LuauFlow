@@ -43,7 +43,8 @@ LuauFlow enforces a strict three-layer architecture:
 ### 2.1 Engine-Agnostic Core (`LuauFlow/`)
 
 - **`LuauFlowCore` (C++20 library)**: Depends solely on the C++20 standard library and prebuilt Luau 0.748 static libraries (`Luau.Common`, `Luau.Ast`, `Luau.Bytecode`, `Luau.Compiler`, `Luau.CodeGen`, `Luau.VM`, plus `LuauFlowThirdPartyBridge`). Core code compiles with **no exceptions and no RTTI**; `Luau.VM` uses `LUA_USE_LONGJMP=1`, and all allocating or error-throwing Luau calls run behind a protected trampoline so OOM never triggers `abort()`.
-- **`LuauFlow.Protocol` (C# `.NET Standard 2.1`)**: Zero-GC wire codec library using `Span<byte>` and `BinaryPrimitives` with no Unity/Godot dependencies.
+- **Managed hosts**. `LuauFlow.Protocol` handles wire data. `LuauFlow.Runtime` wraps ABI 1 through P/Invoke and owns the callback handles, schema handshake and Step borrow window. `LuauFlow.Object` and `LuauFlow.ECS` each depend on Runtime. All four assemblies target .NET Standard 2.1 and C# 9.
+- **Unity adapters**. Only `com.luauflow.entities` depends on Unity Entities. In mixed worlds the Entities fixed-step group drives the shared Runtime. A GameObject executor receives the same intent contract as an ECS batch. See [07 · Unity Integration](./07-Unity-Integration.md).
 
 ### 2.2 Unreal Engine Plugin Suite
 

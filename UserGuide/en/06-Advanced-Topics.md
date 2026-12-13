@@ -12,35 +12,44 @@
 
 ### 1.1 Minimal C ABI Step Loop
 
+The shared target `LuauFlowCShared` produces `luauflow.dll` or `libluauflow.so`. This fragment assumes an owner-thread function with a script reader and logger. The reader handles `@game`, `@luauflow` and `@luauflow-gen`. Compare the finalized hash to your generated combination before Boot. An implementation with a real VFS and replay is in [test_c_shared.cpp](../../tests/test_c_shared.cpp).
+
 ```c
 #include "luauflow/c_api.h"
 
-LfRuntimeConfigC cfg;
-lf_runtime_config_init(&cfg);
-cfg.ReadScript = my_vfs_read;
-cfg.Log = my_log;
-cfg.EntryModule = "Scripts/Main.luau";
-
-LfRuntime* rt = lf_runtime_create(&cfg);
-lf_runtime_register_script_root(rt, "@luauflow", "LuauFlow/Scripts/LuauFlow");
-lf_runtime_register_core_schemas(rt, LF_CORE_SCHEMA_REALTIME);
-
-if (lf_runtime_boot(rt) == 0) {
-    LfNameId scriptId = lf_intern_name(rt, "AI.Guard");
-    LfHandle h = lf_entity_create(rt, /*hostType=*/1, scriptId, 0, 0);
-
-    // Explicit read-only borrow window: BeginStep -> read Outbound & acquire tickets -> EndStep
-    if (lf_runtime_begin_step(rt, 1.0 / 60.0, /*frameIndex=*/1) == 0) {
-        LfBufferSlice out;
-        if (lf_outbound_view(rt, &out) == 0) {
-            // Parse out.Data[0..out.Size]; call lf_acquire_action_ticket for async commands
+void run_frame(LfVfsReadFn read_script, LfLogFn log, uint64_t expectedSchemaHash)
+{
+    if (lf_get_abi_version() != 1) return;
+    LfRuntimeConfigC cfg;
+    lf_runtime_config_init(&cfg);
+    cfg.ReadScript = read_script;
+    cfg.Log = log;
+    cfg.EntryModule = "@game/main";
+    LfRuntime* rt = lf_runtime_create(&cfg);
+    if (!rt) return;
+    uint64_t hash = 0;
+    if (lf_runtime_register_script_root(rt, "game", "Scripts/Game") == 0 &&
+        lf_runtime_register_core_schemas(rt, LF_CORE_SCHEMA_REALTIME) == 0 &&
+        lf_runtime_finalize_schemas(rt, &hash) == 0 &&
+        hash == expectedSchemaHash && lf_runtime_boot(rt) == 0) {
+        LfNameId script = lf_intern_name(rt, "Agent");
+        LfHandle h = lf_entity_create(rt, 1, script, 0, 0);
+        if (h && lf_runtime_begin_step(rt, 1.0 / 60.0, 1) == 0) {
+            LfBufferSlice out;
+            if (lf_outbound_view(rt, &out) == 0) {
+                /* Dispatch out.Data[0..out.Size) and acquire tickets here. */
+            }
+            lf_runtime_end_step(rt);
         }
-        lf_runtime_end_step(rt);
+        if (h) lf_entity_try_destroy(rt, h, 0);
     }
-    lf_entity_destroy(rt, h, 0);
+    lf_runtime_destroy(rt);
 }
-lf_runtime_destroy(rt);
 ```
+
+Close every successful BeginStep with EndStep even on dispatch failure. Acquire tickets by message index before releasing the view. Read `lf_runtime_get_stats` only between steps on the owner thread. Query, VFS, free, validator and log callbacks cannot re-enter the Runtime.
+
+For lockstep, set `cfg.DeterministicExecution = 1` and disable native code generation before creating the Runtime. Select a deterministic entry module. Replace Realtime with `LF_CORE_SCHEMA_DETERMINISM | LF_CORE_SCHEMA_PRESENTATION` and use the corresponding expected hash. Before Boot set the seed and instruction budget with `lf_runtime_configure_determinism`, enable `lf_runtime_configure_deterministic_sim` and register each action via `lf_runtime_register_action`. Verify `lf_runtime_get_action_catalog_hash`. Use `lf_entity_create_seeded` and `lf_runtime_set_position_fixed` for seeded entities and initial coordinates. Compare frame hashes and fixed-point positions. See [07 · Unity Integration](./07-Unity-Integration.md).
 
 ### 1.2 Synchronous Numeric Formula Evaluation via C ABI
 
@@ -161,4 +170,4 @@ Add the bytecode output folder to `DirectoriesToAlwaysStageAsUFS` in `Config/Def
 
 ---
 
-Previous: [05 · Unreal Engine Integration](./05-UE-Integration.md) | [Table of Contents](../README.md)
+Previous: [05 · Unreal Engine Integration](./05-UE-Integration.md) | [Table of Contents](../README.md) | [07 · Unity Integration](./07-Unity-Integration.md)

@@ -8,11 +8,12 @@
 
 | Tool | Requirement | Purpose |
 | --- | --- | --- |
-| **C++20 Compiler** | MSVC 2022+ / GCC 11+ / Clang 15+ | Build `LuauFlow/` Core and UE plugins |
-| **CMake** | 3.24+ | Standalone build & testing of `LuauFlow/` Core |
+| **C++20 Compiler** | Windows with MSVC ABI, Linux with GCC or Clang | Build `LuauFlow/` Core and UE plugins |
+| **CMake** | 3.28+ | Standalone build & testing of `LuauFlow/` Core |
 | **Python** | 3.10+ (3.12+ recommended) | Buffer code generator, Luau build script, UE bundling |
 | **Unreal Engine** | 5.4 – 5.8 (source or launcher build) | UE plugin integration (UE users only) |
-| **.NET SDK** | 6.0 / 8.0+ (optional) | Run C# `.NET Standard 2.1` protocol wire tests |
+| **.NET** | SDK 10 and runtime 8 | Protocol tests target net10.0, other host tests target net8.0. The SDK libraries target netstandard2.1 |
+| **Unity** | 6000.3.18f1 or Core / Object on 2022.3.14f1 | Git UPM users can go directly to [07 · Unity Integration](./07-Unity-Integration.md). Unity Entities 1.3.14 requires 2022.3.20f1 or later |
 | **luau-lsp** | 1.70.1 (optional) | Static type checking & autocomplete in VSCode |
 
 ---
@@ -94,6 +95,8 @@ Open **Project Settings → Plugins → LuauFlow** (or edit `Config/DefaultLuauF
 ---
 
 ## 4. Defining a Custom Buffer Protocol & Code Generation (Foundation)
+
+> The packaged Unity host uses the built-in schemas. Generating a C# codec alone does not register a custom message with the native shared library. Use the built-in movement and signal messages for [07 · Unity Integration](./07-Unity-Integration.md).
 
 In LuauFlow, all Host→Luau events (`dir: in`) and Luau→Host intents (`dir: out`) are defined once in `*.buffer.yaml` and compiled into C++20, Luau, and optional C# (`.NET Standard 2.1`) codecs by `LuauFlowBufferGen.py`. Authoring your project protocol is a foundational step for every integration.
 

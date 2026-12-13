@@ -12,35 +12,44 @@
 
 ### 1.1 C ABI 最小步进循环
 
+共享库目标 `LuauFlowCShared` 生成 `luauflow.dll` 或 `libluauflow.so`。以下函数片段在 Owner 线程执行，调用方提供脚本读取和日志回调。读取器处理 `@game`、`@luauflow` 和 `@luauflow-gen`。Boot 前应与自身生成的组合 Hash 核对。完整 VFS 与回放见 [test_c_shared.cpp](../../tests/test_c_shared.cpp)。
+
 ```c
 #include "luauflow/c_api.h"
 
-LfRuntimeConfigC cfg;
-lf_runtime_config_init(&cfg);
-cfg.ReadScript = my_vfs_read;
-cfg.Log = my_log;
-cfg.EntryModule = "Scripts/Main.luau";
-
-LfRuntime* rt = lf_runtime_create(&cfg);
-lf_runtime_register_script_root(rt, "@luauflow", "LuauFlow/Scripts/LuauFlow");
-lf_runtime_register_core_schemas(rt, LF_CORE_SCHEMA_REALTIME);
-
-if (lf_runtime_boot(rt) == 0) {
-    LfNameId scriptId = lf_intern_name(rt, "AI.Guard");
-    LfHandle h = lf_entity_create(rt, /*hostType=*/1, scriptId, 0, 0);
-
-    // 显式只读借用窗口：BeginStep -> 读取 Outbound 与签发 Ticket -> EndStep
-    if (lf_runtime_begin_step(rt, 1.0 / 60.0, /*frameIndex=*/1) == 0) {
-        LfBufferSlice out;
-        if (lf_outbound_view(rt, &out) == 0) {
-            // 解析 out.Data[0..out.Size]，对异步命令调用 lf_acquire_action_ticket
+void run_frame(LfVfsReadFn read_script, LfLogFn log, uint64_t expectedSchemaHash)
+{
+    if (lf_get_abi_version() != 1) return;
+    LfRuntimeConfigC cfg;
+    lf_runtime_config_init(&cfg);
+    cfg.ReadScript = read_script;
+    cfg.Log = log;
+    cfg.EntryModule = "@game/main";
+    LfRuntime* rt = lf_runtime_create(&cfg);
+    if (!rt) return;
+    uint64_t hash = 0;
+    if (lf_runtime_register_script_root(rt, "game", "Scripts/Game") == 0 &&
+        lf_runtime_register_core_schemas(rt, LF_CORE_SCHEMA_REALTIME) == 0 &&
+        lf_runtime_finalize_schemas(rt, &hash) == 0 &&
+        hash == expectedSchemaHash && lf_runtime_boot(rt) == 0) {
+        LfNameId script = lf_intern_name(rt, "Agent");
+        LfHandle h = lf_entity_create(rt, 1, script, 0, 0);
+        if (h && lf_runtime_begin_step(rt, 1.0 / 60.0, 1) == 0) {
+            LfBufferSlice out;
+            if (lf_outbound_view(rt, &out) == 0) {
+                /* Dispatch out.Data[0..out.Size) and acquire tickets here. */
+            }
+            lf_runtime_end_step(rt);
         }
-        lf_runtime_end_step(rt);
+        if (h) lf_entity_try_destroy(rt, h, 0);
     }
-    lf_entity_destroy(rt, h, 0);
+    lf_runtime_destroy(rt);
 }
-lf_runtime_destroy(rt);
 ```
+
+每次 BeginStep 成功后，即使派发失败也要调用 EndStep。在释放视图前按消息索引获取票据。`lf_runtime_get_stats` 仅在 Owner 线程步间读取。查询、VFS、释放、校验和日志回调均不得重入 Runtime。
+
+锁步时须在创建 Runtime 前设置 `cfg.DeterministicExecution = 1`，关闭原生代码生成并指定确定性脚本入口。将 Realtime 改为 `LF_CORE_SCHEMA_DETERMINISM | LF_CORE_SCHEMA_PRESENTATION`，改用相应的组合 Hash。Boot 前经 `lf_runtime_configure_determinism` 设置种子和指令预算，启用 `lf_runtime_configure_deterministic_sim`，逐项调用 `lf_runtime_register_action` 注册目录。核对 `lf_runtime_get_action_catalog_hash`，用 `lf_entity_create_seeded` 与 `lf_runtime_set_position_fixed` 设置实体种子和初始位置，再逐帧比较 Hash 与定点位置。C# 示例见[07 · Unity 接入](./07-Unity-Integration.md)。
 
 ### 1.2 通过 C ABI 执行受限同步数值公式求值
 
@@ -161,4 +170,4 @@ python LuauFlow/Tools/CompileScripts.py --project <YourUEProject> `
 
 ---
 
-上一章：[05 · Unreal Engine 接入](./05-UE-Integration.md) | [返回目录](../README.md)
+上一章：[05 · Unreal Engine 接入](./05-UE-Integration.md) | [返回目录](../README.md) | [07 · Unity 接入](./07-Unity-Integration.md)

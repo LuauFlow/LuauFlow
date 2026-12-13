@@ -4,6 +4,8 @@
 
 ---
 
+For GameObjects and Unity Entities, follow [07 · Unity Integration](./07-Unity-Integration.md). The UE Actor and Mass integrations share the action contract. UE replication, GAS and host migration remain engine-specific.
+
 ## 1. Choosing Your Plugin Combination
 
 Enable only the plugins your project needs (all 3 optional extension plugins default to `"EnabledByDefault": false` and are excluded from UBT unless explicitly enabled):

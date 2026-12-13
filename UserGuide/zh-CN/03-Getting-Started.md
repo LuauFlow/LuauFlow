@@ -8,11 +8,12 @@
 
 | 组件 | 版本要求 | 用途 |
 | --- | --- | --- |
-| **C++20 编译器** | MSVC 2022+ / GCC 11+ / Clang 15+ | 编译 `LuauFlow/` 通用核心与 UE 插件 |
-| **CMake** | 3.24+ | 独立构建与测试 `LuauFlow/` 核心 |
+| **C++20 编译器** | Windows 使用 MSVC ABI，Linux 使用 GCC 或 Clang | 编译 `LuauFlow/` 通用核心与 UE 插件 |
+| **CMake** | 3.28+ | 独立构建与测试 `LuauFlow/` 核心 |
 | **Python** | 3.10+（推荐 3.12+） | 运行 Buffer 代码生成器、编译 Luau 静态库、打包脚本 |
 | **Unreal Engine** | 5.4 – 5.8（源码或二进制发行版） | UE 插件接入（仅 UE 用户需要） |
-| **.NET SDK** | 6.0 / 8.0+（可选） | 运行 C# `.NET Standard 2.1` 协议测试 |
+| **.NET** | SDK 10 与运行时 8 | Protocol 测试使用 net10.0，其他宿主测试使用 net8.0，分发程序集使用 netstandard2.1 |
+| **Unity** | 6000.3.18f1，Core / Object 另支持 2022.3.14f1 | Git UPM 用户可直接阅读[07 · Unity 接入](./07-Unity-Integration.md)。Unity Entities 1.3.14 最低要求 2022.3.20f1 |
 | **luau-lsp** | 1.70.1（可选） | VSCode 静态类型检查与补全 |
 
 ---
@@ -94,6 +95,8 @@ PublicDependencyModuleNames.AddRange(new string[] {
 ---
 
 ## 4. 定义自定义 Buffer 协议与代码生成（核心基础）
+
+> Unity 分发包使用内置协议。单独生成 C# 编解码文件不会向原生共享库注册自定义消息。[07 · Unity 接入](./07-Unity-Integration.md) 使用内置移动与信号协议。
 
 在 LuauFlow 中，宿主与脚本之间的所有事件（`dir: in`）与意图命令（`dir: out`）都以 `*.buffer.yaml` 为唯一事实来源，由 `LuauFlowBufferGen.py` 同步生成 C++20、Luau（以及可选 C# `.NET Standard 2.1`）编解码代码。自定义业务意图是接入项目的第一步。
 

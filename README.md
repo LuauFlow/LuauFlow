@@ -14,6 +14,7 @@ LuauFlow combines a **high-performance Luau ↔ C++ binary communication protoco
 
 - **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI (`include/luauflow/c_api.h`) + Luau 0.748 VM + multi-target `*.buffer.yaml` (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
 - **Unreal Engine Plugin Suite (`LuauFlowUEPlugin`, `https://github.com/LuauFlow/LuauFlowUEPlugin`)**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
+- **C# hosts and Unity**. `LuauFlow.Runtime` calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/07-Unity-Integration.md).
 - **Project Layer**: Defines custom game protocols (`0x8000..0xFFFF`), interprets high-level intents (movement, actions, abilities, vehicle controls, interactions) via per-entity executors, and submits immutable completion tickets back to the runtime.
 
 ---
@@ -58,7 +59,7 @@ There is no silver bullet—choose based on your architecture, hot-reload scope,
 
 ### 1. Build & Test the Standalone C++20 Core
 
-**Prerequisites**: CMake 3.24+, C++20 compiler (MSVC / GCC / Clang), Python 3.10+, and optionally .NET SDK (for C# protocol tests).
+**Prerequisites**: CMake 3.28+, C++20 compiler (MSVC ABI on Windows, GCC or Clang on Linux), Python 3.10+, plus the .NET 10 SDK and .NET 8 runtime for the full managed test suite.
 
 ```powershell
 # Clone repository
@@ -95,6 +96,12 @@ For full step-by-step instructions, custom Buffer protocol authoring, and minima
 
 ---
 
+## Install Unity packages
+
+Use the Git entries in [Unity Integration](./UserGuide/en/07-Unity-Integration.md) to install [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). Pin all packages to `v0.1.0`. Keep Core in all profiles and add Object or Entities as needed. Core supplies native libraries for Win64 and Linux x64, built-in scripts and linker rules. Project scripts start at `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`.
+
+Unity 6000.3.18f1 is the primary Editor. Core and Object also run on 2022.3.14f1. By default UPM resolves the Entities dependency. To reproduce the ECS test baseline, pin `com.unity.entities` to 1.3.14 in the project manifest. Its Editor minimum is 2022.3.20f1. For a standalone source build, run `python Tools/RunHostTests.py` from a native developer shell.
+
 ## User Guide
 
 Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a chapter:
@@ -107,6 +114,7 @@ Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a c
 | 04 | [Luau Scripting](./UserGuide/en/04-Luau-Scripting.md) | HFSM, Coroutine Scheduler, Actions, Presentation Mirror, zero-GC practices |
 | 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`), `LuauFlowMass`, Actor↔Mass Rebind |
 | 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
+| 07 | [Unity Integration](./UserGuide/en/07-Unity-Integration.md) | Git UPM installation, Object and ECS examples, mixed hosts, AOT, statistics and lockstep |
 
 ---
 

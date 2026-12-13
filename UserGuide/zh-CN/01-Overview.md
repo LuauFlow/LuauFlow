@@ -15,7 +15,7 @@
 LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**三层职责解耦**解决上述问题：
 
 - **二进制通信协议与通用内核（`LuauFlow`）**：以 `*.buffer.yaml` 单点定义 Luau ↔ C++（及 C#）的强类型线协议，每帧仅一次 `lua_resume` 批量收发事件与意图，并在协议之上提供内置 HFSM、协程调度与异步回执契约；
-- **宿主插件层（`LuauFlowUEPlugin` 或自定义宿主）**：负责把协议与运行时接到宿主（UE Actor、UE Mass Entity 或自定义 C++/C# 引擎的生命周期、句柄解析、帧驱动与路由分发）；
+- **宿主接入层**。`LuauFlowUEPlugin` 负责 Actor 与 Mass，[LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 通过 C# 宿主连接 GameObject 与 Unity Entities。适配器管理生命周期、句柄解析、帧驱动和意图分发。
 - **项目执行层**：负责解释高层意图、执行具体动作并返回结果（玩家动作、NPC 寻路、载具控制、技能系统或锁步仿真）。
 
 同一份 Luau 脚本无需修改即可控制不同类型、不同表现载体的单位行为。
@@ -29,6 +29,7 @@ LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**
 | **Luau ↔ C++ 二进制 Buffer 通信协议（`schema: 1`）** | 通过 `*.buffer.yaml` 单点定义跨边界消息，同时支持纯定长 POD 与扩展复合类型（`struct`、`oneof`、有界 `repeated`、严格键升序有界 `map<K, V>` 与 `required` 句柄）；`LuauFlowBufferGen.py` 自动生成 C++20 头文件、Luau `buffer` 编解码与零 GC / 无 `unsafe` 的 C#（`.NET Standard 2.1` `Span<byte>`）代码，内置自动 `ValidatePayload`、`VisitHandles` 与 64 位 FNV-1a `SchemaHash` 跨端校验 |
 | **每帧单次编排步进 + 可选受限同步数值求值** | 双向二进制 Buffer（`Inbound` 宿主→Luau 事件、`Outbound` Luau→宿主意图）每个逻辑帧仅 1 次编排 `lua_resume` 完成整批实体更新（稳态 Luau GC 分配 `< 1 KB/帧`）；非确定性权威 World 可按需启用受限同步数值公式求值（`lua_pcall`），在隔离只读公式线程、AST 白名单与独立安全点预算下执行 |
 | **引擎无关 C++20 核心与 C ABI** | `namespace lf` 零异常、零 RTTI、零引擎依赖，同时提供平展 C ABI（`luauflow/c_api.h`）供外部 C/C++/Rust/C# 宿主嵌入与同步数值求值 |
+| [07 · Unity 接入](./07-Unity-Integration.md) | Core、Object、Entities 三包按需安装。两类宿主共用一个 VM、帧驱动和动作契约。 |
 | **内置 `--!strict` 行为编排框架** | 提供 `@luauflow/hfsm`（声明式层级状态机）、`@luauflow/scheduler`（对象池化协程、异步动作与预留终态可靠交付）、`@luauflow/actions`（通用移动封装）、`@luauflow/presentation`（可选 16 字节 POD 表现状态镜像） |
 | **模块化 UE 5.4–5.8 插件套件** | 必选 `LuauFlowCore`（含供 `UWorldSubsystem` / `UGameplayAbility` 共用的 Virtual `ULuauFlowScriptBinding`）+ 按需宿主插件 `LuauFlowActor` / `LuauFlowMass` + 默认关闭的可选扩展 `LuauFlowActorGAS`（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、`LuauFlowMassStandard`、`LuauFlowMassActorBridge` |
 | **无损 Object ↔ ECS 重绑** | 在保持 48 位 `EntityId` 与黑板状态不变的前提下，将实体在 Object 与 ECS 宿主之间动态切换（例如 UE 中的 Actor ↔ Mass），自动递增 `HostEpoch` 并过滤旧宿主滞留回执 |

@@ -18,6 +18,9 @@ LuauFlow 的内置框架与生成协议均开启 `--!strict`，并通过 `.luaur
 | `@luauflow/det/fx` | 确定性 53 位定点数学（`SCALE = 10000`） |
 | `@luauflow/det/ordered` | 确定性有序表迭代工具 |
 | `@luauflow-gen/*` | 由 `LuauFlowBufferGen.py` 生成的协议编解码模块（如 `Core.buffer.gen`、`CoreRealtime.buffer.gen`、`CorePresentation.buffer.gen`） |
+| `@game/*` | 项目模块。在 Unity 中，`@game/AI/Guard` 对应 `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau` |
+
+Unity 通过 `LuauFlowWorld.CreateScriptSource()` 加载内置框架和生成协议，Player 打包见[07 · Unity 接入](./07-Unity-Integration.md)。LookAt 目标销毁时表现镜像清空引用并重试脏快照。必需的 Payload 目标仍须严格校验。
 
 ---
 
