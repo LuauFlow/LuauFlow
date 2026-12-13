@@ -818,6 +818,28 @@ end)
     REQUIRE(world.Vm.BeginStep(0.05, 5).Status == StepStatus::Ok);
     REQUIRE(Messages(world.Vm.GetInboundView()).empty());
     world.Vm.EndStep();
+
+    // The simulator owns its tickets internally. Check the wire and position too:
+    // the absence of a ticket returned to the host alone cannot prove cancellation.
+    const auto moving = handles[2];
+    REQUIRE(world.Vm.GetActiveActionToken(moving) == 3);
+    REQUIRE(sim->GetPosition(moving.GetEntityId(), pos));
+    const auto stoppedX = pos.X.Raw;
+    REQUIRE(world.Vm.Rebind(moving, HostType::Mass, 0, Core::MigrationHandoffPolicy::Cancel,
+        rebound, epoch, ticket, issued));
+    REQUIRE(!issued && world.Vm.Step(0.05, 6).Status == StepStatus::Ok);
+    REQUIRE(world.Vm.GetActiveActionToken(rebound) == 0);
+    Handle returned;
+    REQUIRE(world.Vm.Rebind(rebound, HostType::Virtual, 0, Core::MigrationHandoffPolicy::ContinueExisting,
+        returned, epoch, ticket, issued));
+    REQUIRE(!issued && returned == moving && epoch == 3);
+    REQUIRE(world.Vm.BeginStep(0.05, 7).Status == StepStatus::Ok);
+    messages = Messages(world.Vm.GetInboundView());
+    REQUIRE(messages.size() == 1 && messages[0].Target == returned);
+    const auto back = messages[0].ReadAs<Core::HostMigrated>();
+    REQUIRE(back && back->ActiveToken == 0);
+    world.Vm.EndStep();
+    REQUIRE(sim->GetPosition(moving.GetEntityId(), pos) && pos.X.Raw == stoppedX);
 }
 
 void TestWorkerShuffle()

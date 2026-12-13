@@ -476,9 +476,17 @@ BufferStatus InboundBuffer::Rebind(Handle current, HostType newType, std::uint64
     std::uint16_t newEpoch = 0;
     const Handle newHandle = m_Handles.Rebind(current, newType, newHostUserData, newEpoch);
     auto* slot = m_Handles.FindInFlight(newHandle);
-    const auto token = slot->bTerminalDeliveredToLuau || slot->bCancelledByScript ? 0 : slot->ActiveToken;
+    auto token = slot->bTerminalDeliveredToLuau || slot->bCancelledByScript ? 0 : slot->ActiveToken;
     if (token != 0 && slot->bCompleted)
         policy = HandoffPolicy::ContinueExisting;
+    else if (token != 0 && policy == HandoffPolicy::ContinueExisting &&
+        (slot->ActiveHandle != current || slot->ActiveEpoch != previous.HostEpoch))
+    {
+        // A residual token without a matching owner cannot authorize a replacement
+        // ticket. A pending Cancel or Reemit already took precedence in MergePolicy.
+        *slot = {};
+        token = 0;
+    }
     payload.NewHost = static_cast<std::uint8_t>(newType);
     payload.NewEpoch = newEpoch;
     payload.ActiveToken = token;
@@ -555,7 +563,20 @@ void InboundBuffer::DeliverControl(const PendingControl& control)
     {
         auto& index = m_MigrationIndices[target.GetSlot()];
         if (index != 0 && &m_PendingControlQueue[index - 1] == &control)
+        {
             index = 0;
+            // Cancel and Reemit need the old token only until this migration reaches
+            // the front buffer. A successful Luau reemit registers it again at the
+            // new epoch. Never retire a newer action or an accepted terminal result.
+            alignas(std::max_align_t) Core::HostMigrated migration;
+            std::memcpy(&migration, control.Payload, sizeof(migration));
+            if (migration.ActiveToken != 0 && migration.HandoffPolicy != HandoffPolicy::ContinueExisting)
+            {
+                auto* slot = m_Handles.FindInFlight(target);
+                if (slot && slot->ActiveToken == migration.ActiveToken && slot->ActiveHandle.IsZero() && !slot->bCompleted)
+                    *slot = {};
+            }
+        }
     }
 }
 

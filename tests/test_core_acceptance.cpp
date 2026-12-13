@@ -212,11 +212,14 @@ void GrowTwiceAndExactOverflow()
     limited.Vm.EndStep();
     REQUIRE(limited.Vm.DestroyEntity(rejected, 0));
     limited.Step(); // Free the only lifecycle event in this frame.
-    limited.Rebind(active, HostType::Mass, Handoff::Reemit);
+    const auto moved = limited.Rebind(active, HostType::Mass, Handoff::Reemit);
     limited.Begin(1);
     REQUIRE(FrameReader(limited.Vm.GetOutboundView()).Next().MessageId == Core::RequestDespawn::MessageId);
     REQUIRE(limited.Vm.GetStats().OverflowCount == 2);
     limited.Vm.EndStep();
+    REQUIRE(limited.Vm.GetActiveActionToken(moved) == 0);
+    limited.Rebind(moved, HostType::Actor, Handoff::ContinueExisting);
+    limited.Step(1); // Only the fixture's HostMigrated handler writes a marker.
     limited.Step();
 
     // Both initial mirrors were dirty while the Outbound prefix took their space.

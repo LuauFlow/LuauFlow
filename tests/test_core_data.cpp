@@ -365,6 +365,25 @@ void TestMigration()
 {
     SchemaRegistry schema;
     RegisterCore(schema);
+    // Exercise the credential check independently of normal migration retirement.
+    for (const bool missingHandle : {false, true})
+    {
+        HandleRegistry handles;
+        const auto target = handles.Allocate(HostType::Actor);
+        InboundBuffer buffer(schema, handles, RuntimeId, 128, 1);
+        StartAction(handles, target, 18);
+        auto* slot = handles.FindInFlight(target);
+        if (missingHandle)
+            slot->ActiveHandle = {};
+        else
+            ++slot->ActiveEpoch;
+        MigrationResult moved;
+        REQUIRE(buffer.Rebind(target, HostType::Mass, 0, Policy::ContinueExisting, moved) == Ok);
+        REQUIRE(moved.ReplacementTicket.Token == 0 && handles.FindInFlight(moved.NewHandle)->ActiveToken == 0);
+        REQUIRE(buffer.FlushToFront(1) == Ok);
+        REQUIRE(InboundReader(buffer.Front()).Read<Core::HostMigrated>().ActiveToken == 0);
+    }
+
     constexpr std::array policies{Policy::ContinueExisting, Policy::Reemit, Policy::Cancel};
     for (std::size_t i = 0; i < policies.size(); ++i)
     {

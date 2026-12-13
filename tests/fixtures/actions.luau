@@ -25,7 +25,8 @@ local function run(ctx)
     elseif ctx.spawnFlags == 3 then
         goal = Scheduler.waitEvent(ctx, goalEvent).Other
     end
-    local result, token = Scheduler.runAction(ctx, emit, emit, goal)
+    local reemit = if ctx.spawnFlags == 5 then nil else emit
+    local result, token = Scheduler.runAction(ctx, emit, reemit, goal)
     assert(token ~= 0, "Action was not issued")
     assert(LF.requestDespawn(ctx, result))
 end

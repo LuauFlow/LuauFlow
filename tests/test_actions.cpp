@@ -269,6 +269,74 @@ void StagedHandoffBothDirections()
     }
 }
 
+void RevokedHandoffAcrossFrames()
+{
+    for (const bool deterministic : {false, true})
+        for (const auto policy : {Handoff::Cancel, Handoff::Reemit})
+        {
+            ActionWorld world;
+            if (deterministic)
+                world.EnableDeterministicExecution();
+            world.Boot();
+            // Without a reemit callback the scheduler also settles Reemit as Cancelled.
+            const auto original = world.Start(policy == Handoff::Reemit ? 5 : 0);
+            const auto moved = world.Rebind(original.Handle, HostType::Mass, policy);
+            world.Begin(1);
+            ExpectInbound(world, {Core::Id::HostMigrated});
+            const auto migration = Payload<Core::HostMigrated>(FrameReader(RuntimeTestAccess::Inbound(world.Vm)).Next());
+            REQUIRE(migration.ActiveToken == original.Token && migration.HandoffPolicy == policy);
+            world.ExpectResult(moved, Result::Cancelled);
+            world.Vm.EndStep();
+
+            // Return to the same full handle, but in a later epoch. No executor owns the old token.
+            REQUIRE(!world.Vm.HasHostActionToContinue(moved));
+            const auto active = world.Vm.GetActiveActionToken(moved);
+            Handle returned;
+            std::uint16_t epoch = 0;
+            ActionTicket replacement = original;
+            bool issued = true;
+            REQUIRE(world.Vm.Rebind(moved, HostType::Actor, 0, Handoff::ContinueExisting,
+                returned, epoch, replacement, issued));
+            REQUIRE(returned == original.Handle && epoch == 3);
+            REQUIRE(!issued && replacement.Token == 0);
+            REQUIRE(active == 0 && world.Vm.GetActiveActionToken(returned) == 0);
+            REQUIRE(world.Vm.SubmitActionDone(original, Result::Succeeded) == BufferStatus::InvalidTicket);
+            auto stale = original;
+            stale.StartEpoch = epoch;
+            REQUIRE(world.Vm.SubmitActionDone(stale, Result::Succeeded) == BufferStatus::InvalidTicket);
+            world.Begin(0);
+            ExpectInbound(world, {Core::Id::HostMigrated});
+            const auto next = Payload<Core::HostMigrated>(FrameReader(RuntimeTestAccess::Inbound(world.Vm)).Next());
+            REQUIRE(next.ActiveToken == 0 && next.PrevEpoch == 2 && next.NewEpoch == 3);
+            world.Vm.EndStep();
+            world.Step();
+        }
+}
+
+void ReemittedHandoffAcrossFrames()
+{
+    ActionWorld world;
+    world.Boot();
+    const auto original = world.Start();
+    const auto moved = world.Rebind(original.Handle, HostType::Mass, Handoff::Reemit);
+    world.Begin(1);
+    const auto reissued = world.Acquire();
+    REQUIRE(reissued.Handle == moved && reissued.Token == original.Token && reissued.StartEpoch == 2);
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.HasHostActionToContinue(moved));
+    ActionTicket continued;
+    const auto returned = world.Rebind(moved, HostType::Actor, Handoff::ContinueExisting, &continued);
+    REQUIRE(continued.Token == original.Token && continued.StartEpoch == 3);
+    REQUIRE(world.Vm.SubmitActionDone(original, Result::Succeeded) == BufferStatus::InvalidTicket);
+    REQUIRE(world.Vm.SubmitActionDone(reissued, Result::Succeeded) == BufferStatus::InvalidTicket);
+    world.Complete(continued);
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::HostMigrated, Core::Id::ActionDone});
+    world.ExpectResult(returned, Result::Succeeded);
+    world.Vm.EndStep();
+    world.Step();
+}
+
 void BackloggedReplacement()
 {
     for (const bool hadOldAction : {false, true})
@@ -571,6 +639,8 @@ void CancellationAndHandoff()
     DeferredStopAcknowledgement();
     RepeatedAndDelayedCancel();
     StagedHandoffBothDirections();
+    RevokedHandoffAcrossFrames();
+    ReemittedHandoffAcrossFrames();
 }
 
 void CompletionAuthorityMatrix()
