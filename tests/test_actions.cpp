@@ -4,6 +4,7 @@
 #include "luauflow/c_api.h"
 
 #include <array>
+#include <thread>
 
 namespace acceptance
 {
@@ -148,6 +149,123 @@ void ExternalCompletion()
         world.Vm.EndStep();
         REQUIRE(world.Vm.SubmitActionDone(simulation.Queued, Result::Succeeded) == BufferStatus::InvalidTicket);
         world.Step();
+    }
+}
+
+void ScriptCancellationRevokesHostTicket()
+{
+    ActionWorld world;
+    world.Boot();
+    const auto old = world.Start(4);
+    world.Begin(1);
+    const auto cancel = Payload<Core::CancelAction>(FrameReader(world.Vm.GetOutboundView()).Next());
+    REQUIRE(cancel.Token == old.Token);
+    Handle premature;
+    uint16_t epoch = 0;
+    bool issued = false;
+    ActionTicket unused;
+    REQUIRE(!world.Vm.Rebind(old.Handle, HostType::Mass, 0, Handoff::ContinueExisting,
+        premature, epoch, unused, issued));
+    REQUIRE(!world.Vm.HasHostActionToContinue(old.Handle));
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Cancelled) == BufferStatus::InvalidTicket);
+    REQUIRE(world.Vm.AcquireActionTicket(0, unused) == lf::LF_TICKET_NO_TICKET_VALID);
+    REQUIRE(world.Vm.GetActiveActionToken(old.Handle) == 0);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Succeeded) == BufferStatus::InvalidTicket);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Cancelled) == BufferStatus::Ok);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Cancelled) == BufferStatus::InvalidTicket);
+    const auto moved = world.Rebind(old.Handle, HostType::Mass, Handoff::ContinueExisting);
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.GetActiveActionToken(moved) == 0);
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::HostMigrated});
+    const auto next = world.Acquire();
+    REQUIRE(next.Token == old.Token + 1 && next.Handle == moved);
+    world.Vm.EndStep();
+    world.Complete(next);
+}
+
+void DeferredStopAcknowledgement()
+{
+    ActionWorld world;
+    world.Boot();
+    const auto old = world.Start(4);
+    world.Begin(1);
+    ActionTicket unused;
+    REQUIRE(world.Vm.AcquireActionTicket(0, unused) == lf::LF_TICKET_NO_TICKET_VALID);
+    world.Vm.EndStep();
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Succeeded) == BufferStatus::InvalidTicket);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Cancelled) == BufferStatus::Ok);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Cancelled) == BufferStatus::InvalidTicket);
+    REQUIRE(!world.Vm.HasHostActionToContinue(old.Handle));
+    world.Begin(1);
+    ExpectInbound(world, {});
+    REQUIRE(world.Acquire().Token == old.Token + 1);
+    world.Vm.EndStep();
+}
+
+void RepeatedAndDelayedCancel()
+{
+    ActionWorld world;
+    world.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local P = require("@luauflow-gen/CorePresentation.buffer.gen")
+local action = LF.name("Test")
+local id
+HFSM.register(LF.name("OneAction"), HFSM.define({
+    name = "OneAction", initial = "Active",
+    states = { Active = { enter = function(ctx) id = ctx.id end } },
+}))
+Step.onPostStep(function()
+    local frame = LF.frame()
+    if frame == 1 then
+        assert(P.write_PlayAction(Wire.out, id, 1, action, 1000))
+    elseif frame == 2 then
+        assert(Core.write_CancelAction(Wire.out, id, 1))
+        assert(P.write_PlayAction(Wire.out, id, 2, action, 1000))
+        assert(Core.write_CancelAction(Wire.out, id, 1))
+    else
+        assert(Core.write_CancelAction(Wire.out, id, 1))
+    end
+end)
+)lua");
+    world.Boot();
+    const auto old = world.Start();
+    world.Begin(3);
+    const auto next = world.Acquire(1);
+    REQUIRE(next.Token == 2 && next.Handle == old.Handle);
+    REQUIRE(world.Vm.SubmitActionDone(old, Result::Succeeded) == BufferStatus::InvalidTicket);
+    world.Vm.EndStep();
+    world.Step(1);
+    REQUIRE(world.Vm.GetActiveActionToken(old.Handle) == next.Token);
+    world.Complete(next);
+}
+
+void StagedHandoffBothDirections()
+{
+    for (bool fromMass : {false, true})
+    {
+        ActionWorld world;
+        world.Boot();
+        auto ticket = world.Start();
+        if (fromMass)
+        {
+            ActionTicket moved;
+            world.Rebind(ticket.Handle, HostType::Mass, Handoff::ContinueExisting, &moved);
+            ticket = moved;
+        }
+        REQUIRE(world.Vm.HasHostActionToContinue(ticket.Handle));
+        REQUIRE(world.Vm.GetInboundStaging().PushReceiptCandidate(0, ticket, Result::Succeeded) == BufferStatus::Ok);
+        REQUIRE(world.Vm.DrainStagingForMigration());
+        REQUIRE(!world.Vm.HasHostActionToContinue(ticket.Handle));
+        REQUIRE(world.Vm.GetActiveActionToken(ticket.Handle) == ticket.Token);
+        const auto final = world.Rebind(ticket.Handle, fromMass ? HostType::Actor : HostType::Mass, Handoff::ContinueExisting);
+        world.Begin(1);
+        world.ExpectResult(final, Result::Succeeded);
+        world.Vm.EndStep();
     }
 }
 
@@ -321,11 +439,13 @@ void ExternalHostBoundary()
     const auto ticket = world.Start();
     REQUIRE(world.Vm.GetActiveActionToken(ticket.Handle) == ticket.Token);
     REQUIRE(world.Vm.GetActiveActionToken({}) == 0);
+    REQUIRE(world.Vm.HasHostActionToContinue(ticket.Handle));
     REQUIRE(world.Vm.GetInboundStaging().PushReceiptCandidate(0, ticket, Result::Succeeded) == BufferStatus::Ok);
     REQUIRE(world.Vm.DrainStagingForMigration());
     const auto* slot = world.Vm.GetHandleRegistry().FindInFlight(ticket.Handle);
     REQUIRE(slot && slot->bCompleted && !slot->bTerminalDeliveredToLuau);
 
+    REQUIRE(!world.Vm.HasHostActionToContinue(ticket.Handle));
     const auto moved = world.Rebind(ticket.Handle, HostType::Mass, Handoff::ContinueExisting);
     REQUIRE(world.Vm.GetActiveActionToken(ticket.Handle) == 0);
     REQUIRE(world.Vm.GetActiveActionToken(moved) == ticket.Token);
@@ -445,6 +565,14 @@ void ControlQueueFull()
 }
 }
 
+void CancellationAndHandoff()
+{
+    ScriptCancellationRevokesHostTicket();
+    DeferredStopAcknowledgement();
+    RepeatedAndDelayedCancel();
+    StagedHandoffBothDirections();
+}
+
 void CompletionAuthorityMatrix()
 {
     HostRejection();
@@ -522,6 +650,49 @@ void HandleGenerationAndPayload()
     ExpectInbound(world, {Core::Id::ActionDone});
     world.ExpectResult(live, Result::Failed);
     world.Vm.EndStep();
+}
+
+void CAbiCallbackGuards()
+{
+    struct CallbackProbe
+    {
+        LfRuntime* Runtime = nullptr;
+        bool Logged = false;
+        unsigned Reads = 0;
+    } probe;
+    LfRuntimeConfigC guarded;
+    lf_runtime_config_init(&guarded);
+    guarded.UserData = &probe;
+    guarded.ReadScript = [](void* ud, const char*, uint8_t**, size_t*, uint8_t*, LfVfsFreeFn*) -> int32_t {
+        auto& ctx = *static_cast<CallbackProbe*>(ud);
+        ++ctx.Reads;
+        REQUIRE(lf_intern_name(ctx.Runtime, "VfsReentry") == 0);
+        lf_runtime_destroy(ctx.Runtime);
+        return 0;
+    };
+    guarded.Log = [](void* ud, uint8_t, const char* message) {
+        auto& ctx = *static_cast<CallbackProbe*>(ud);
+        if (!ctx.Logged && std::strstr(message, "Runtime boot failed"))
+        {
+            ctx.Logged = true;
+            const auto reads = ctx.Reads;
+            REQUIRE(lf_runtime_boot(ctx.Runtime) != 0);
+            REQUIRE(ctx.Reads == reads);
+            REQUIRE(lf_runtime_begin_step(ctx.Runtime, 0.01, 1) != 0);
+            REQUIRE(lf_intern_name(ctx.Runtime, "LogReentry") == 0);
+        }
+    };
+    probe.Runtime = lf_runtime_create(&guarded);
+    REQUIRE(probe.Runtime && lf_runtime_register_core_schemas(probe.Runtime, 0) == 0);
+    std::thread wrongOwner([&probe] {
+        REQUIRE(lf_runtime_configure_determinism(probe.Runtime, 10, 0) != 0);
+        REQUIRE(lf_runtime_boot(probe.Runtime) != 0);
+        lf_runtime_destroy(probe.Runtime);
+    });
+    wrongOwner.join();
+    REQUIRE(lf_runtime_boot(probe.Runtime) != 0 && probe.Logged && probe.Reads > 0);
+    REQUIRE(lf_runtime_begin_step(probe.Runtime, 0.01, 1) != 0);
+    lf_runtime_destroy(probe.Runtime);
 }
 
 void CAbiSmoke()

@@ -1,0 +1,4 @@
+# Generated codecs and packaged Luau sources are compared byte for byte.
+*.gen.hpp text eol=lf
+*.gen.cs text eol=lf
+*.luau text eol=lf

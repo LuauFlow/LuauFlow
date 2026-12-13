@@ -4,6 +4,7 @@ local Core = require("@luauflow-gen/Core.buffer.gen")
 local Presentation = require("@luauflow-gen/CorePresentation.buffer.gen")
 local Entity = require("@luauflow/entity")
 local HFSM = require("@luauflow/hfsm")
+local Host = require("@luauflow/host")
 local LF = require("@luauflow/core")
 local Pool = require("@luauflow/pool")
 local Scheduler = require("@luauflow/scheduler")
@@ -66,8 +67,39 @@ local function onSpawn(ctx: Context)
     end
 end
 
+-- Intrusive observer lists keyed by generation-bearing EntityId. One observer
+-- has at most one target, so changing targets never allocates a per-target table.
+local firstObserver: { [number]: number } = {}
+local previousObserver: { [number]: number } = {}
+local nextObserver: { [number]: number } = {}
+local bindings = Host.bindings
+local resolve = if bindings then bindings.native.resolveHandleInfo else nil
+
+local function unlinkObserver(id: number, target: number)
+    if target == 0 then return end
+    local prev, following = previousObserver[id], nextObserver[id]
+    if prev then
+        nextObserver[prev] = following
+    else
+        firstObserver[target] = following
+    end
+    if following then previousObserver[following] = prev end
+    previousObserver[id], nextObserver[id] = nil, nil
+end
+
 local function onDespawn(ctx: Context)
-    invalidate(ctx.id)
+    local id = ctx.id
+    if ctx.synced then unlinkObserver(id, ctx.synced.lookAt) end
+    while firstObserver[id] do
+        local observerId = firstObserver[id]
+        local observer = Entity.find(observerId)
+        unlinkObserver(observerId, id)
+        if observer and observer.synced and observer.synced.lookAt == id then
+            observer.synced.lookAt = 0
+            markDirty(observer)
+        end
+    end
+    invalidate(id)
     if ctx.synced and ctx.synced ~= defaultState then
         Pool.release(statePool, ctx.synced)
     end
@@ -122,6 +154,13 @@ function Mirror.setLookAt(ctx: Context, target: number)
     assert(target >= 0 and target <= 281474976710655 and target == math.floor(target), "Invalid LookAt EntityId")
     local state = stateFor(ctx)
     if target ~= state.lookAt then
+        local id = ctx.id
+        unlinkObserver(id, state.lookAt)
+        if target ~= 0 then
+            local head = firstObserver[target]
+            if head then previousObserver[head] = id end
+            nextObserver[id], firstObserver[target] = head, id
+        end
         mutableState(ctx, state).lookAt = target
         markDirty(ctx)
     end
@@ -174,6 +213,12 @@ function Mirror.flushDirty()
         local ctx = Entity.find(id)
         local current = if ctx then ctx.synced else nil
         local sent = if ctx then ctx._syncedSent or defaultState else defaultState
+        -- The registry may already have dropped a target whose lifecycle
+        -- message is still queued behind this frame's inbound budget.
+        if current and current.lookAt ~= 0 and resolve and not resolve(current.lookAt) then
+            unlinkObserver(id, current.lookAt)
+            current.lookAt = 0
+        end
         if not ctx or not current or dirtyEpoch[id] ~= ctx.hostEpoch then
             invalidate(id)
         elseif ctx._syncedSentEpoch == ctx.hostEpoch and current.flags == sent.flags and current.stance == sent.stance

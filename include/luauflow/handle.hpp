@@ -18,6 +18,7 @@ struct InFlightActionSlot
     bool bCompleted = false;
     bool bTerminalDeliveredToLuau = false;
     bool bCancelledByScript = false;
+    bool bHostCancelDelivered = false; // Acknowledgement only, never grants completion rights.
 };
 
 struct ResolvedHandle

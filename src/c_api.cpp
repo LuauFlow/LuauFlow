@@ -6,8 +6,37 @@
 #include "luauflow/generated/CoreRealtime.buffer.gen.hpp"
 #include "luauflow/runtime.hpp"
 
+#include "luauflow/replay.hpp"
+#include <lua.h>
+#include <lualib.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <deque>
 #include <new>
 #include <utility>
+
+namespace
+{
+struct Query final : lf::IQueryProvider
+{
+    LfRuntime* Owner = nullptr;
+    std::string Name, Signature;
+    LfQueryFn Fn = nullptr;
+    void* Data = nullptr;
+    uint8_t Kinds[LF_QUERY_MAX_ARGS]{};
+    uint8_t Arity = 0, Return = 0;
+    bool Nullable = false;
+    lf::NativeFnMeta Meta;
+
+    const lf::NativeFnMeta* GetFunctions(std::size_t& count) const override
+    {
+        count = 1;
+        return &Meta;
+    }
+};
+}
 
 struct LfRuntime
 {
@@ -25,14 +54,47 @@ struct LfRuntime
     uint32_t MaxNumericFormulaSourceBytes = lf::DefaultMaxNumericFormulaSourceBytes;
     const std::thread::id Owner = std::this_thread::get_id();
     mutable unsigned CallDepth = 0;
+    bool InHostCallback = false;
     LfOutboundCallback StepCallback = nullptr;
     void* StepCallbackData = nullptr;
     bool SchemasRegistered = false;
+    bool Borrowed = false;
+    uint32_t SampleFrame = 0;
+    uint64_t NativeStepNs = 0;
+    uint64_t CallbackNs = 0;
+    bool UsedActionId[256]{};
+    bool EnableSim = false;
+    bool HasCatalog = false;
+    lf::ActionCatalog Catalog;
+    std::deque<Query> Queries; // Stable addresses until after native teardown.
     mutable lf::Runtime Runtime;
 };
 
 namespace
 {
+// Check the immutable owner before reading any mutable per-runtime state.
+bool CanEnter(const LfRuntime* rt)
+{
+    return rt && rt->Owner == std::this_thread::get_id() && !rt->InHostCallback;
+}
+
+using SampleClock = std::chrono::steady_clock;
+uint64_t ElapsedNs(SampleClock::time_point start)
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        SampleClock::now() - start).count());
+}
+
+// Only wrap host code. No Luau API that can longjmp is called in this scope.
+// Outbound dispatch is intentionally separate: acquire, submit and numeric evaluation
+// are part of the public dispatch contract.
+struct HostCallback
+{
+    explicit HostCallback(LfRuntime& rt) : Runtime(rt) { Runtime.InHostCallback = true; }
+    ~HostCallback() { Runtime.InHostCallback = false; }
+    LfRuntime& Runtime;
+};
+
 struct RuntimeCall
 {
     explicit RuntimeCall(const LfRuntime& runtime) : Runtime(runtime) { ++Runtime.CallDepth; }
@@ -40,7 +102,6 @@ struct RuntimeCall
     const LfRuntime& Runtime;
 };
 
-const LfRuntimeConfigC& ConfigOf(void* userData) { return static_cast<LfRuntime*>(userData)->Config; }
 int32_t StatusCode(lf::BufferStatus status) { return -static_cast<int32_t>(status); }
 }
 
@@ -76,7 +137,7 @@ LfRuntime* lf_runtime_create(const LfRuntimeConfigC* cfg)
 
 void lf_runtime_destroy(LfRuntime* rt)
 {
-    if (rt && rt->CallDepth == 0)
+    if (CanEnter(rt) && rt->CallDepth == 0 && !rt->Borrowed)
     {
         ++rt->CallDepth;
         delete rt;
@@ -85,15 +146,16 @@ void lf_runtime_destroy(LfRuntime* rt)
 
 int32_t lf_runtime_register_script_root(LfRuntime* rt, const char* alias, const char* baseDir)
 {
-    return rt && alias && baseDir && rt->Runtime.RegisterScriptRoot(alias, baseDir) ? 0 : -1;
+    return CanEnter(rt) && alias && baseDir && rt->Runtime.RegisterScriptRoot(alias, baseDir) ? 0 : -1;
 }
 
 int32_t lf_runtime_register_deterministic_script_validator(LfRuntime* rt, LfDeterministicScriptValidatorFn validator,
     void* userData)
 {
-    if (!rt || !validator || !rt->Runtime.RegisterDeterministicScriptValidator(
+    if (!CanEnter(rt) || !validator || !rt->Runtime.RegisterDeterministicScriptValidator(
         [](void* context, const char* path, const char* source, size_t size) {
-            const auto& runtime = *static_cast<LfRuntime*>(context);
+            auto& runtime = *static_cast<LfRuntime*>(context);
+            const HostCallback callback(runtime);
             return runtime.ValidateScript(runtime.ValidatorData, path, source, size) != 0;
         }, rt))
         return -1;
@@ -104,7 +166,7 @@ int32_t lf_runtime_register_deterministic_script_validator(LfRuntime* rt, LfDete
 
 int32_t lf_runtime_configure_watchdogs(LfRuntime* rt, uint32_t bootMs, uint32_t hotReloadMs, uint32_t firstStepMs)
 {
-    if (!rt || rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0 ||
+    if (!CanEnter(rt) || rt->CallDepth != 0 ||
         (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized && rt->Runtime.GetState() != lf::RuntimeState::Faulted))
         return -1;
     rt->Watchdogs = LfRuntime::WatchdogOverrides{bootMs, hotReloadMs, firstStepMs};
@@ -113,7 +175,7 @@ int32_t lf_runtime_configure_watchdogs(LfRuntime* rt, uint32_t bootMs, uint32_t 
 
 int32_t lf_runtime_configure_determinism(LfRuntime* rt, uint64_t matchSeed, uint64_t maxInstructions)
 {
-    if (!rt || rt->CallDepth != 0 || (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized &&
+    if (!CanEnter(rt) || rt->CallDepth != 0 || (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized &&
         rt->Runtime.GetState() != lf::RuntimeState::Faulted))
         return -1;
     rt->MatchSeed = matchSeed;
@@ -123,7 +185,7 @@ int32_t lf_runtime_configure_determinism(LfRuntime* rt, uint64_t matchSeed, uint
 
 int32_t lf_runtime_register_deterministic_manifest(LfRuntime* rt, const char* manifestText, size_t size)
 {
-    if (!rt || !manifestText || rt->CallDepth != 0)
+    if (!CanEnter(rt) || !manifestText || rt->CallDepth != 0)
         return -1;
     const RuntimeCall call(*rt);
     return rt->Runtime.RegisterDeterministicManifest({manifestText, size}) ? 0 : -1;
@@ -132,7 +194,7 @@ int32_t lf_runtime_register_deterministic_manifest(LfRuntime* rt, const char* ma
 int32_t lf_runtime_register_core_schemas(LfRuntime* rt, uint32_t optionalSchemas)
 {
     constexpr uint32_t knownMask = LF_CORE_SCHEMA_PRESENTATION | LF_CORE_SCHEMA_REALTIME | LF_CORE_SCHEMA_DETERMINISM;
-    if (!rt || rt->SchemasRegistered || (optionalSchemas & ~knownMask) ||
+    if (!CanEnter(rt) || rt->SchemasRegistered || (optionalSchemas & ~knownMask) ||
         (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized && rt->Runtime.GetState() != lf::RuntimeState::Faulted))
         return -1;
     auto& schema = rt->Runtime.GetSchemaRegistry();
@@ -149,7 +211,7 @@ int32_t lf_runtime_register_core_schemas(LfRuntime* rt, uint32_t optionalSchemas
 
 int32_t lf_runtime_boot(LfRuntime* rt)
 {
-    if (!rt)
+    if (!CanEnter(rt) || rt->CallDepth != 0)
         return -1;
     const RuntimeCall call(*rt);
     const auto& c = rt->Config;
@@ -170,6 +232,8 @@ int32_t lf_runtime_boot(LfRuntime* rt)
     }
     config.EnableNativeCodegen = c.EnableNativeCodegen != 0;
     config.DeterministicExecution = c.DeterministicExecution != 0;
+    config.EnableCoreDeterministicSim = rt->EnableSim;
+    config.ActionCatalog = rt->HasCatalog ? &rt->Catalog : nullptr;
     config.MatchSeed = rt->MatchSeed;
     config.MaxDeterministicInstructions = rt->MaxDeterministicInstructions;
     config.EnableNumericEval = rt->EnableNumericEval;
@@ -177,7 +241,9 @@ int32_t lf_runtime_boot(LfRuntime* rt)
     config.MaxNumericFormulaSourceBytes = rt->MaxNumericFormulaSourceBytes;
     if (c.Alloc)
         config.Alloc = [](void* ud, void* ptr, size_t oldSize, size_t newSize) {
-            const auto& host = ConfigOf(ud);
+            auto& runtime = *static_cast<LfRuntime*>(ud);
+            const HostCallback callback(runtime);
+            const auto& host = runtime.Config;
             return host.Alloc(host.UserData, ptr, oldSize, newSize);
         };
     if (c.ReadScript)
@@ -186,19 +252,23 @@ int32_t lf_runtime_boot(LfRuntime* rt)
             auto& runtime = *static_cast<LfRuntime*>(ud);
             const auto& host = runtime.Config;
             uint8_t isBytecode = static_cast<uint8_t>(*bytecode);
+            const HostCallback callback(runtime);
             runtime.ReleaseScript = nullptr;
             const bool found = host.ReadScript(host.UserData, path, data, size, &isBytecode, &runtime.ReleaseScript) != 0;
             *bytecode = isBytecode != 0;
             if (runtime.ReleaseScript)
                 *release = [](void* context, uint8_t* bytes) {
                     auto& owner = *static_cast<LfRuntime*>(context);
+                    const HostCallback releaseCallback(owner);
                     std::exchange(owner.ReleaseScript, nullptr)(owner.Config.UserData, bytes);
                 };
             return found;
         };
     if (c.Log)
         config.Log = [](void* ud, lf::LogLevel level, const char* message) {
-            const auto& host = ConfigOf(ud);
+            auto& runtime = *static_cast<LfRuntime*>(ud);
+            const HostCallback callback(runtime);
+            const auto& host = runtime.Config;
             host.Log(host.UserData, static_cast<uint8_t>(level), message);
         };
     config.OnOutboundReady = [](void* ud, const uint8_t* data, uint32_t size, uint32_t count, uint32_t frame) {
@@ -206,13 +276,23 @@ int32_t lf_runtime_boot(LfRuntime* rt)
         if (runtime.StepCallback)
         {
             const LfBufferSlice slice{data, size, runtime.Runtime.GetOutboundCapacity(), count};
+            const auto start = SampleClock::now();
             runtime.StepCallback(runtime.StepCallbackData, &slice, frame);
+            runtime.CallbackNs += ElapsedNs(start);
         }
         const auto& host = runtime.Config;
         if (host.OnOutboundReady)
+        {
+            const auto start = SampleClock::now();
             host.OnOutboundReady(host.UserData, data, size, count, frame);
+            runtime.CallbackNs += ElapsedNs(start);
+        }
     };
-    return rt->Runtime.Boot(config) ? 0 : -1;
+    if (!rt->Runtime.Boot(config))
+        return -1;
+    rt->SampleFrame = 0;
+    rt->NativeStepNs = rt->CallbackNs = 0;
+    return 0;
 }
 
 int32_t lf_runtime_configure_numeric_eval(LfRuntime* rt, uint8_t enabled, uint32_t defaultSafepointBudget,
@@ -220,7 +300,7 @@ int32_t lf_runtime_configure_numeric_eval(LfRuntime* rt, uint8_t enabled, uint32
 {
     if (!rt || enabled > 1 || (enabled && (!defaultSafepointBudget || !maxSourceBytes)))
         return LF_NUMERIC_INVALID_ARGUMENT;
-    if (rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0 ||
+    if (!CanEnter(rt) || rt->CallDepth != 0 ||
         (rt->Runtime.GetState() != lf::RuntimeState::Uninitialized && rt->Runtime.GetState() != lf::RuntimeState::Faulted))
         return LF_NUMERIC_INVALID_STATE;
     rt->EnableNumericEval = enabled != 0;
@@ -237,7 +317,7 @@ int32_t lf_runtime_register_numeric_formula(LfRuntime* rt, const char* virtualPa
     *outHandle = {};
     if (!rt || !virtualPath)
         return LF_NUMERIC_INVALID_ARGUMENT;
-    if (rt->Owner != std::this_thread::get_id() || rt->CallDepth != 0)
+    if (!CanEnter(rt) || rt->CallDepth != 0)
         return LF_NUMERIC_INVALID_STATE;
     const RuntimeCall call(*rt);
     lf::NumericFormulaHandle handle;
@@ -251,7 +331,7 @@ int32_t lf_runtime_evaluate_numeric(LfRuntime* rt, LfNumericFormulaHandle handle
 {
     if (!rt || !outResult || (!inputs && inputCount) || inputCount > lf::MaxNumericFormulaArity)
         return LF_NUMERIC_INVALID_ARGUMENT;
-    if (rt->Owner != std::this_thread::get_id())
+    if (!CanEnter(rt))
         return LF_NUMERIC_INVALID_STATE;
     const RuntimeCall call(*rt);
     return static_cast<int32_t>(rt->Runtime.EvaluateNumeric(
@@ -260,10 +340,18 @@ int32_t lf_runtime_evaluate_numeric(LfRuntime* rt, LfNumericFormulaHandle handle
 
 int32_t lf_runtime_begin_step(LfRuntime* rt, double dt, uint32_t frameIndex)
 {
-    if (!rt)
+    if (!CanEnter(rt))
         return -1;
     const RuntimeCall call(*rt);
-    return static_cast<int32_t>(rt->Runtime.BeginStep(dt, frameIndex).Status);
+    const auto start = SampleClock::now();
+    const auto status = rt->Runtime.BeginStep(dt, frameIndex).Status;
+    if (status == lf::StepStatus::Ok)
+    {
+        rt->NativeStepNs = ElapsedNs(start);
+        rt->SampleFrame = frameIndex;
+        rt->Borrowed = true;
+    }
+    return static_cast<int32_t>(status);
 }
 
 int32_t lf_outbound_view(const LfRuntime* rt, LfBufferSlice* outSlice)
@@ -271,7 +359,7 @@ int32_t lf_outbound_view(const LfRuntime* rt, LfBufferSlice* outSlice)
     if (!outSlice)
         return -1;
     *outSlice = {};
-    if (!rt)
+    if (!CanEnter(rt))
         return -1;
     const auto view = rt->Runtime.GetOutboundView();
     if (!view.Data)
@@ -286,7 +374,7 @@ int32_t lf_acquire_action_ticket(const LfRuntime* rt, uint32_t outboundMsgIndex,
     if (!outTicket)
         return LF_TICKET_INVALID;
     *outTicket = {};
-    if (!rt)
+    if (!CanEnter(rt))
         return LF_TICKET_INVALID;
     const RuntimeCall call(*rt);
     lf::ActionTicket native;
@@ -298,17 +386,23 @@ int32_t lf_acquire_action_ticket(const LfRuntime* rt, uint32_t outboundMsgIndex,
 
 void lf_runtime_end_step(LfRuntime* rt)
 {
-    if (rt)
+    if (CanEnter(rt) && rt->Borrowed)
     {
         const RuntimeCall call(*rt);
+        rt->Borrowed = false;
+        rt->CallbackNs = 0;
+        const auto start = SampleClock::now();
         rt->Runtime.EndStep();
+        const auto elapsed = ElapsedNs(start);
+        if (elapsed > rt->CallbackNs)
+            rt->NativeStepNs += elapsed - rt->CallbackNs;
     }
 }
 
 int32_t lf_runtime_step_with_callback(LfRuntime* rt, double dt, uint32_t frameIndex,
     LfOutboundCallback cb, void* userData)
 {
-    if (!rt || !cb)
+    if (!CanEnter(rt) || !cb)
         return -1;
     const RuntimeCall call(*rt);
     const auto status = lf_runtime_begin_step(rt, dt, frameIndex);
@@ -324,13 +418,13 @@ int32_t lf_runtime_step_with_callback(LfRuntime* rt, double dt, uint32_t frameIn
 
 int32_t lf_runtime_get_frame_hash(const LfRuntime* rt, uint32_t frameIndex, uint64_t* outHash)
 {
-    return rt && outHash && rt->Runtime.GetFrameHash(frameIndex, *outHash) ? 0 : -1;
+    return CanEnter(rt) && outHash && rt->Runtime.GetFrameHash(frameIndex, *outHash) ? 0 : -1;
 }
 
 int32_t lf_runtime_get_global_rng_state(const LfRuntime* rt, uint64_t outState[4])
 {
     lf::det::RngState state;
-    if (!rt || !outState || !rt->Runtime.GetGlobalRngState(state))
+    if (!CanEnter(rt) || !outState || !rt->Runtime.GetGlobalRngState(state))
         return -1;
     std::memcpy(outState, state.data(), sizeof(state));
     return 0;
@@ -338,7 +432,7 @@ int32_t lf_runtime_get_global_rng_state(const LfRuntime* rt, uint64_t outState[4
 
 int32_t lf_runtime_set_global_rng_state(LfRuntime* rt, const uint64_t words[4])
 {
-    if (!rt || !words)
+    if (!CanEnter(rt) || !words)
         return -1;
     lf::det::RngState state;
     std::memcpy(state.data(), words, sizeof(state));
@@ -348,7 +442,7 @@ int32_t lf_runtime_set_global_rng_state(LfRuntime* rt, const uint64_t words[4])
 int32_t lf_runtime_get_entity_rng_state(const LfRuntime* rt, uint64_t entityId, uint64_t outState[4])
 {
     lf::det::RngState state;
-    if (!rt || !outState || !rt->Runtime.GetEntityRngState(entityId, state))
+    if (!CanEnter(rt) || !outState || !rt->Runtime.GetEntityRngState(entityId, state))
         return -1;
     std::memcpy(outState, state.data(), sizeof(state));
     return 0;
@@ -356,7 +450,7 @@ int32_t lf_runtime_get_entity_rng_state(const LfRuntime* rt, uint64_t entityId, 
 
 int32_t lf_runtime_set_entity_rng_state(LfRuntime* rt, uint64_t entityId, const uint64_t words[4])
 {
-    if (!rt || !words)
+    if (!CanEnter(rt) || !words)
         return -1;
     lf::det::RngState state;
     std::memcpy(state.data(), words, sizeof(state));
@@ -365,24 +459,17 @@ int32_t lf_runtime_set_entity_rng_state(LfRuntime* rt, uint64_t entityId, const 
 
 LfHandle lf_entity_create(LfRuntime* rt, uint8_t hostType, LfNameId script, uint32_t spawnFlags, uint64_t hostUserData)
 {
-    if (!rt)
-        return 0;
-    const RuntimeCall call(*rt);
-    return rt->Runtime.CreateEntity(static_cast<lf::HostType>(hostType), script, spawnFlags, hostUserData).Raw;
+    return lf_entity_create_seeded(rt, hostType, script, spawnFlags, hostUserData, 0);
 }
 
 void lf_entity_destroy(LfRuntime* rt, LfHandle h, uint8_t reason)
 {
-    if (rt)
-    {
-        const RuntimeCall call(*rt);
-        rt->Runtime.DestroyEntity({h}, reason);
-    }
+    (void)lf_entity_try_destroy(rt, h, reason);
 }
 
 LfNameId lf_intern_name(LfRuntime* rt, const char* utf8Name)
 {
-    return rt && utf8Name ? rt->Runtime.InternName(utf8Name) : 0;
+    return CanEnter(rt) && utf8Name ? rt->Runtime.InternName(utf8Name) : 0;
 }
 
 int32_t lf_inbound_write_raw(LfRuntime* rt, uint16_t msgId, LfHandle target, const void* payload, uint16_t size)
@@ -393,7 +480,7 @@ int32_t lf_inbound_write_raw(LfRuntime* rt, uint16_t msgId, LfHandle target, con
 int32_t lf_inbound_write_raw_with_producer(LfRuntime* rt, uint16_t msgId, LfHandle target, const void* payload,
     uint16_t size, uint64_t producerId, uint32_t localSeq)
 {
-    if (!rt)
+    if (!CanEnter(rt))
         return -1;
     const RuntimeCall call(*rt);
     return StatusCode(rt->Runtime.WriteInboundRaw(msgId, {target}, payload, size, {producerId, localSeq}));
@@ -401,10 +488,278 @@ int32_t lf_inbound_write_raw_with_producer(LfRuntime* rt, uint16_t msgId, LfHand
 
 int32_t lf_submit_action_done(LfRuntime* rt, const LfActionTicketC* ticket, uint8_t actionResult)
 {
-    if (!rt || !ticket)
+    if (!CanEnter(rt) || !ticket)
         return -1;
     const RuntimeCall call(*rt);
     return StatusCode(rt->Runtime.SubmitActionDone(
         {ticket->RuntimeId, {ticket->Handle}, ticket->Token, ticket->StartEpoch, ticket->Reserved},
         static_cast<lf::gen::Core::ActionResult>(actionResult)));
+}
+
+namespace
+{
+bool BeforeBoot(const LfRuntime* rt)
+{
+    return CanEnter(rt) && !rt->CallDepth && rt->Runtime.GetState() == lf::RuntimeState::Uninitialized;
+}
+
+bool Idle(const LfRuntime* rt)
+{
+    return CanEnter(rt) && !rt->CallDepth && rt->Runtime.GetState() == lf::RuntimeState::Running &&
+        !rt->Runtime.GetOutboundView().Data;
+}
+
+int InvokeHostQuery(lua_State* state, lf::Runtime& runtime, void* context)
+{
+    const auto& query = *static_cast<Query*>(context);
+    if (lua_gettop(state) != query.Arity)
+        luaL_error(state, "query argument count mismatch");
+    LfQueryArgC args[LF_QUERY_MAX_ARGS]{};
+    for (int i = 0; i < query.Arity; ++i)
+    {
+        auto& arg = args[i];
+        arg.Kind = query.Kinds[i];
+        const int index = i + 1;
+        switch (arg.Kind)
+        {
+        case LF_QUERY_ENTITY:
+            arg.Value.EntityId = runtime.CheckHandle(state, index).Handle.GetEntityId();
+            if (!arg.Value.EntityId)
+                luaL_error(state, "invalid query entity");
+            break;
+        case LF_QUERY_NUMBER:
+            if (lua_type(state, index) != LUA_TNUMBER)
+                luaL_error(state, "expected a number");
+            arg.Value.Number = lua_tonumber(state, index);
+            if (!std::isfinite(arg.Value.Number))
+                luaL_error(state, "nonfinite query argument");
+            break;
+        case LF_QUERY_VEC3:
+            if (lua_type(state, index) != LUA_TVECTOR)
+                luaL_error(state, "expected a vector");
+            std::memcpy(arg.Value.Vec3, lua_tovector(state, index), sizeof(arg.Value.Vec3));
+            for (const float value : arg.Value.Vec3)
+                if (!std::isfinite(value))
+                    luaL_error(state, "nonfinite vector argument");
+            break;
+        case LF_QUERY_BOOL:
+            if (lua_type(state, index) != LUA_TBOOLEAN)
+                luaL_error(state, "expected a boolean");
+            arg.Value.Boolean = static_cast<uint8_t>(lua_toboolean(state, index));
+            break;
+        }
+    }
+    LfQueryResultC result{};
+    int32_t status;
+    {
+        // No VM access under this guard. All error paths below run after the
+        // foreign stack has unwound and the callback flag has been restored.
+        const HostCallback callback(*query.Owner);
+        status = query.Fn(query.Data, args, query.Arity, &result);
+    }
+    if (status || (result.Kind != query.Return && !(query.Nullable && result.Kind == LF_QUERY_NIL)))
+        luaL_error(state, "host query failed or returned an unexpected kind");
+    const auto& v = result.Value;
+    switch (result.Kind)
+    {
+    case LF_QUERY_NIL: lua_pushnil(state); break;
+    case LF_QUERY_ENTITY:
+        if (v.EntityId > lf::Handle::EntityIdMask || runtime.GetHandleRegistry().ResolveById(v.EntityId).Handle.IsZero())
+            luaL_error(state, "invalid host query entity");
+        lua_pushnumber(state, static_cast<double>(v.EntityId));
+        break;
+    case LF_QUERY_NUMBER:
+        if (!std::isfinite(v.Number))
+            luaL_error(state, "nonfinite query result");
+        lua_pushnumber(state, v.Number);
+        break;
+    case LF_QUERY_VEC3:
+        if (!std::isfinite(v.Vec3[0]) || !std::isfinite(v.Vec3[1]) || !std::isfinite(v.Vec3[2]))
+            luaL_error(state, "nonfinite query vector");
+        lua_pushvector(state, v.Vec3[0], v.Vec3[1], v.Vec3[2]);
+        break;
+    case LF_QUERY_BOOL:
+        if (v.Boolean > 1)
+            luaL_error(state, "invalid boolean result");
+        lua_pushboolean(state, v.Boolean);
+        break;
+    }
+    return 1;
+}
+}
+
+uint32_t lf_get_abi_version(void) { return LF_ABI_VERSION; }
+uint64_t lf_runtime_get_id(const LfRuntime* rt) { return CanEnter(rt) ? rt->Runtime.GetRuntimeId() : 0; }
+int32_t lf_runtime_get_stats(const LfRuntime* rt, LfRuntimeStatsC* output, uint32_t outputSize)
+{
+    if (!CanEnter(rt) || !output || outputSize < sizeof(LfRuntimeStatsC) || rt->Borrowed || rt->CallDepth)
+        return -1;
+    const auto& s = rt->Runtime.GetStats();
+    *output = {s.VMBytes, s.PeakVMBytes, s.AllocatedBytes, s.AllocationFailures, s.GCNanoseconds,
+        s.OverflowCount, s.GhostDrops, rt->NativeStepNs, rt->SampleFrame, 0};
+    return 0;
+}
+
+uint8_t lf_runtime_get_state(const LfRuntime* rt)
+{
+    return CanEnter(rt) ? static_cast<uint8_t>(rt->Runtime.GetState()) : static_cast<uint8_t>(LF_STATE_INVALID);
+}
+
+int32_t lf_runtime_finalize_schemas(LfRuntime* rt, uint64_t* hash)
+{
+    if (!BeforeBoot(rt) || !hash || !rt->SchemasRegistered)
+        return -1;
+    auto& registry = rt->Runtime.GetSchemaRegistry();
+    if (registry.Finalize(rt->Config.DeterministicExecution != 0) != lf::SchemaStatus::Ok)
+        return -1;
+    *hash = registry.GetCombinedHash();
+    return 0;
+}
+
+int32_t lf_runtime_fault_external(LfRuntime* rt, const char* reason)
+{
+    if (!CanEnter(rt) || rt->CallDepth || rt->Runtime.GetOutboundView().Data ||
+        (rt->Runtime.GetState() != lf::RuntimeState::Running && rt->Runtime.GetState() != lf::RuntimeState::DebugPaused))
+        return -1;
+    const RuntimeCall call(*rt);
+    rt->Runtime.FaultExternal(reason);
+    return 0;
+}
+
+int32_t lf_entity_try_destroy(LfRuntime* rt, LfHandle h, uint8_t reason)
+{
+    if (!CanEnter(rt) || rt->Runtime.GetState() != lf::RuntimeState::Running)
+        return LF_DESTROY_BUSY;
+    if (!rt->Runtime.GetHandleRegistry().IsValidExact({h}))
+        return LF_DESTROY_INVALID;
+    if (!rt->Runtime.CanDestroyEntity({h}))
+        return LF_DESTROY_BUSY;
+    const RuntimeCall call(*rt);
+    return rt->Runtime.DestroyEntity({h}, reason) ? LF_DESTROY_OK : LF_DESTROY_FAILED;
+}
+
+int32_t lf_handle_resolve_by_id(const LfRuntime* rt, uint64_t id, LfHandle* result)
+{
+    if (!result)
+        return -1;
+    *result = 0;
+    if (!CanEnter(rt) || !id || id > lf::Handle::EntityIdMask || rt->Runtime.GetState() != lf::RuntimeState::Running)
+        return -1;
+    *result = rt->Runtime.GetHandleRegistry().ResolveById(id).Handle.Raw;
+    return *result ? 0 : -1;
+}
+
+int32_t lf_runtime_register_query(LfRuntime* rt, const char* name, LfQueryFn fn, void* userData,
+    const uint8_t* kinds, uint8_t arity, uint8_t returnKind, uint8_t nullable, uint8_t deterministicAllowed)
+{
+    if (!BeforeBoot(rt) || !name || !*name || !fn || arity > LF_QUERY_MAX_ARGS || (arity && !kinds) ||
+        !returnKind || returnKind > LF_QUERY_BOOL || nullable > 1 || deterministicAllowed > 1 ||
+        (rt->Config.DeterministicExecution && !deterministicAllowed))
+        return -1;
+    for (uint8_t i = 0; i < arity; ++i)
+        if (!kinds[i] || kinds[i] > LF_QUERY_BOOL)
+            return -1;
+    constexpr const char* types[] = {"nil", "number", "vector", "number", "boolean"};
+    auto& query = rt->Queries.emplace_back();
+    query.Owner = rt;
+    query.Name = name;
+    query.Fn = fn;
+    query.Data = userData;
+    query.Arity = arity;
+    query.Return = returnKind;
+    query.Nullable = nullable != 0;
+    query.Signature = "(";
+    for (uint8_t i = 0; i < arity; ++i)
+    {
+        query.Kinds[i] = kinds[i];
+        if (i)
+            query.Signature += ", ";
+        query.Signature += types[kinds[i]];
+    }
+    query.Signature += ") -> ";
+    query.Signature += types[returnKind];
+    if (nullable)
+        query.Signature += "?";
+    query.Meta = {query.Name.c_str(), query.Signature.c_str(), InvokeHostQuery, &query, deterministicAllowed != 0};
+    if (rt->Runtime.RegisterQueryProvider(&query))
+        return 0;
+    rt->Queries.pop_back();
+    return -1;
+}
+
+int32_t lf_runtime_hot_reload(LfRuntime* rt, const char* const* modules, uint32_t count, LfHotReloadResultC* out)
+{
+    if (!Idle(rt) || !out || !modules || !count || count > 65535)
+        return -1;
+    const RuntimeCall call(*rt);
+    *out = {};
+    std::vector<std::string_view> paths;
+    paths.reserve(count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (!modules[i] || !*modules[i])
+            return -1;
+        paths.emplace_back(modules[i]);
+    }
+    lf::HotReloadResult result;
+    out->Status = static_cast<uint32_t>(rt->Runtime.HotReload(paths, result));
+    out->ReloadedCount = static_cast<uint32_t>(result.ReloadedModules.size());
+    out->MigratedEntities = result.MigratedEntities;
+    if (!result.Diagnostics.empty())
+        std::snprintf(out->Diagnostic, sizeof(out->Diagnostic), "%s", result.Diagnostics.front().c_str());
+    return 0;
+}
+
+int32_t lf_runtime_configure_deterministic_sim(LfRuntime* rt, uint8_t enabled)
+{
+    if (!BeforeBoot(rt) || enabled > 1 || (enabled && !rt->Config.DeterministicExecution))
+        return -1;
+    rt->EnableSim = enabled != 0;
+    return 0;
+}
+
+int32_t lf_runtime_register_action(LfRuntime* rt, const char* name, uint8_t id, uint32_t durationMs)
+{
+    if (!BeforeBoot(rt) || !name || !*name || !id || rt->UsedActionId[id] || !durationMs ||
+        !rt->Catalog.Register({rt->Runtime.InternName(name), id, durationMs}, name))
+        return -1;
+    rt->UsedActionId[id] = true;
+    rt->HasCatalog = true;
+    return 0;
+}
+
+uint64_t lf_runtime_get_action_catalog_hash(const LfRuntime* rt)
+{
+    return CanEnter(rt) ? rt->Catalog.ComputeHash() : 0;
+}
+
+LfHandle lf_entity_create_seeded(LfRuntime* rt, uint8_t hostType, LfNameId script, uint32_t flags,
+    uint64_t hostUserData, uint32_t seed)
+{
+    if (!CanEnter(rt))
+        return 0;
+    const RuntimeCall call(*rt);
+    return rt->Runtime.CreateEntity(static_cast<lf::HostType>(hostType), script, flags, hostUserData, seed).Raw;
+}
+
+int32_t lf_runtime_set_position_fixed(LfRuntime* rt, LfHandle h, int64_t x, int64_t y, int64_t z)
+{
+    if (!Idle(rt) || !rt->Runtime.GetHandleRegistry().IsValidExact({h}))
+        return -1;
+    auto* sim = rt->Runtime.GetDeterministicSim();
+    return sim && sim->SetPosition(lf::Handle{h}.GetEntityId(), {{x}, {y}, {z}}) ? 0 : -1;
+}
+
+int32_t lf_runtime_get_position_fixed(const LfRuntime* rt, LfHandle h, int64_t* x, int64_t* y, int64_t* z)
+{
+    if (!Idle(rt) || !x || !y || !z || !rt->Runtime.GetHandleRegistry().IsValidExact({h}))
+        return -1;
+    const auto* sim = rt->Runtime.GetDeterministicSim();
+    lf::FixedVec3 position;
+    if (!sim || !sim->GetPosition(lf::Handle{h}.GetEntityId(), position))
+        return -1;
+    *x = position.X.Raw;
+    *y = position.Y.Raw;
+    *z = position.Z.Raw;
+    return 0;
 }

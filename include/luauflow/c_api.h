@@ -72,9 +72,83 @@ enum
     LF_CORE_SCHEMA_DETERMINISM = 4
 };
 
+/* ABI 1: cdecl, 64-bit pointers, UTF-8 strings. All calls on an instance
+ * (including reads) are owner-only. Host callbacks cannot re-enter it. */
+enum
+{
+    LF_ABI_VERSION = 1,
+    LF_HOST_TYPE_OBJECT = 1, LF_HOST_TYPE_ECS = 2, LF_HOST_TYPE_VIRTUAL = 3,
+    LF_STATE_UNINITIALIZED = 0, LF_STATE_BOOTING = 1, LF_STATE_RUNNING = 2,
+    LF_STATE_DEBUG_PAUSED = 3, LF_STATE_FAULTED = 4, LF_STATE_INVALID = 255,
+    LF_DESTROY_OK = 0, LF_DESTROY_INVALID = -1, LF_DESTROY_BUSY = -2, LF_DESTROY_FAILED = -3,
+    LF_QUERY_NIL = 0, LF_QUERY_NUMBER = 1, LF_QUERY_VEC3 = 2, LF_QUERY_ENTITY = 3, LF_QUERY_BOOL = 4,
+    LF_QUERY_MAX_ARGS = 16
+};
+
+typedef struct LfQueryArgC
+{
+    uint8_t Kind;
+    uint8_t Reserved[7];
+    union
+    {
+        double Number;
+        uint64_t EntityId;
+        float Vec3[3];
+        uint8_t Boolean;
+    } Value;
+} LfQueryArgC;
+typedef LfQueryArgC LfQueryResultC;
+typedef int32_t (*LfQueryFn)(void*, const LfQueryArgC*, uint32_t, LfQueryResultC*);
+
+typedef struct LfHotReloadResultC
+{
+    uint32_t Status;
+    uint32_t ReloadedCount;
+    uint64_t MigratedEntities;
+    char Diagnostic[256];
+} LfHotReloadResultC;
+
+/* Optional ABI 1 extension. Read a copy on the owner thread outside Step.
+   NativeStepNanoseconds is the last closed step, not a cumulative counter. */
+typedef struct LfRuntimeStatsC
+{
+    uint64_t VMBytes;
+    uint64_t PeakVMBytes;
+    uint64_t AllocatedBytes;
+    uint64_t AllocationFailures;
+    uint64_t GCNanoseconds;
+    uint64_t OverflowCount;
+    uint64_t GhostDrops;
+    uint64_t NativeStepNanoseconds;
+    uint32_t FrameIndex;
+    uint32_t Reserved;
+} LfRuntimeStatsC;
+
+LF_C_API int32_t lf_runtime_get_stats(const LfRuntime* runtime, LfRuntimeStatsC* output, uint32_t outputSize);
+LF_C_API uint32_t lf_get_abi_version(void);
+LF_C_API uint64_t lf_runtime_get_id(const LfRuntime* rt);
+LF_C_API uint8_t lf_runtime_get_state(const LfRuntime* rt);
+LF_C_API int32_t lf_runtime_finalize_schemas(LfRuntime* rt, uint64_t* hash);
+LF_C_API int32_t lf_runtime_fault_external(LfRuntime* rt, const char* reason);
+LF_C_API int32_t lf_entity_try_destroy(LfRuntime* rt, LfHandle handle, uint8_t reason);
+LF_C_API int32_t lf_handle_resolve_by_id(const LfRuntime* rt, uint64_t entityId, LfHandle* result);
+/* Callback argument storage is borrowed. Return zero on success. Only nullable queries may return Nil. */
+LF_C_API int32_t lf_runtime_register_query(LfRuntime* rt, const char* name, LfQueryFn fn, void* userData,
+    const uint8_t* argKinds, uint8_t arity, uint8_t returnKind, uint8_t nullable, uint8_t deterministicAllowed);
+LF_C_API int32_t lf_runtime_hot_reload(LfRuntime* rt, const char* const* modules, uint32_t count, LfHotReloadResultC* out);
+LF_C_API int32_t lf_runtime_configure_deterministic_sim(LfRuntime* rt, uint8_t enabled);
+LF_C_API int32_t lf_runtime_register_action(LfRuntime* rt, const char* name, uint8_t id, uint32_t durationMs);
+LF_C_API uint64_t lf_runtime_get_action_catalog_hash(const LfRuntime* rt);
+LF_C_API LfHandle lf_entity_create_seeded(LfRuntime* rt, uint8_t hostType, LfNameId script, uint32_t spawnFlags,
+    uint64_t hostUserData, uint32_t seed);
+/* Requires Idle and an exact live handle. Coordinates are raw fixed values, scale 10000. */
+LF_C_API int32_t lf_runtime_set_position_fixed(LfRuntime* rt, LfHandle h, int64_t x, int64_t y, int64_t z);
+LF_C_API int32_t lf_runtime_get_position_fixed(const LfRuntime* rt, LfHandle h, int64_t* x, int64_t* y, int64_t* z);
+
 /* Fill the configuration with C++ runtime defaults before overriding fields. */
 LF_C_API void lf_runtime_config_init(LfRuntimeConfigC* cfg);
 LF_C_API LfRuntime* lf_runtime_create(const LfRuntimeConfigC* cfg);
+/* Rejected during reverse callbacks or an open borrow. Call again after EndStep. */
 LF_C_API void lf_runtime_destroy(LfRuntime* rt);
 LF_C_API int32_t lf_runtime_register_script_root(LfRuntime* rt, const char* alias, const char* baseDir);
 /* Return nonzero only when the exact source satisfies the deterministic AST policy. */

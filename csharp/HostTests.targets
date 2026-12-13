@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <HostBuildDir Condition="'$(HostBuildDir)'==''">$(MSBuildThisFileDirectory)../build</HostBuildDir>
+    <HostNative Condition="'$(OS)'=='Windows_NT'">luauflow.dll</HostNative>
+    <HostNative Condition="'$(HostNative)'==''">libluauflow.so</HostNative>
+    <HostBinary>$(HostBuildDir)/$(HostNative)</HostBinary>
+    <HostBinary Condition="!Exists('$(HostBinary)')">$(HostBuildDir)/$(Configuration)/$(HostNative)</HostBinary>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(HostBinary)" Link="$(HostNative)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(HostBuildDir)/host-oracle.bin" Link="host-oracle.bin" CopyToOutputDirectory="PreserveNewest"/>
+    <None Include="../../Scripts/**/*.luau" Link="Scripts/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../tests/fixtures/host/*.luau" Link="Scripts/Game/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

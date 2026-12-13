@@ -213,6 +213,9 @@ public:
         std::uint16_t size, ProducerKey producer = {});
     LF_API BufferStatus SubmitActionDone(const ActionTicket& ticket, gen::Core::ActionResult result);
     LF_API std::uint32_t GetActiveActionToken(Handle handle) const;
+    // Unlike GetActiveActionToken, excludes queued terminal results, pending
+    // reemissions and commands that have not been delivered to a host yet.
+    LF_API bool HasHostActionToContinue(Handle handle) const;
     LF_API bool DrainStagingForMigration();
     LF_API void FaultExternal(const char* reason);
 
@@ -250,6 +253,7 @@ private:
         std::uint32_t MessageOffset = 0;
         TicketAcquireStatus Status = LF_TICKET_INVALID;
         bool HandedOff = false;
+        bool PendingHostCancel = false;
     };
     struct Module
     {
@@ -315,6 +319,7 @@ private:
     void BuildTickets(std::uint32_t messageCount);
     void AdvanceDeterministicSim();
     bool ResolvePayload(const MessageView& message, std::uint8_t* destination) const;
+    void MarkCancelDelivered(TicketEntry& entry);
     void DispatchMessage(MessageView message, TicketEntry& entry);
     std::unique_ptr<NameTable> CopyNamesForBoot() const;
     void NotifyOutbound();

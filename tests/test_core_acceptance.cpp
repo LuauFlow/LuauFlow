@@ -117,6 +117,57 @@ void MultiFrameWithGC()
     }
 }
 
+void LookAtInvalidation()
+{
+    World world(true);
+    Presentation::RegisterSchema(world.Vm.GetSchemaRegistry());
+    world.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local P = require("@luauflow/presentation")
+local S = require("@luauflow/scheduler")
+local target
+HFSM.register(LF.name("Observer"), HFSM.define({
+    name = "Observer", initial = "Idle",
+    states = { Idle = {
+        enter = function(ctx) if ctx.spawnFlags == 1 then target = ctx.id end end,
+        run = function(ctx)
+            if ctx.spawnFlags ~= 0 then return end
+            P.setLookAt(ctx, target)
+            S.waitFrames(ctx, 2)
+            P.setStance(ctx, 3)
+            P.setFlag(ctx, 1, true)
+        end,
+    } },
+}))
+)lua");
+    world.Boot();
+    const auto target = world.Spawn("Observer", 1);
+    const auto observer = world.Spawn("Observer");
+    world.Step(2);
+    REQUIRE(world.Vm.DestroyEntity(target, 0));
+    const auto replacement = world.Spawn("Observer", 1);
+    REQUIRE(target.GetSlot() == replacement.GetSlot() && target != replacement);
+    world.Begin(2);
+    FrameReader frame(world.Vm.GetOutboundView());
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        const auto message = frame.Next();
+        ActionTicket unused;
+        REQUIRE(world.Vm.AcquireActionTicket(i, unused) == lf::LF_TICKET_NO_TICKET_VALID);
+        REQUIRE(Payload<Presentation::SetSyncedState>(message).LookAt.IsZero());
+    }
+    world.Vm.EndStep();
+    world.Rebind(observer, HostType::Mass, Handoff::ContinueExisting);
+    world.Begin(1);
+    const auto state = Payload<Presentation::SetSyncedState>(FrameReader(world.Vm.GetOutboundView()).Next());
+    REQUIRE(state.LookAt.IsZero() && state.Stance == 3 && static_cast<uint32_t>(state.StateFlags) == 1);
+    ActionTicket unused;
+    REQUIRE(world.Vm.AcquireActionTicket(0, unused) == lf::LF_TICKET_NO_TICKET_VALID);
+    world.Vm.EndStep();
+    world.Step();
+}
+
 void GrowTwiceAndExactOverflow()
 {
     World world(true);
@@ -729,6 +780,9 @@ int main(int argc, char** argv)
         {"Protocol.ExtendedTypesAndStrictReject", ExtendedTypesAndStrictReject},
         {"Core.SchedulerWithoutPresentationAndZeroGC", SchedulerWithoutPresentationAndZeroGC},
         {"Core.CompletionAuthorityMatrix", CompletionAuthorityMatrix},
+        {"Core.CancellationAndHandoff", CancellationAndHandoff},
+        {"Core.CAbiCallbackGuards", CAbiCallbackGuards},
+        {"Core.LookAtInvalidation", LookAtInvalidation},
         {"Core.ConfigValidationAndPresets", ConfigValidationAndPresets},
         {"Core.MultiFrameWithGC", MultiFrameWithGC},
         {"Core.GrowTwiceAndExactOverflow", GrowTwiceAndExactOverflow},

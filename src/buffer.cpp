@@ -405,6 +405,16 @@ BufferStatus InboundBuffer::SubmitActionDone(ActionTicket ticket, Core::ActionRe
         m_Handles.ResolveById(ticket.Handle.GetEntityId()).HostEpoch != ticket.StartEpoch)
         return BufferStatus::InvalidTicket;
 
+    // Cancellation may finish asynchronously (including worker staging). Accept
+    // one stop acknowledgement for the exact revoked slot, without queueing a
+    // terminal result for a script that has already abandoned its wait.
+    if (slot->bCancelledByScript)
+    {
+        if (result != Core::ActionResult::Cancelled || !slot->bHostCancelDelivered)
+            return BufferStatus::InvalidTicket;
+        slot->bCompleted = true;
+        return BufferStatus::Ok;
+    }
     const Core::ActionDone payload{ticket.Token, ticket.StartEpoch, result};
     const auto status = QueueControl(Core::Id::ActionDone, ticket.Handle, AsBytes(payload), producer);
     if (status == BufferStatus::Ok)

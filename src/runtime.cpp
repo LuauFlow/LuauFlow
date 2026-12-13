@@ -501,6 +501,24 @@ std::uint32_t Runtime::GetActiveActionToken(Handle handle) const
     return slot && !slot->bTerminalDeliveredToLuau && !slot->bCancelledByScript ? slot->ActiveToken : 0;
 }
 
+bool Runtime::HasHostActionToContinue(Handle handle) const
+{
+    if (!GetActiveActionToken(handle) || m_DeterministicSim)
+        return false;
+    const auto* slot = m_Handles.FindInFlight(handle);
+    if (slot->bCompleted || slot->ActiveHandle != handle ||
+        slot->ActiveEpoch != m_Handles.ResolveById(handle.GetEntityId()).HostEpoch)
+        return false;
+    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+    {
+        const auto& entry = m_Tickets[i];
+        if (entry.Status == LF_TICKET_OK && !entry.HandedOff && entry.Ticket.Handle == handle &&
+            entry.Ticket.StartEpoch == slot->ActiveEpoch && entry.Ticket.Token == slot->ActiveToken)
+            return false;
+    }
+    return true;
+}
+
 bool Runtime::DrainStagingForMigration()
 {
     if (!CanWrite())
@@ -537,18 +555,17 @@ bool Runtime::Rebind(Handle handle, HostType newHost, std::uint64_t newUserData,
     const auto previousEpoch = m_Handles.ResolveById(handle.GetEntityId()).HostEpoch;
     const auto* slot = m_Handles.FindInFlight(handle);
     const auto activeToken = slot->ActiveToken;
-    if (!m_DeterministicSim && policy == Core::MigrationHandoffPolicy::ContinueExisting && activeToken != 0 && !slot->bCompleted)
+    // The original executor must see its cancel before another host can take
+    // ownership, even if a later command has already replaced the active slot.
+    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+        if (m_Tickets[i].PendingHostCancel && m_Tickets[i].Target == handle)
+            return false;
+    if (!m_DeterministicSim && policy == Core::MigrationHandoffPolicy::ContinueExisting &&
+        activeToken != 0 && !slot->bCompleted && !slot->bCancelledByScript &&
+        slot->ActiveHandle == handle && !HasHostActionToContinue(handle))
     {
-        for (std::uint32_t i = 0; i < m_TicketCount; ++i)
-        {
-            const auto& entry = m_Tickets[i];
-            if (entry.Status != LF_TICKET_OK || entry.HandedOff || entry.Ticket.Handle != handle ||
-                entry.Ticket.StartEpoch != slot->ActiveEpoch || entry.Ticket.Token != activeToken)
-                continue;
-            // BeginStep reserved the ticket but had yet to deliver the command.
-            policy = Core::MigrationHandoffPolicy::Reemit;
-            break;
-        }
+        // BeginStep reserved the ticket but has yet to deliver the command.
+        policy = Core::MigrationHandoffPolicy::Reemit;
     }
     MigrationResult migration;
     const auto status = m_Inbound->Rebind(handle, newHost, newUserData, policy, migration, NextControlProducer());
@@ -724,7 +741,23 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         if (!meta->HasAsyncToken)
         {
             if (ResolvePayload(message, nullptr))
+            {
                 entry.Status = LF_TICKET_NO_TICKET_VALID;
+                // Script exit abandons the wait. Still deliver the control to the executor.
+                // The built-in simulator consumes controls in order and settles its own ticket.
+                if (!m_DeterministicSim && message.MessageId == Core::Id::CancelAction)
+                {
+                    const auto cancel = message.ReadAs<Core::CancelAction>();
+                    auto* slot = m_Handles.FindInFlight(entry.Target);
+                    if (cancel && slot && !slot->bCompleted && !slot->bCancelledByScript &&
+                        slot->ActiveToken == cancel->Token && cancel->Token != 0)
+                    {
+                        slot->bCancelledByScript = true;
+                        entry.PendingHostCancel = true;
+                        entry.Ticket.Token = cancel->Token; // Ack correlation only. Never issued to the host.
+                    }
+                }
+            }
             else
                 ++m_Stats.GhostDrops;
             continue;
@@ -757,7 +790,10 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
     for (std::uint32_t i = 0; i < m_TicketCount; ++i)
     {
         auto& entry = m_Tickets[i];
-        if (entry.Status == LF_TICKET_OK && m_Handles.FindInFlight(entry.Target)->ActiveToken != entry.Ticket.Token)
+        if (entry.Status != LF_TICKET_OK)
+            continue;
+        const auto* slot = m_Handles.FindInFlight(entry.Target);
+        if (slot->ActiveToken != entry.Ticket.Token || slot->bCancelledByScript)
             entry.Status = LF_TICKET_INVALID;
     }
 }
@@ -834,7 +870,19 @@ TicketAcquireStatus Runtime::AcquireActionTicket(std::uint32_t outboundMsgIndex,
         outTicket = entry.Ticket;
         entry.HandedOff = true;
     }
+    MarkCancelDelivered(entry);
     return entry.Status;
+}
+
+void Runtime::MarkCancelDelivered(TicketEntry& entry)
+{
+    if (!entry.PendingHostCancel)
+        return;
+    auto* slot = m_Handles.FindInFlight(entry.Target);
+    if (slot && slot->bCancelledByScript && slot->ActiveToken == entry.Ticket.Token)
+        slot->bHostCancelDelivered = true;
+    entry.HandedOff = true;
+    entry.PendingHostCancel = false;
 }
 
 void Runtime::DispatchMessage(MessageView message, TicketEntry& entry)
@@ -878,6 +926,7 @@ void Runtime::DispatchMessage(MessageView message, TicketEntry& entry)
     {
         message.Target = subject.Handle;
         entry.HandedOff = ticket != nullptr;
+        MarkCancelDelivered(entry);
         // Rebind can replace the rejection credential while this executor runs.
         m_ActiveDispatchTicket = ticket ? &rejectionTicket : nullptr;
         accepted = dispatcher->Dispatch(message, subject.Handle, ticket);

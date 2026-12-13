@@ -144,7 +144,7 @@ foreach(target IN LISTS thirdparty_archives)
     target_compile_options(${target} PRIVATE "${thirdparty_exceptions}" "${no_lto}")
 endforeach()
 
-add_library(LuauFlowCore
+set(luauflow_sources
     src/buffer.cpp
     src/c_api.cpp
     src/debug.cpp
@@ -163,13 +163,50 @@ add_library(LuauFlowCore
     src/vm.cpp
     src/numeric_formula.cpp
 )
-target_compile_features(LuauFlowCore PUBLIC cxx_std_20)
-target_include_directories(LuauFlowCore PUBLIC include)
-target_link_libraries(LuauFlowCore PRIVATE LuauFlowThirdPartyBridge Luau.VM Luau.CodeGen)
-target_compile_options(LuauFlowCore PRIVATE ${core_options} "${no_lto}")
-set_property(TARGET LuauFlowCore PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+# Both default outputs consume the same native objects, including c_api.cpp.
+# The opt-in legacy C++ DLL requires separate export decorations.
+function(luauflow_compile target)
+    target_compile_features(${target} PUBLIC cxx_std_20)
+    target_include_directories(${target} PUBLIC include)
+    target_link_libraries(${target} PRIVATE LuauFlowThirdPartyBridge Luau.VM Luau.CodeGen)
+    target_compile_options(${target} PRIVATE ${core_options} "${no_lto}")
+    set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+endfunction()
+add_library(LuauFlowObjects OBJECT ${luauflow_sources})
+luauflow_compile(LuauFlowObjects)
 if(BUILD_SHARED_LIBS)
+    add_library(LuauFlowCore SHARED ${luauflow_sources})
     target_compile_definitions(LuauFlowCore PUBLIC LUAUFLOW_SHARED PRIVATE LUAUFLOW_BUILDING_CORE)
+else()
+    add_library(LuauFlowCore STATIC $<TARGET_OBJECTS:LuauFlowObjects>)
+endif()
+luauflow_compile(LuauFlowCore)
+
+add_library(LuauFlowCShared SHARED $<TARGET_OBJECTS:LuauFlowObjects>)
+luauflow_compile(LuauFlowCShared)
+set_target_properties(LuauFlowCShared PROPERTIES OUTPUT_NAME luauflow)
+# The positive export list also hides symbols pulled in from third-party archives.
+set(c_header "${CMAKE_CURRENT_SOURCE_DIR}/include/luauflow/c_api.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${c_header}")
+file(STRINGS "${c_header}" declarations REGEX "^LF_C_API ")
+foreach(decl IN LISTS declarations)
+    string(REGEX MATCH "lf_[a-z0-9_]+\\(" symbol "${decl}")
+    if(NOT symbol)
+        message(FATAL_ERROR "Missing C export name in ${decl}")
+    endif()
+    string(REPLACE "(" "" symbol "${symbol}")
+    list(APPEND c_exports "${symbol}")
+endforeach()
+if(WIN32)
+    list(JOIN c_exports "\n    " symbols)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/luauflow.def" "EXPORTS\n    ${symbols}\n")
+    target_sources(LuauFlowCShared PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/luauflow.def")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(JOIN c_exports ";\n    " symbols)
+    set(export_map "${CMAKE_CURRENT_BINARY_DIR}/luauflow.map")
+    file(WRITE "${export_map}" "{ global:\n    ${symbols};\n  local: *;\n};\n")
+    target_link_options(LuauFlowCShared PRIVATE "LINKER:--version-script=${export_map}" "LINKER:--no-undefined")
+    set_property(TARGET LuauFlowCShared APPEND PROPERTY LINK_DEPENDS "${export_map}")
 endif()
 
 add_library(LuauFlowReplayFixture STATIC tools_native/replay_fixture.cpp)
@@ -185,6 +222,11 @@ target_compile_options(LuauFlowCompiler PRIVATE ${core_options} "${no_lto}")
 
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
+    add_executable(LuauFlowCSharedTest tests/test_c_shared.cpp)
+    target_link_libraries(LuauFlowCSharedTest PRIVATE LuauFlowCShared)
+    # This external C++ consumer uses the standard filesystem and links exclusively through the C ABI.
+    target_compile_options(LuauFlowCSharedTest PRIVATE "${thirdparty_exceptions}")
+    add_test(NAME CApi.SharedHost COMMAND LuauFlowCSharedTest "${CMAKE_CURRENT_BINARY_DIR}/host-oracle.bin")
 
     add_executable(LuauFlowNumericFormulaTest tests/test_numeric_formula.cpp)
     target_link_libraries(LuauFlowNumericFormulaTest PRIVATE LuauFlowCore Threads::Threads)
@@ -261,6 +303,9 @@ if(BUILD_TESTING)
         Protocol.ExtendedTypesAndStrictReject
         Core.SchedulerWithoutPresentationAndZeroGC
         Core.CompletionAuthorityMatrix
+        Core.CancellationAndHandoff
+        Core.CAbiCallbackGuards
+        Core.LookAtInvalidation
         Core.ConfigValidationAndPresets
         Core.MultiFrameWithGC
         Core.GrowTwiceAndExactOverflow
