@@ -295,7 +295,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
     }
 
     const auto schemaStatus = m_Schema.Finalize(m_Config.DeterministicExecution);
-    // Luau 0.748 caps buffer objects at 1 GiB.
+    // Luau 0.750 caps buffer objects at 1 GiB.
     if (schemaStatus != SchemaStatus::Ok || m_EntryModule.empty() ||
         (m_Config.EnableCoreDeterministicSim && !m_Config.DeterministicExecution) ||
         m_Config.MaxBufferBytes < MinBufferBytes || m_Config.MaxBufferBytes > (1u << 30))

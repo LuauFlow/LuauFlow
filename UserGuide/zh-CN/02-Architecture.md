@@ -42,7 +42,7 @@ LuauFlow 严格遵守以下三层架构契约：
 
 ### 2.1 通用核心（`LuauFlow/`）
 
-- **[`LuauFlowCore`](../../CMakeLists.txt)（C++20 静态/动态库）**：仅依赖 C++20 标准库与 Luau 0.748 静态库（`Luau.Common`、`Luau.Ast`、`Luau.Bytecode`、`Luau.Compiler`、`Luau.CodeGen`、`Luau.VM` + 异常隔离桥接 `LuauFlowThirdPartyBridge`）。核心自身**零异常、零 RTTI**，VM 启用 `LUA_USE_LONGJMP=1`，且所有可能分配内存或抛错的 Luau 调用均运行在受保护的 Trampoline 之内。
+- **[`LuauFlowCore`](../../CMakeLists.txt)（C++20 静态/动态库）**：仅依赖 C++20 标准库与 Luau 0.750 静态库（`Luau.Common`、`Luau.Ast`、`Luau.Bytecode`、`Luau.Compiler`、`Luau.CodeGen`、`Luau.VM` + 异常隔离桥接 `LuauFlowThirdPartyBridge`）。核心自身**零异常、零 RTTI**，VM 启用 `LUA_USE_LONGJMP=1`，且所有可能分配内存或抛错的 Luau 调用均运行在受保护的 Trampoline 之内。
 - **托管宿主**。[`LuauFlow.Protocol`](../../csharp/LuauFlow.Protocol) 读写线协议。[`LuauFlow.Runtime`](../../csharp/LuauFlow.Runtime) 经 P/Invoke 封装 ABI 1，管理回调句柄、协议握手和 Step 借用窗口。[`LuauFlow.Object`](../../csharp/LuauFlow.Object) 和 [`LuauFlow.ECS`](../../csharp/LuauFlow.ECS) 各自依赖 Runtime。四个程序集均采用 .NET Standard 2.1 和 C# 9。
 - **Unity 适配层**。只有 [`com.luauflow.entities`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities) 依赖 Unity Entities。混合世界由 Entities 固定步组驱动共享 Runtime，GameObject 执行器和 ECS 批执行器使用相同的意图契约。参见[07 · Unity 接入](./07-Unity-Integration.md)。
 

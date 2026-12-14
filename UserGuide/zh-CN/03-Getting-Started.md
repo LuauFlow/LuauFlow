@@ -30,7 +30,7 @@ cd LuauFlow
 # 2. 校验内置协议（Core / CorePresentation / CoreRealtime / CoreDeterminism）
 python Tools/LuauFlowBufferGen.py --scan Protocols --check
 
-# 3. 使用 CMake 编译核心与无引擎单测（首次会自动拉取锁定版本 Luau 0.748）
+# 3. 使用 CMake 编译核心与无引擎单测（首次会自动拉取锁定版本 Luau 0.750）
 cmake -S . -B build
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure

@@ -217,7 +217,7 @@ int main()
         return 1;
     }
 
-    // The root chunk is cold in Luau 0.748. Probe the inner function compiled by CodeGen.
+    // The root chunk is cold in Luau 0.750. Probe the inner function compiled by CodeGen.
     constexpr char source[] = R"(
         local function answer(probe)
             return 40 + 2, if probe then probe() else false

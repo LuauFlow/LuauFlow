@@ -20,7 +20,7 @@ enum class NumericEvalStatus : std::int32_t
     InvalidArgument = -5, BudgetExceeded = -6, ScriptError = -7, InvalidReturn = -8, OutOfMemory = -9
 };
 
-// Luau 0.748's Luau function parameter limit.
+// Luau 0.750's Luau function parameter limit.
 inline constexpr std::uint32_t MaxNumericFormulaArity = 200;
 inline constexpr std::uint32_t DefaultNumericFormulaSafepointBudget = 1024;
 inline constexpr std::uint32_t DefaultMaxNumericFormulaSourceBytes = 64 * 1024;

@@ -4,7 +4,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](./CMakeLists.txt)
-[![Luau](https://img.shields.io/badge/Luau-0.748-blueviolet.svg)](./Tools/luau_version.json)
+[![Luau](https://img.shields.io/badge/Luau-0.750-blueviolet.svg)](./Tools/luau_version.json)
 [![Unreal Engine](https://img.shields.io/badge/UE%20Plugin-5.8-313131.svg)](./UserGuide/zh-CN/05-UE-Integration.md)
 [![.NET Standard](https://img.shields.io/badge/.NET%20Standard-2.1%20Protocol-512BD4.svg)](./csharp/LuauFlow.Protocol)
 
@@ -12,7 +12,7 @@
 
 LuauFlow 以**高性能 Luau ↔ C++ 二进制通信协议**为底座，通过清晰的三层职责划分将**脚本逻辑编排**、**宿主接入**与**项目动作执行**彻底解耦，可统一驱动玩家玩法、NPC AI、载具控制、技能流程、ECS 大规模单位（如 UE Mass、Unity DOTS、自研 ECS）与各类仿真实体：
 
-- **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（[`include/luauflow/c_api.h`](./include/luauflow/c_api.h)）+ Luau 0.748 VM + [`*.buffer.yaml`](./Protocols)（`schema: 1`）三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 可选受限同步数值公式求值入口 + 确定性锁步子系统。
+- **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（[`include/luauflow/c_api.h`](./include/luauflow/c_api.h)）+ Luau 0.750 VM + [`*.buffer.yaml`](./Protocols)（`schema: 1`）三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 可选受限同步数值公式求值入口 + 确定性锁步子系统。
 - **Unreal Engine 插件套件（[LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin)）**：面向 Unreal Engine 5.8（兼容 5.4–5.8）的模块化插件（含共享 Virtual `ULuauFlowScriptBinding` 的 `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，以及按需扩展 `LuauFlowActorGAS`［`UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`］、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
 - **C# 宿主与 Unity**。[`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) 通过 ABI 1 调用原生共享库。Object 与 ECS 两个独立宿主通过 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 接入 GameObject 和 Unity Entities。参见 [C# 源码](./csharp)与[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)。
 - **项目执行层**：定义自定义项目通信协议（`0x8000..0xFFFF`），由实体绑定的执行器解释高层意图（移动、动作、技能、载具操控、场景交互等）并提交不可变回执凭据。

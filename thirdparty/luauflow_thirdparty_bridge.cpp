@@ -231,7 +231,7 @@ std::string CompileDeterministic(const char* source, size_t sourceSize)
         return Luau::BytecodeBuilder::getError(Luau::format(":%d: %s", error.getLocation().begin.line + 1, error.what()));
     }
 
-    // Luau 0.748 can raise the module optimization level for header directives or a native function.
+    // Luau 0.750 can raise the module optimization level for header directives or a native function.
     std::erase_if(parsed.hotcomments, [](const Luau::HotComment& comment) {
         const auto name = HeaderDirective(comment);
         return name == "native" || name == "optimize";

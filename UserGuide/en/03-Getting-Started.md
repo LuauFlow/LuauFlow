@@ -30,7 +30,7 @@ cd LuauFlow
 # 2. Verify built-in protocols (Core / CorePresentation / CoreRealtime / CoreDeterminism)
 python Tools/LuauFlowBufferGen.py --scan Protocols --check
 
-# 3. Configure, build, and run headless C++20/Luau tests (fetches pinned Luau 0.748 automatically)
+# 3. Configure, build, and run headless C++20/Luau tests (fetches pinned Luau 0.750 automatically)
 cmake -S . -B build
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure

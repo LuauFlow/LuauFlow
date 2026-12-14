@@ -1,6 +1,6 @@
 {
-  "tag": "0.748",
-  "commit": "3d91c9d5c280c95bfc4be63aac46012cf861d394",
+  "tag": "0.750",
+  "commit": "d87dca357ec377579c12e68651356f7d08fbedfb",
   "repo": "https://github.com/luau-lang/luau.git",
   "luau_lsp": {
     "version": "1.70.1",
