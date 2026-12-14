@@ -6,7 +6,7 @@
 
 ## 1. 什么是 LuauFlow？
 
-**LuauFlow** 是一套**基于二进制 Buffer 协议的跨引擎 Luau 行为驱动与脚本集成内核**，由 **100% 引擎无关的 C++20 通用内核（[`LuauFlow`](../../README.zh-CN.md)）** 与 **模块化 Unreal Engine 5.8（兼容 5.4–5.8）插件套件（[`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin)）** 组成。
+**LuauFlow** 是一套**基于二进制 Buffer 协议的跨引擎 Luau 行为驱动与脚本集成内核**，由 **100% 引擎无关的 C++20 通用内核（[`LuauFlow`](../../README.zh-CN.md)）** 与 **面向 Unreal Engine 5.8+ 的模块化插件套件（[`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin)）** 组成。插件也以兼容 UE 5.4–5.7 为目标。
 
 传统脚本与 C++ 引擎的集成方案常常面临两类痛点：
 1. **跨语言通信风暴**：每个实体每帧多次跨 C++/脚本边界读写属性或触发回调，在大规模单位场景下（如数百 Actor 或数千 ECS 实体）迅速遇到 FFI、反射与 GC 瓶颈。
@@ -31,7 +31,7 @@ LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**
 | **引擎无关 C++20 核心与 C ABI** | `namespace lf` 零异常、零 RTTI、零引擎依赖，同时提供平展 C ABI（[`luauflow/c_api.h`](../../include/luauflow/c_api.h)）供外部 C/C++/Rust/C# 宿主嵌入与同步数值求值 |
 | [07 · Unity 接入](./07-Unity-Integration.md) | Core、Object、Entities 三包按需安装。两类宿主共用一个 VM、帧驱动和动作契约。 |
 | **内置 `--!strict` 行为编排框架** | 提供 [`@luauflow/hfsm`](../../Scripts/LuauFlow/hfsm.luau)（声明式层级状态机）、[`@luauflow/scheduler`](../../Scripts/LuauFlow/scheduler.luau)（对象池化协程、异步动作与预留终态可靠交付）、[`@luauflow/actions`](../../Scripts/LuauFlow/actions.luau)（通用移动封装）、[`@luauflow/presentation`](../../Scripts/LuauFlow/presentation.luau)（可选 16 字节 POD 表现状态镜像） |
-| **模块化 UE 5.4–5.8 插件套件** | 必选 [`LuauFlowCore`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore)（含供 `UWorldSubsystem` / `UGameplayAbility` 共用的 Virtual `ULuauFlowScriptBinding`）+ 按需宿主插件 [`LuauFlowActor`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor) / [`LuauFlowMass`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass) + 默认关闭的可选扩展 [`LuauFlowActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS)（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、[`LuauFlowMassStandard`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard)、[`LuauFlowMassActorBridge`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge) |
+| **模块化 UE 5.8+ 插件套件** | 必选 [`LuauFlowCore`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowCore)（含供 `UWorldSubsystem` / `UGameplayAbility` 共用的 Virtual `ULuauFlowScriptBinding`）+ 按需宿主插件 [`LuauFlowActor`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActor) / [`LuauFlowMass`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMass) + 默认关闭的可选扩展 [`LuauFlowActorGAS`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowActorGAS)（`UAbilityTask_RunLuauScript`、`ApplyEffectToTarget`、`ULuauFlowGameplayEffectExecutionCalculation`）、[`LuauFlowMassStandard`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassStandard)、[`LuauFlowMassActorBridge`](https://github.com/LuauFlow/LuauFlowUEPlugin/tree/main/LuauFlowMassActorBridge) |
 | **无损 Object ↔ ECS 重绑** | 在保持 48 位 `EntityId` 与黑板状态不变的前提下，将实体在 Object 与 ECS 宿主之间动态切换（例如 UE 中的 Actor ↔ Mass），自动递增 `HostEpoch` 并过滤旧宿主滞留回执 |
 | **联机与跨平台逐比特确定性** | 支持三大正交联机维度配置；内置可选确定性模式（AST 静态护栏、53 位定点数学、每实体 Xoshiro256\*\* PRNG、逐帧 Hash 环、录像回放与分叉转储），Win64 MSVC 与 Linux GCC 连续 10,000 帧逐比特一致 |
 | **完整编辑器工具链** | 依赖图原子热重载（保留黑板、语法错回滚）、Unreal Visual Logger 行为回放、`luau-lsp` 类型导出、VSCode TCP DAP 断点调试、`.luauc` 纯字节码独立打包 |

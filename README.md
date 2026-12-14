@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](./CMakeLists.txt)
 [![Luau](https://img.shields.io/badge/Luau-0.750-blueviolet.svg)](./Tools/luau_version.json)
-[![Unreal Engine](https://img.shields.io/badge/UE%20Plugin-5.8-313131.svg)](./UserGuide/en/05-UE-Integration.md)
+[![Unreal Engine](https://img.shields.io/badge/UE%20Plugin-5.8%2B-313131.svg)](./UserGuide/en/05-UE-Integration.md)
 [![.NET Standard](https://img.shields.io/badge/.NET%20Standard-2.1%20Protocol-512BD4.svg)](./csharp/LuauFlow.Protocol)
 
 > **Cross-engine Luau behavior orchestration and scripting integration core powered by binary buffer protocols — featuring a Luau ↔ C++20 batched wire protocol, `--!strict` HFSM/coroutine runtime, deterministic lockstep subsystem, and multi-target code generator.**
@@ -13,7 +13,7 @@
 LuauFlow combines a **high-performance Luau ↔ C++ binary communication protocol** with a **three-layer architecture** that decouples scripting, host binding, and concrete execution across players, NPCs, vehicles, abilities, ECS crowds (e.g., UE Mass, Unity DOTS, or custom ECS), and simulations:
 
 - **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI ([`include/luauflow/c_api.h`](./include/luauflow/c_api.h)) + Luau 0.750 VM + multi-target [`*.buffer.yaml`](./Protocols) (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
-- **Unreal Engine Plugin Suite ([LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin))**: Modular Unreal Engine 5.8 (compatible with 5.4–5.8) plugins (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack.
+- **Unreal Engine Plugin Suite ([LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin))**: Modular plugins for Unreal Engine 5.8+ (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack. The plugins also target compatibility with UE 5.4–5.7.
 - **C# hosts and Unity**. [`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/07-Unity-Integration.md).
 - **Project Layer**: Defines custom game protocols (`0x8000..0xFFFF`), interprets high-level intents (movement, actions, abilities, vehicle controls, interactions) via per-entity executors, and submits immutable completion tickets back to the runtime.
 
