@@ -6,7 +6,7 @@
 
 Consider two rooms simulated in a single engine world. They can read identical script files while maintaining independent VMs, module caches, names, action catalogs, queries, clocks, budgets and fault states. Keep entities that share a blackboard or action authority in one runtime. Create another runtime when a room needs a different policy, timestep or restart schedule.
 
-This chapter targets the Phase 7 source tree and its matching SDK. The `v0.1.0` tag pinned in chapter 07 retains the original API. Build the native libraries, managed assemblies and engine adapters from matching revisions before using these extensions. Older native libraries support the default path. Explicitly requesting a missing feature fails.
+Install [Unity SDK `v0.2.0`](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) as described in [chapter 07](07-Unity-Integration.md) to use multiple runtimes, policies and resource limits. The example below needs Core and Object. The packages include matching native libraries, managed assemblies and engine adapters. Keep these in sync if you build from source. Older native libraries support the default path. Explicitly requesting a missing feature fails.
 
 | Identity | Use |
 |---|---|

@@ -14,7 +14,7 @@ LuauFlow 以**高性能 Luau ↔ C++ 二进制通信协议**为底座，通过�
 
 - **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（[`include/luauflow/c_api.h`](./include/luauflow/c_api.h)）+ Luau 0.750 VM + [`*.buffer.yaml`](./Protocols)（`schema: 1`）三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 可选受限同步数值公式求值入口 + 确定性锁步子系统。
 - **Unreal Engine 插件套件（[LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin)）**：面向 Unreal Engine 5.8+（同时以兼容 UE 5.4–5.7 为目标）的模块化插件（含共享 Virtual `ULuauFlowScriptBinding` 的 `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，以及按需扩展 `LuauFlowActorGAS`［`UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`］、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
-- **C# 宿主与 Unity**。[`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) 通过 ABI 1 调用原生共享库。Object 与 ECS 两个独立宿主通过 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 接入 GameObject 和 Unity Entities。参见 [C# 源码](./csharp)与[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)。
+- **C# 宿主与 Unity**。[`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) 通过 ABI 1 调用原生共享库。Object 与 ECS 两个独立宿主通过 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) 接入 GameObject 和 Unity Entities。参见 [C# 源码](./csharp)与[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)。
 - **项目执行层**：定义自定义项目通信协议（`0x8000..0xFFFF`），由实体绑定的执行器解释高层意图（移动、动作、技能、载具操控、场景交互等）并提交不可变回执凭据。
 
 ---
@@ -98,7 +98,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ## 安装 Unity 包
 
-按[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)中的 Git 配置安装 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0)。各包统一固定到 `v0.1.0`。所有组合保留 [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.core)，按需加装 [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.object) 或 [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0/Packages/com.luauflow.entities)。Core 提供 Win64 和 Linux x64 运行库、内置脚本与裁剪规则。项目入口为 `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`。
+按[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)中的 Git 配置安装 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0)。各包统一固定到 `v0.2.0`。需要多个独立逻辑世界时，参见[Runtime 隔离与扩展](./UserGuide/zh-CN/08-Runtime-Isolation-and-Extensibility.md)。所有组合保留 [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.core)，按需加装 [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.object) 或 [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.entities)。Core 提供 Win64 和 Linux x64 运行库、内置脚本与裁剪规则。项目入口为 `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`。
 
 主验 Unity 6000.3.18f1，Core 和 Object 同时验证 2022.3.14f1。默认由 UPM 解析 Entities 依赖。复现 ECS 测试基线时，在项目清单中将 `com.unity.entities` 固定到 1.3.14，最低 Editor 版本为 2022.3.20f1。独立源码构建可在原生开发者终端运行 [`python Tools/RunHostTests.py`](./Tools/RunHostTests.py)。
 

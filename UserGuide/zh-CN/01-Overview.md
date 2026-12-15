@@ -15,7 +15,7 @@
 LuauFlow 以**双向二进制 Buffer 通信协议**为核心底座，并通过**三层职责解耦**解决上述问题：
 
 - **二进制通信协议与通用内核（`LuauFlow`）**：以 `*.buffer.yaml` 单点定义 Luau ↔ C++（及 C#）的强类型线协议，每帧仅一次 `lua_resume` 批量收发事件与意图，并在协议之上提供内置 HFSM、协程调度与异步回执契约；
-- **宿主接入层**。[`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin) 负责 Actor 与 Mass，[LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) 通过 C# 宿主连接 GameObject 与 Unity Entities。适配器管理生命周期、句柄解析、帧驱动和意图分发。
+- **宿主接入层**。[`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin) 负责 Actor 与 Mass，[LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) 通过 C# 宿主连接 GameObject 与 Unity Entities。适配器管理生命周期、句柄解析、帧驱动和意图分发。
 - **项目执行层**：负责解释高层意图、执行具体动作并返回结果（玩家动作、NPC 寻路、载具控制、技能系统或锁步仿真）。
 
 同一份 Luau 脚本无需修改即可控制不同类型、不同表现载体的单位行为。

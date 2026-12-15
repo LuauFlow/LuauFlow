@@ -15,7 +15,7 @@ Traditional C++/script integration architectures typically suffer from two struc
 LuauFlow resolves both issues through a **bidirectional binary Buffer communication protocol** and a strict **three-layer separation of responsibilities**:
 
 - **Binary Buffer Protocol & Core Runtime (`LuauFlow`)**: Defines strongly typed Luau ↔ C++ (and C#) wire schemas once in `*.buffer.yaml`, exchanges entire frames of events and intents in a single `lua_resume`, and layers built-in HFSM, coroutine scheduling, and async completion contracts on top.
-- **Host integration**. [`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin) binds Actors and Mass. [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.1.0) connects GameObjects and Unity Entities through the C# hosts. Each adapter handles lifecycle, handle resolution, frame driving and intent routing.
+- **Host integration**. [`LuauFlowUEPlugin`](https://github.com/LuauFlow/LuauFlowUEPlugin) binds Actors and Mass. [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) connects GameObjects and Unity Entities through the C# hosts. Each adapter handles lifecycle, handle resolution, frame driving and intent routing.
 - **Project Layer**: Interprets high-level intents, executes concrete actions, and reports completion results (player actions, NPC navigation, vehicle control, ability systems, or lockstep simulation).
 
 The exact same Luau script can control different unit types and host representations without modification.
