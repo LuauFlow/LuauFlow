@@ -115,6 +115,7 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 | 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、共享 Virtual `ScriptBinding`、`LuauFlowActor`、GAS（`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑 |
 | 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入、同步数值求值、分阶段 Watchdog 与加载耗时、联机与确定性锁步回放、编辑器工具链与混合 `.luauc` 打包 |
 | 07 | [Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md) | Git UPM 安装、Object 与 ECS 示例、混合宿主、AOT、统计与锁步 |
+| 08 | [Runtime 隔离与扩展](./UserGuide/zh-CN/08-Runtime-Isolation-and-Extensibility.md) | 多实例、模块访问、授权、资源配额和故障恢复 |
 
 ---
 

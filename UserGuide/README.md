@@ -18,6 +18,7 @@ Choose your language / 选择语言：
 | 05 | [Unreal Engine Integration](./en/05-UE-Integration.md) | [Unreal Engine 接入](./zh-CN/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask`/`ApplyEffectToTarget`/`ExecutionCalculation`), `LuauFlowMass`, Rebind / UE 插件套件、共享 Virtual 绑定、GAS 全套接入、Mass 与重绑交接 |
 | 06 | [Advanced Topics](./en/06-Advanced-Topics.md) | [高级主题](./zh-CN/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & determinism, Editor tooling & mixed `.luauc` packaging / C/C++ 嵌入、同步数值求值、分阶段 Watchdog 与加载耗时、联机与确定性回放、编辑器工具链与混合打包 |
 | 07 | [Unity Integration](./en/07-Unity-Integration.md) | [Unity 接入](./zh-CN/07-Unity-Integration.md) | Git UPM v0.1.0, Object, Entities, IL2CPP, lockstep / 安装、动作回执、混合驱动、裁剪与确定性回放 |
+| 08 | [Runtime isolation and extensibility](./en/08-Runtime-Isolation-and-Extensibility.md) | [Runtime 隔离与扩展](./zh-CN/08-Runtime-Isolation-and-Extensibility.md) | Phase 7 · Multiple instances, policy, limits and recovery / 多实例、策略、资源和恢复 |
 
 ---
 

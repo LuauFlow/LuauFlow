@@ -11,6 +11,7 @@
 #include <lualib.h>
 
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -67,6 +68,13 @@ struct LfRuntime
     bool HasCatalog = false;
     lf::ActionCatalog Catalog;
     std::deque<Query> Queries; // Stable addresses until after native teardown.
+    lf::RuntimePolicy Policy;
+    std::vector<std::string> ModuleRules, QueryRules;
+    std::vector<uint16_t> IntentRules;
+    LfModulePolicyFn ModuleFn = nullptr;
+    LfIntentAuthorizerFn IntentFn = nullptr;
+    LfScriptValidatorFn ScriptFn = nullptr;
+    LfVfsReadFn ExtendedReader = nullptr;
     mutable lf::Runtime Runtime;
 };
 
@@ -246,15 +254,17 @@ int32_t lf_runtime_boot(LfRuntime* rt)
             const auto& host = runtime.Config;
             return host.Alloc(host.UserData, ptr, oldSize, newSize);
         };
-    if (c.ReadScript)
-        config.ReadScript = [](void* ud, const char* path, uint8_t** data, size_t* size,
+    if (c.ReadScript || rt->ExtendedReader)
+    {
+        static constexpr auto read = [](void* ud, const char* path, uint8_t** data, size_t* size,
                                 bool* bytecode, lf::VfsFreeFn* release) {
             auto& runtime = *static_cast<LfRuntime*>(ud);
             const auto& host = runtime.Config;
             uint8_t isBytecode = static_cast<uint8_t>(*bytecode);
             const HostCallback callback(runtime);
             runtime.ReleaseScript = nullptr;
-            const bool found = host.ReadScript(host.UserData, path, data, size, &isBytecode, &runtime.ReleaseScript) != 0;
+            const auto fn = runtime.ExtendedReader ? runtime.ExtendedReader : host.ReadScript;
+            const auto found = fn(host.UserData, path, data, size, &isBytecode, &runtime.ReleaseScript);
             *bytecode = isBytecode != 0;
             if (runtime.ReleaseScript)
                 *release = [](void* context, uint8_t* bytes) {
@@ -262,8 +272,15 @@ int32_t lf_runtime_boot(LfRuntime* rt)
                     const HostCallback releaseCallback(owner);
                     std::exchange(owner.ReleaseScript, nullptr)(owner.Config.UserData, bytes);
                 };
-            return found;
+            if (!found) return lf::ScriptReadResult::Missing;
+            return runtime.ExtendedReader && found != 1 ? lf::ScriptReadResult::Error : lf::ScriptReadResult::Found;
         };
+        if (rt->ExtendedReader) config.ReadScriptEx = read;
+        else config.ReadScript = [](void* ud, const char* path, uint8_t** data, size_t* size,
+                                     bool* bytecode, lf::VfsFreeFn* release) {
+            return read(ud, path, data, size, bytecode, release) == lf::ScriptReadResult::Found;
+        };
+    }
     if (c.Log)
         config.Log = [](void* ud, lf::LogLevel level, const char* message) {
             auto& runtime = *static_cast<LfRuntime*>(ud);
@@ -288,6 +305,37 @@ int32_t lf_runtime_boot(LfRuntime* rt)
             runtime.CallbackNs += ElapsedNs(start);
         }
     };
+    if (rt->Runtime.GetState() == lf::RuntimeState::Uninitialized)
+    {
+        auto policy = rt->Policy;
+        std::vector<const char*> modules, queries;
+        for (const auto& entry : rt->ModuleRules) modules.push_back(entry.c_str());
+        for (const auto& entry : rt->QueryRules) queries.push_back(entry.c_str());
+        policy.Modules = modules;
+        policy.Queries = queries;
+        policy.Intents = rt->IntentRules;
+        policy.UserData = rt;
+        if (rt->ModuleFn)
+            policy.CheckModule = [](void* ud, const lf::ModuleAccessContext& ctx) {
+                auto& owner = *static_cast<LfRuntime*>(ud);
+                const HostCallback callback(owner);
+                return owner.ModuleFn(owner.Config.UserData, ctx.Importer, ctx.RequestedModule, ctx.IsEntryModule, ctx.IsHotReload);
+            };
+        if (rt->ScriptFn)
+            policy.ValidateScript = [](void* ud, const lf::ScriptValidationContext& ctx) {
+                auto& owner = *static_cast<LfRuntime*>(ud);
+                const HostCallback callback(owner);
+                return owner.ScriptFn(owner.Config.UserData, ctx.Path, ctx.Data, ctx.Size, ctx.IsBytecode, ctx.IsHotReload);
+            };
+        if (rt->IntentFn)
+            policy.AuthorizeIntent = [](void* ud, const lf::IntentAuthorizationContext& ctx) {
+                auto& owner = *static_cast<LfRuntime*>(ud);
+                const HostCallback callback(owner);
+                return owner.IntentFn(owner.Config.UserData, ctx.RuntimeId, ctx.FrameIndex, ctx.MessageId, ctx.Subject.Raw,
+                    ctx.Payload, ctx.PayloadSize, ctx.HasAsyncToken);
+            };
+        if (!rt->Runtime.SetPolicy(policy)) return -1;
+    }
     if (!rt->Runtime.Boot(config))
         return -1;
     rt->SampleFrame = 0;
@@ -761,5 +809,138 @@ int32_t lf_runtime_get_position_fixed(const LfRuntime* rt, LfHandle h, int64_t* 
     *x = position.X.Raw;
     *y = position.Y.Raw;
     *z = position.Z.Raw;
+    return 0;
+}
+
+uint64_t lf_get_runtime_features(void)
+{
+    return LF_FEATURE_POLICY | LF_FEATURE_RESOURCE_STATS | LF_FEATURE_TYPED_VFS | LF_FEATURE_MULTI_RUNTIME;
+}
+
+int32_t lf_runtime_set_limits(LfRuntime* rt, const LfRuntimeLimitsC* v)
+{
+    if (!BeforeBoot(rt) || !v || v->Size < sizeof(*v) || v->Version != 1) return -1;
+    if (v->MaxInternedNames && rt->Runtime.GetNameTable().Count() > v->MaxInternedNames) return -1;
+    auto candidate = rt->Policy;
+    candidate.Limits = {v->MaxExecutionSafepoints, v->MaxModuleBytes, v->MaxLoadedModules, v->MaxRequireDepth,
+        v->MaxEntities, v->MaxQueriesPerStep, v->MaxOutboundMessagesPerStep, v->MaxInboundMessagesPerStep, v->MaxInternedNames};
+    if (!rt->Runtime.SetPolicy(candidate)) return -1;
+    rt->Policy.Limits = candidate.Limits;
+    return 0;
+}
+
+int32_t lf_runtime_set_policy_options(LfRuntime* rt, uint64_t hash, uint8_t external)
+{
+    if (!BeforeBoot(rt) || external > 1) return -1;
+    rt->Policy.RulesHash = hash;
+    rt->Policy.ExternalLockstep = external != 0;
+    return 0;
+}
+
+int32_t lf_runtime_set_script_reader(LfRuntime* rt, LfVfsReadFn fn)
+{
+    if (!BeforeBoot(rt) || !fn) return -1;
+    rt->ExtendedReader = fn;
+    return 0;
+}
+
+int32_t lf_runtime_set_script_load_policy(LfRuntime* rt, uint8_t mode)
+{
+    if (!BeforeBoot(rt) || mode > LF_LOAD_PREFER_VERIFIED_BYTECODE) return -1;
+    rt->Policy.Load = static_cast<lf::ScriptLoadPolicy>(mode);
+    return 0;
+}
+
+int32_t lf_runtime_set_script_validator(LfRuntime* rt, LfScriptValidatorFn fn)
+{
+    if (!BeforeBoot(rt)) return -1;
+    rt->ScriptFn = fn;
+    return 0;
+}
+
+namespace
+{
+bool CopyRules(std::vector<std::string>& out, const char* const* rules, uint32_t count)
+{
+    if (count && !rules) return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!rules[i] || !*rules[i]) return false;
+    out.clear();
+    for (uint32_t i = 0; i < count; ++i) out.emplace_back(rules[i]);
+    return true;
+}
+}
+
+int32_t lf_runtime_set_module_policy(LfRuntime* rt, const char* const* rules, uint32_t count,
+    uint8_t restrictModules, LfModulePolicyFn fn)
+{
+    if (!BeforeBoot(rt) || restrictModules > 1 || (count && !rules)) return -1;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!rules[i] || rules[i][0] != '@' || !std::strchr(rules[i], '/') || std::strstr(rules[i], "..")) return -1;
+    if (!CopyRules(rt->ModuleRules, rules, count)) return -1;
+    rt->Policy.RestrictModules = restrictModules != 0;
+    rt->ModuleFn = fn;
+    return 0;
+}
+
+int32_t lf_runtime_set_query_allowlist(LfRuntime* rt, const char* const* rules, uint32_t count)
+{
+    if (!BeforeBoot(rt) || !CopyRules(rt->QueryRules, rules, count)) return -1;
+    rt->Policy.RestrictQueries = true;
+    return 0;
+}
+
+int32_t lf_runtime_set_intent_allowlist(LfRuntime* rt, const uint16_t* rules, uint32_t count)
+{
+    if (!BeforeBoot(rt) || (count && !rules)) return -1;
+    rt->IntentRules.clear();
+    if (count) rt->IntentRules.assign(rules, rules + count);
+    rt->Policy.RestrictIntents = true;
+    return 0;
+}
+
+int32_t lf_runtime_set_intent_authorizer(LfRuntime* rt, LfIntentAuthorizerFn fn)
+{
+    if (!BeforeBoot(rt)) return -1;
+    rt->IntentFn = fn;
+    return 0;
+}
+
+uint64_t lf_runtime_get_policy_hash(const LfRuntime* rt)
+{
+    return CanEnter(rt) && !rt->CallDepth ? rt->Runtime.GetPolicyHash() : 0;
+}
+
+int32_t lf_runtime_get_resource_stats(const LfRuntime* rt, LfRuntimeResourceStatsC* output)
+{
+    if (!CanEnter(rt) || rt->CallDepth || !output || output->Size < sizeof(*output) ||
+        output->Version != 1) return -1;
+    static_assert(LF_RESOURCE_COUNT == static_cast<int>(lf::Resource::Count));
+    const auto& stats = rt->Runtime.GetResourceStats();
+    for (size_t i = 0; i < stats.Usage.size(); ++i)
+    {
+        const auto& v = stats.Usage[i];
+        output->Usage[i] = {v.Current, v.Peak, v.Rejections, v.FirstFrame, 0};
+    }
+    output->ModuleDenials = stats.ModuleDenials;
+    output->ScriptDenials = stats.ScriptDenials;
+    output->IntentDenials = stats.IntentDenials;
+    return 0;
+}
+
+int32_t lf_runtime_get_fault_info(const LfRuntime* rt, LfRuntimeFaultInfoC* output)
+{
+    if (!CanEnter(rt) || rt->CallDepth || rt->Borrowed || !output || output->Size < sizeof(*output) ||
+        output->Version != 1) return -1;
+    const auto& f = rt->Runtime.GetFaultInfo();
+    output->RuntimeId = f.RuntimeId;
+    output->EntityId = f.EntityId;
+    output->Usage = f.Usage;
+    output->FrameIndex = f.FrameIndex;
+    output->Kind = static_cast<uint32_t>(f.Kind);
+    output->Phase = static_cast<uint32_t>(f.Phase);
+    output->Limit = static_cast<uint32_t>(f.Limit);
+    std::memcpy(output->Module, f.Module, sizeof(f.Module));
+    std::memcpy(output->Text, f.Text, sizeof(f.Text));
     return 0;
 }

@@ -359,6 +359,30 @@ void TestManifest()
     packedScripts["@luauflow-gen/deterministic_verified.manifest"] = std::move(packedManifest);
     packedScripts["@luauflow-gen/numeric_verified.manifest"] = "# No formulas needed by this World\n";
     packaged.Vfs.Scripts = std::move(packedScripts);
+    // Verified loading supplements the deterministic manifest and sees real Luau bytecode.
+    World verified;
+    verified.Vfs.Scripts = packaged.Vfs.Scripts;
+    verified.Config.ReadScriptEx = [](void* context, const char* path, std::uint8_t** data,
+        std::size_t* bytes, bool* compiledFlag, VfsFreeFn* release) {
+        if (!Host::Read(context, path, data, bytes, compiledFlag, release)) return ScriptReadResult::Missing;
+        *compiledFlag = std::string_view(path).ends_with(".luauc");
+        return ScriptReadResult::Found;
+    };
+    RuntimePolicy policy;
+    policy.RulesHash = 101;
+    policy.Load = ScriptLoadPolicy::VerifiedBytecodeOnly;
+    policy.UserData = &verified.Vfs;
+    policy.ValidateScript = [](void* context, const ScriptValidationContext& request) -> std::int32_t {
+        const auto& files = static_cast<Host*>(context)->Scripts;
+        const auto it = files.find(request.Path);
+        return request.IsBytecode && it != files.end() && it->second.size() == request.Size &&
+            std::memcmp(it->second.data(), request.Data, request.Size) == 0;
+    };
+    REQUIRE(verified.Vm.SetPolicy(policy));
+    verified.Boot();
+    REQUIRE(verified.Vm.Step(0.05, 1).Status == StepStatus::Ok && verified.Vm.GetPolicyHash() != 0);
+    verified.Vm.Shutdown();
+
     packaged.Config.BytecodeOnly = true;
     packaged.Boot();
     REQUIRE(packaged.Vm.Step(0.05, 1).Status == StepStatus::Ok);
@@ -844,8 +868,14 @@ end)
 
 void TestWorkerShuffle()
 {
-    const auto run = [](bool shuffle, bool overflow, bool despawn) {
+    const auto run = [](bool shuffle, bool overflow, bool despawn, bool limited = false) {
         World world;
+        if (limited)
+        {
+            lf::RuntimePolicy policy;
+            policy.Limits.MaxInboundMessagesPerStep = 1;
+            REQUIRE(world.Vm.SetPolicy(policy));
+        }
         if (overflow)
             world.Config.MaxBufferBytes = 70;
         world.SetEntry(R"lua(
@@ -901,6 +931,14 @@ HFSM.register(LF.name('WorkerActor'), HFSM.define({
         REQUIRE(result.Status == StepStatus::Ok);
         const auto inbound = Messages(world.Vm.GetInboundView());
         const auto outbound = Messages(world.Vm.GetOutboundView());
+        if (limited)
+        {
+            REQUIRE(inbound.size() == 1 && inbound.front().MessageId == Core::EntityDespawned::MessageId);
+            REQUIRE(outbound.empty());
+            REQUIRE(world.Vm.GetResourceStats().Usage[static_cast<unsigned>(lf::Resource::Inbound)].Rejections == 3);
+            world.Vm.EndStep();
+            return world.Vm.GetLastFrameHash();
+        }
         REQUIRE(inbound.size() == 4 && outbound.size() == 3);
         Det::Rng expected(0);
         for (std::size_t i = 0; i < 3; ++i)
@@ -918,6 +956,7 @@ HFSM.register(LF.name('WorkerActor'), HFSM.define({
         return world.Vm.GetLastFrameHash();
     };
     REQUIRE(run(true, false, true) == run(false, false, true));
+    REQUIRE(run(true, false, true, true) == run(false, false, true, true));
     REQUIRE(run(true, true, true) == run(false, true, true));
     REQUIRE(run(true, true, false) == run(false, true, false));
 }
@@ -935,6 +974,27 @@ void Test10KFramesHashMatch()
     REQUIRE(Det::EncodeReplay(original, bytes, error));
     REQUIRE(Det::DecodeReplay(bytes, decoded, error));
     REQUIRE(!Det::DecodeReplay(std::span{bytes}.first(bytes.size() - 1), decoded, error));
+    {
+        // v1 used a uint16 version and ended its header immediately after CheckpointInterval.
+        // Form a legacy fixture without another copy of the protocol writer.
+        auto legacy = bytes;
+        legacy[4] = 1;
+        legacy[5] = 0;
+        std::size_t offset = 4 + 2 + 4 + original.Header.RuntimeVersion.size() + 8 + 2;
+        for (const auto& module : original.Header.EnabledModules) offset += 4 + module.size();
+        offset += 8 + 8 + 8 + 4 + 4;
+        REQUIRE(offset + 8 < legacy.size());
+        legacy.erase(legacy.begin() + offset, legacy.begin() + offset + 8);
+        Det::ReplayRecording old;
+        REQUIRE(Det::DecodeReplay(legacy, old, error) && old.Header.PolicyHash == 0);
+        auto local = old.Header;
+        REQUIRE(Det::ValidateReplayHeader(old.Header, local, error));
+        local.PolicyHash = 123;
+        REQUIRE(!Det::ValidateReplayHeader(old.Header, local, error) && error == "PolicyHash mismatch");
+        old.Header.PolicyHash = local.PolicyHash;
+        REQUIRE(Det::EncodeReplay(old, legacy, error) && Det::DecodeReplay(legacy, old, error));
+        REQUIRE(old.Header.PolicyHash == local.PolicyHash && Det::ValidateReplayHeader(old.Header, local, error));
+    }
     std::array<bool, 3> seen{};
     for (const auto& frame : decoded.Frames)
     {

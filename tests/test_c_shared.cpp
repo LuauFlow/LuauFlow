@@ -2,6 +2,7 @@
 #include "luauflow/c_api.h"
 #include "luauflow/buffer.hpp"
 #include "luauflow/generated/Core.buffer.gen.hpp"
+#include "luauflow/generated/CoreDeterminism.buffer.gen.hpp"
 #include "luauflow/generated/CorePresentation.buffer.gen.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,9 @@
 #include <thread>
 #include <chrono>
 
+static_assert(sizeof(LfRuntimeLimitsC) == 48 && offsetof(LfRuntimeLimitsC, MaxEntities) == 28);
+static_assert(sizeof(LfRuntimeResourceStatsC) == 384 && offsetof(LfRuntimeResourceStatsC, IntentDenials) == 376);
+static_assert(sizeof(LfRuntimeFaultInfoC) == 624 && offsetof(LfRuntimeFaultInfoC, Module) == 48);
 static_assert(sizeof(LfRuntimeStatsC) == 72 && offsetof(LfRuntimeStatsC, FrameIndex) == 64);
 
 #define REQUIRE(condition) do { if (!(condition)) { \
@@ -30,6 +34,7 @@ struct Host
 {
     std::string Bytes;
     LfRuntime* Rt = nullptr;
+    uint64_t SchemaHash = 0;
     int Calls = 0;
     uint64_t ObservedNs = 0;
     ~Host() { lf_runtime_destroy(Rt); }
@@ -78,6 +83,7 @@ struct Host
         uint64_t a = 0, b = 0;
         REQUIRE(lf_runtime_finalize_schemas(Rt, &a) == 0 && a);
         REQUIRE(lf_runtime_finalize_schemas(Rt, &b) == 0 && a == b);
+        SchemaHash = a;
     }
 };
 
@@ -147,11 +153,17 @@ void QueryTest()
     REQUIRE(stats.FrameIndex == 0 && stats.NativeStepNanoseconds == 0);
 }
 
-void RunOracle(const char* destination)
+void RunOracle(const char* destination, bool filtered)
 {
     Host host;
     host.Create(true);
     auto* rt = host.Rt;
+    if (filtered)
+    {
+        const uint16_t rules[] = {lf::gen::Core::Id::EmitSignal, lf::gen::CorePresentation::Id::PlayAction,
+            lf::gen::CoreDeterminism::Id::StopMoveFixed, lf::gen::CoreDeterminism::Id::MoveToFixed};
+        REQUIRE(lf_runtime_set_intent_allowlist(rt, rules, 4) == 0);
+    }
     REQUIRE(lf_runtime_configure_determinism(rt, 777, 0) == 0);
     REQUIRE(lf_runtime_configure_deterministic_sim(rt, 1) == 0);
     REQUIRE(lf_runtime_register_action(rt, "Wave", 7, 60) == 0);
@@ -165,15 +177,18 @@ void RunOracle(const char* destination)
     const auto name = lf_intern_name(rt, "Agent");
     REQUIRE(lf_intern_name(rt, "Unexpected") == 0); // Frozen at deterministic boot.
     auto a = lf_entity_create_seeded(rt, LF_HOST_TYPE_OBJECT, name, 1, 0, 123);
-    auto b = lf_entity_create_seeded(rt, LF_HOST_TYPE_OBJECT, name, 0, 0, 456);
+    auto b = lf_entity_create_seeded(rt, LF_HOST_TYPE_OBJECT, name, filtered ? 2 : 0, 0, 456);
     REQUIRE(a && b && lf_runtime_set_position_fixed(rt, a, -4000, 2000, 500) == 0);
     REQUIRE(lf_runtime_set_position_fixed(rt, b, 100, 200, 300) == 0);
     REQUIRE(lf_runtime_set_position_fixed(rt, b, (1LL << 53) + 1, 0, 0) != 0);
     REQUIRE(lf_runtime_set_position_fixed(rt, b ^ (3ULL << 56), 1, 2, 3) != 0);
-    std::ofstream file(destination, std::ios::binary);
+    std::ofstream file(destination, std::ios::binary | (filtered ? std::ios::app : std::ios::trunc));
     REQUIRE(file);
     auto write = [&file](const auto& value) { file.write(reinterpret_cast<const char*>(&value), sizeof(value)); };
     write(catalog);
+    write(host.SchemaHash);
+    write(lf_runtime_get_policy_hash(rt));
+    REQUIRE((lf_runtime_get_policy_hash(rt) != 0) == filtered);
     int results[6]{};
     int64_t position[3]{};
     uint32_t playStart = 0, lastResult = 0;
@@ -205,11 +220,13 @@ void RunOracle(const char* destination)
                 REQUIRE(stage == expectedStage);
                 expectedStage = stage % 5 + 1;
                 lastResult = i;
-                REQUIRE(signal.Param % 10 == (stage == 4 ? 2 : stage == 5 ? 1 : 0));
+                REQUIRE(signal.Param % 10 == (stage == 4 ? 2 : (stage == 5 || (filtered && stage == 2)) ? 1 : 0));
                 if (stage == 3)
                     REQUIRE(i == playStart + 3);
                 ++results[stage];
             }
+            else if (msg.MessageId == lf::gen::CoreDeterminism::Id::MoveToEntityFixed)
+                REQUIRE(!filtered);
             else if (msg.MessageId == lf::gen::CorePresentation::Id::PlayAction)
                 playStart = i;
             offset += msg.PayloadSize;
@@ -221,13 +238,19 @@ void RunOracle(const char* destination)
         REQUIRE(lf_runtime_get_position_fixed(rt, b, position, position + 1, position + 2) == 0);
         if (stage == 1)
             REQUIRE(position[0] >= 12000 && position[0] <= 17000 && position[1] == -3000 && position[2] == 120);
-        if (stage == 2)
+        if (filtered && stage == 2) REQUIRE(position[0] >= 12000 && position[0] <= 17000);
+        if (!filtered && stage == 2)
             REQUIRE(position[0] == -4000 && position[1] == 2000 && position[2] == 500);
         write(hash);
         write(position);
     }
     for (int i = 1; i <= 5; ++i)
         REQUIRE(results[i] > 50);
+    LfRuntimeResourceStatsC stats{};
+    stats.Size = sizeof(stats);
+    stats.Version = 1;
+    REQUIRE(lf_runtime_get_resource_stats(rt, &stats) == 0);
+    REQUIRE(filtered ? stats.IntentDenials > 50 : !stats.IntentDenials);
     file.flush();
     REQUIRE(file.good());
     std::printf("10000 frames, catalog %016llx, move/follow/play/stop/fail %d/%d/%d/%d/%d\n",
@@ -239,5 +262,6 @@ int main(int argc, char** argv)
 {
     REQUIRE(lf_get_abi_version() == LF_ABI_VERSION && argc == 2);
     QueryTest();
-    RunOracle(argv[1]);
+    RunOracle(argv[1], false);
+    RunOracle(argv[1], true);
 }

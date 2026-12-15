@@ -783,6 +783,8 @@ int main(int argc, char** argv)
         {"Protocol.ExtendedTypesAndStrictReject", ExtendedTypesAndStrictReject},
         {"Core.SchedulerWithoutPresentationAndZeroGC", SchedulerWithoutPresentationAndZeroGC},
         {"Core.CompletionAuthorityMatrix", CompletionAuthorityMatrix},
+        {"Core.RuntimeIsolation", RuntimeIsolation},
+        {"Core.RuntimePolicies", RuntimePolicies},
         {"Core.CancellationAndHandoff", CancellationAndHandoff},
         {"Core.CAbiCallbackGuards", CAbiCallbackGuards},
         {"Core.LookAtInvalidation", LookAtInvalidation},

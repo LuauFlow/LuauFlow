@@ -13,7 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 [TestClass, DoNotParallelize]
 public sealed class ObjectTests
 {
-    private sealed class Agent : ILuauFlowObjectBinding, ILuauFlowIntentExecutor
+    private sealed class Agent : ILuauFlowObjectBinding, ILuauFlowIntentExecutor, ILuauFlowBindingOwner
     {
         public string Script => "Agent";
         public uint SpawnFlags => 0;
@@ -21,6 +21,8 @@ public sealed class ObjectTests
         public LuauFlowActionTicket Ticket;
         public Agent? Second;
         public Action? WhenBound;
+        public Func<bool>? OnClaim;
+        public bool AcceptsRuntime(LuauFlowRuntime runtime) => OnClaim?.Invoke() ?? true;
         public ushort Supported = MoveToEntity.MessageId;
         public bool Reject;
         public int Unbindings, Cancelled, Despawns, Reason;
@@ -134,6 +136,22 @@ public sealed class ObjectTests
         System.Threading.Tasks.Task.Run(() => host.EnqueueCompletion(actor.Ticket, ActionResult.Succeeded)).Wait();
         Assert.AreEqual(1, host.Drain());
         Assert.AreEqual(0, host.Drain());
+    }
+
+    [TestMethod] public void ReentrantOwnershipCheckCannotStealOrLeakAnAttachment()
+    {
+        using var rt = Setup(out var host, out _, external:true);
+        var shell = new Agent();
+        var other = new Agent();
+        var h = host.SpawnLogical("Agent",0,1,new List<ILuauFlowIntentExecutor>{shell});
+        shell.OnClaim = () => host.AttachVisual(h, other);
+        Assert.IsFalse(host.AttachVisual(h, shell));
+        Assert.AreEqual(h.Raw, other.Handle.Raw);
+        Assert.IsTrue(host.Unbind(h,other));
+        shell.OnClaim = null;
+        Assert.IsTrue(host.AttachVisual(h,shell));
+        Assert.IsTrue(host.Unbind(h,shell));
+        Assert.IsTrue(host.AttachVisual(h,other));
     }
 
     [TestMethod] public void ExternalVisualIsIndependent()

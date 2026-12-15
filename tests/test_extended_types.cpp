@@ -90,7 +90,7 @@ void CheckNativeCodec()
     REQUIRE(std::equal(Golden.begin(), Golden.end(), storage.begin() + 1));
     REQUIRE(!Event::TryWrite(std::span{storage}.first(1), prefix, items, keys, values, written) && written == 0);
     REQUIRE(!Event::TryMeasure(prefix, items, std::array<NameId, 2>{9, 3}, values, written));
-    for (const auto [offset, replacement] : std::array<std::pair<unsigned, unsigned>, 6>{
+    for (const auto& [offset, replacement] : std::array<std::pair<unsigned, unsigned>, 6>{
              {{4, 255}, {7, 1}, {13, 3}, {37, 3}, {51, 3}, {51, 2}}})
     {
         auto corrupt = Golden;
@@ -282,6 +282,77 @@ void CheckStagingAndWaits()
     }, nullptr) == BufferStatus::Ok && delivered == 1);
 }
 
+void CheckNestedAuthorization()
+{
+    struct Probe
+    {
+        Handle Owner;
+        Handle Goal;
+        std::uint32_t Token = 0;
+        unsigned Calls = 0;
+    } probe;
+    Capture capture;
+    World world;
+    RuntimePolicy policy;
+    policy.UserData = &probe;
+    policy.AuthorizeIntent = [](void* data, const IntentAuthorizationContext& request) -> std::int32_t {
+        if (request.MessageId != Intent::MessageId)
+            return 1;
+        auto& state = *static_cast<Probe*>(data);
+        REQUIRE(request.HasAsyncToken && request.Subject == state.Owner);
+        Intent view;
+        Ext::ExtendedIntentPrefixChoiceChoice choice;
+        Handle selected;
+        Ext::Observation first, second;
+        REQUIRE(Intent::TryOpen({request.Payload, request.PayloadSize}, view));
+        REQUIRE(view.TryGetToken(state.Token) && state.Token != 0);
+        REQUIRE(view.TryGetChoice(choice) && choice.TryGetEntity(selected) && selected == state.Goal);
+        REQUIRE(view.ItemsCount() == 2 && view.TryGetItems(0, first) && view.TryGetItems(1, second));
+        REQUIRE(first.Subject.Raw == state.Goal.Raw && second.Subject.Raw == state.Owner.Raw);
+        ++state.Calls;
+        return 0;
+    };
+    REQUIRE(world.Vm.SetPolicy(policy));
+    Setup(world, capture);
+    probe.Owner = world.Spawn("ExtendedWait", 2);
+    const auto previous = world.Spawn("ExtendedWait");
+    world.Step();
+    const Handle goalId{previous.GetEntityId()};
+    const Ext::ExtendedEventPrefix prefix{1, Ext::ExtendedEventPrefixChoiceChoice::MakeEntity(goalId)};
+    const std::array<Ext::Observation, 2> items{{
+        {{1, Result::Succeeded}, goalId}, {{2, Result::Succeeded}, {probe.Owner.GetEntityId()}},
+    }};
+    std::array<std::uint8_t, Event::MaxWireSize> bytes{};
+    std::uint16_t size = 0;
+    REQUIRE(Event::TryWrite(bytes, prefix, items, {}, {}, size));
+    // The event only carried logical IDs. Both nested occurrences must resolve after a handoff.
+    probe.Goal = world.Rebind(previous, HostType::Mass, Handoff::Cancel);
+    REQUIRE(world.Vm.WriteInboundRaw(Event::MessageId, probe.Owner, bytes.data(), size) == BufferStatus::Ok);
+    world.Begin(0);
+    ActionTicket ticket;
+    REQUIRE(probe.Calls == 1 && world.Vm.GetResourceStats().IntentDenials == 1);
+    REQUIRE(world.Vm.AcquireActionTicket(0, ticket) != LF_TICKET_OK);
+    const auto visible = world.Vm.GetOutboundView();
+    FrameReader(visible).ExpectEnd();
+    const auto header = ReadUnaligned<FrameHeader>(visible.Data);
+    REQUIRE(header.MessageCount == 0 && header.PayloadBytes == 0);
+    world.Vm.DispatchOutbound();
+    world.Vm.EndStep();
+
+    world.Begin(1);
+    ExpectInbound(world, {Core::Id::ActionDone});
+    const auto message = FrameReader(RuntimeTestAccess::Inbound(world.Vm)).Next();
+    const auto done = Payload<Core::ActionDone>(message);
+    REQUIRE(message.Target == probe.Owner && done.Token == probe.Token);
+    REQUIRE(done.Result == Result::Failed && done.HostEpoch == 1);
+    world.Vm.DispatchOutbound();
+    world.Vm.EndStep();
+    world.Begin(0);
+    ExpectInbound(world, {});
+    world.Vm.EndStep();
+    REQUIRE(capture.Intents == 0 && capture.Signals == 1 && capture.LastSignal == int(Result::Failed));
+}
+
 void CheckExpiredAndOverflow()
 {
     Capture capture;
@@ -407,6 +478,7 @@ void ExtendedTypesAndStrictReject()
     CheckLazyWaitAllocation();
     CheckReplayInputPreflight();
     CheckStagingAndWaits();
+    CheckNestedAuthorization();
     CheckExpiredAndOverflow();
     CheckDeterministicStagingRetry();
     CheckMapReplay();

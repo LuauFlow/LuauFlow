@@ -234,6 +234,7 @@ struct Fixture
             return false;
 
         Header.RuntimeVersion = GetCoreVersion();
+        Header.PolicyHash = Vm.GetPolicyHash();
         Header.ScriptBundleHash = Fnv1a64Offset;
         for (const auto& [path, source] : Sources)
         {
@@ -417,7 +418,7 @@ VerifyStatus Verify(const ReplayRecording& recording, std::uint32_t injectFrame,
         std::span<const std::uint8_t> script;
         if (checkpoint->FrameIndex != fromCheckpoint || recording.Header.CheckpointInterval == 0 ||
             fromCheckpoint % recording.Header.CheckpointInterval != 0 ||
-            !ReadRestartScriptState(fromCheckpoint, checkpoint->ExpectedFrameHash, checkpoint->Checkpoint, script) ||
+            !ReadRestartScriptState(fromCheckpoint, checkpoint->ExpectedFrameHash, checkpoint->Checkpoint, script, recording.Header.PolicyHash) ||
             !MakeStartupState(script, fromCheckpoint, startupState))
         {
             error = "Invalid restart checkpoint at FrameIndex=" + std::to_string(fromCheckpoint);

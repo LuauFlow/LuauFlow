@@ -27,17 +27,23 @@ std::atomic<std::uint64_t> NextRuntimeId{1};
 
 Runtime::Runtime() : m_Owner(std::this_thread::get_id()), m_Names(std::make_unique<NameTable>())
 {
-    RegisterScriptRoot("luauflow", "Scripts/LuauFlow");
-    RegisterScriptRoot("luauflow-gen", "Scripts/Generated");
+    m_Roots.emplace("luauflow", "Scripts/LuauFlow");
+    m_Roots.emplace("luauflow-gen", "Scripts/Generated");
 }
 
 Runtime::~Runtime() { Close(); }
 
-bool Runtime::IsOwner() const { return std::this_thread::get_id() == m_Owner; }
+bool Runtime::IsOwner() const { return std::this_thread::get_id() == m_Owner && !m_InPolicy; }
+
+bool Runtime::IsCurrent(RuntimeEntityRef ref) const
+{
+    return IsOwner() && m_State == RuntimeState::Running && ref.RuntimeId && m_RuntimeId == ref.RuntimeId &&
+        m_Handles.IsValidExact(ref.Entity);
+}
 
 bool Runtime::CanRegister() const
 {
-    return IsOwner() && m_Phase == FramePhase::Idle &&
+    return IsOwner() && !s_CallbackDepth && m_Phase == FramePhase::Idle &&
         (m_State == RuntimeState::Uninitialized || m_State == RuntimeState::Faulted);
 }
 
@@ -234,13 +240,31 @@ bool Runtime::RegisterDeterministicManifest(std::string_view manifestText)
 void Runtime::Log(LogLevel level, const char* message) const
 {
     if (m_Config.Log)
+    {
+        const CallbackScope callback;
         m_Config.Log(m_Config.UserData, level, message);
+    }
     else
         std::fprintf(stderr, "LuauFlow: %s\n", message);
 }
 
-void Runtime::Fault(const char* message)
+void Runtime::Fault(const char* message, FaultKind kind, Resource limit)
 {
+    if (m_FaultInfo.Kind == FaultKind::None)
+    {
+        auto& info = m_FaultInfo;
+        info.Kind = kind;
+        info.RuntimeId = m_RuntimeId;
+        info.FrameIndex = m_FrameIndex;
+        info.Phase = m_State == RuntimeState::Booting ? FaultPhase::Boot : m_Reload ? FaultPhase::Reload :
+            m_Phase == FramePhase::Preparing ? FaultPhase::Step : m_Phase == FramePhase::Ending ? FaultPhase::EndStep :
+            m_Phase == FramePhase::Idle ? FaultPhase::Idle : FaultPhase::Dispatch;
+        info.Limit = limit;
+        info.Usage = limit == m_LastLimit ? m_LastLimitValue : Usage(limit).Current;
+        if (m_ExecutingModule)
+            std::snprintf(info.Module, sizeof(info.Module), "%s", m_ExecutingModule->Path.c_str());
+        std::snprintf(info.Text, sizeof(info.Text), "%s", message);
+    }
     ClearDebugPause();
     m_State = RuntimeState::Faulted;
     Log(LogLevel::Error, message);
@@ -277,6 +301,18 @@ bool Runtime::Boot(const RuntimeConfig& config)
     if (!m_RuntimeId)
         m_RuntimeId = AllocateRuntimeId();
     m_Stats = {};
+    m_Resources = {};
+    m_LastLimit = Resource::None;
+    m_LastLimitValue = 0;
+    m_FaultInfo = {};
+    m_NextInboundCount = 0;
+    m_PolicyHash = 0;
+    if (!CheckPolicy())
+    {
+        Fault("Invalid runtime policy", FaultKind::Policy);
+        return false;
+    }
+    const CallbackScope bootScope;
     m_BootTimings = {};
     m_HotReloadTimings = {};
     m_FirstStepPending = true;
@@ -353,16 +389,16 @@ bool Runtime::Boot(const RuntimeConfig& config)
         m_Staging->Drain(nullptr, nullptr, nullptr) != BufferStatus::Ok)
     {
         Close();
-        Fault("Runtime boot failed");
+        Fault("Runtime boot failed", m_LastLimit != Resource::None ? FaultKind::ResourceLimit : FaultKind::Script, m_LastLimit);
         return false;
     }
     auto previousNames = CopyNamesForBoot();
     m_Names.swap(previousNames);
-    if (!BootVm())
+    if (!BootVm() || m_State == RuntimeState::Faulted)
     {
         Close();
         m_Names.swap(previousNames);
-        Fault("Runtime boot failed");
+        Fault("Runtime boot failed", m_LastLimit != Resource::None ? FaultKind::ResourceLimit : FaultKind::Script, m_LastLimit);
         return false;
     }
     if (m_Config.DeterministicExecution)
@@ -375,6 +411,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
 
 void Runtime::Close()
 {
+    ReleaseStep();
     m_DeterministicSim.reset();
     m_PendingRngDespawns = 0;
     m_Inbound.reset();
@@ -403,7 +440,7 @@ void Runtime::Close()
 
 void Runtime::Shutdown()
 {
-    if (!IsOwner() || m_InNumericEval || m_State == RuntimeState::Booting ||
+    if (!IsOwner() || s_CallbackDepth || m_InNumericEval || m_State == RuntimeState::Booting ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return;
     Close();
@@ -416,7 +453,7 @@ void Runtime::Shutdown()
 
 bool Runtime::Reboot()
 {
-    if (!IsOwner() || m_InNumericEval || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
+    if (!IsOwner() || s_CallbackDepth || m_InNumericEval || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return false;
     Shutdown();
@@ -427,7 +464,7 @@ NameId Runtime::InternName(std::string_view name)
 {
     if (!IsOwner())
         return 0;
-    return m_Reload ? m_Names->Find(name) : m_Names->Intern(name);
+    return m_Reload ? m_Names->Find(name) : InternLimited(*m_Names, name);
 }
 
 std::unique_ptr<NameTable> Runtime::CopyNamesForBoot() const
@@ -454,12 +491,20 @@ Handle Runtime::CreateEntity(HostType type, NameId script, std::uint32_t spawnFl
 {
     if (!CanWrite() || script == 0 || m_Names->GetName(script).empty())
         return {};
+    auto& entities = Usage(Resource::Entities);
+    const auto limit = m_Policy.Limits.MaxEntities;
+    if (limit && entities.Current >= limit)
+    {
+        Account(Resource::Entities, entities.Current + 1, limit);
+        return {};
+    }
     const auto handle = m_Handles.Allocate(type, hostUserData, script);
     if (handle.IsZero())
         return {};
     const auto status = m_Inbound->QueueSpawn(handle, {script, spawnFlags, seed, 1}, NextControlProducer());
     if (status == BufferStatus::Ok)
     {
+        Account(Resource::Entities, entities.Current + 1, 0);
         if (m_Config.DeterministicExecution)
             m_EntityRngs.try_emplace(handle.GetEntityId(), seed);
         if (m_DeterministicSim)
@@ -487,7 +532,10 @@ bool Runtime::DestroyEntity(Handle handle, std::uint8_t reason)
             ++m_PendingRngDespawns;
         if (m_DeterministicSim)
             m_DeterministicSim->m_Entities.erase(handle.GetEntityId());
-        return m_Handles.Destroy(handle);
+        const bool destroyed = m_Handles.Destroy(handle);
+        if (destroyed && Usage(Resource::Entities).Current)
+            --Usage(Resource::Entities).Current;
+        return destroyed;
     }
     RecordBufferFailure(status, "Could not queue EntityDespawned", true);
     return false;
@@ -535,7 +583,7 @@ void Runtime::FaultExternal(const char* reason)
     {
         if (m_State == RuntimeState::DebugPaused && m_Phase == FramePhase::Preparing)
             DiscardFrame();
-        Fault(reason ? reason : "External host fault");
+        Fault(reason ? reason : "External host fault", FaultKind::External);
     }
 }
 
@@ -547,7 +595,8 @@ bool Runtime::Rebind(Handle handle, HostType newHost, std::uint64_t newUserData,
     outNewEpoch = 0;
     outNewTicket = {};
     outIssuedNewTicket = false;
-    if (!CanWrite() || !m_Handles.IsValidExact(handle) || newHost == HostType::Invalid ||
+    if (!CanWrite() || (m_Policy.AuthorizeIntent && m_Phase != FramePhase::Idle) ||
+        !m_Handles.IsValidExact(handle) || newHost == HostType::Invalid ||
         policy > Core::MigrationHandoffPolicy::Reemit)
         return false;
     if (!DrainStagingForMigration())
@@ -602,7 +651,15 @@ BufferStatus Runtime::WriteInboundRaw(std::uint16_t msgId, Handle target, const 
         return BufferStatus::ForbiddenMessage;
     if (!CanWrite())
         return BufferStatus::Busy;
+    const auto limit = m_Policy.Limits.MaxInboundMessagesPerStep;
+    if (limit && m_NextInboundCount >= limit)
+    {
+        Account(Resource::Inbound, m_NextInboundCount + 1, limit);
+        return BufferStatus::InvalidCapacity;
+    }
     const auto status = m_Inbound->WriteRaw(msgId, target, {static_cast<const std::uint8_t*>(payload), size}, producer);
+    if (status == BufferStatus::Ok)
+        Account(Resource::Inbound, ++m_NextInboundCount, 0);
     const bool fatal = m_Config.DeterministicExecution &&
         (status == BufferStatus::Overflow || status == BufferStatus::OutOfMemory);
     RecordBufferFailure(status, "Deterministic inbound event exceeds input capacity", fatal);
@@ -636,13 +693,24 @@ BufferStatus Runtime::SubmitActionDone(const ActionTicket& ticket, Core::ActionR
 
 BufferStatus Runtime::DrainStaging()
 {
-    return m_Staging->Drain(this,
+    const auto quota = m_Policy.Limits.MaxInboundMessagesPerStep;
+    const std::size_t remaining = m_Config.DeterministicExecution && quota ?
+        (m_NextInboundCount < quota ? quota - m_NextInboundCount : 0u) : SIZE_MAX;
+    return m_Staging->DrainBounded(this,
         [](void* context, MessageView message, ProducerKey producer) {
             auto& runtime = *static_cast<Runtime*>(context);
             if (runtime.m_State != RuntimeState::Running)
                 return BufferStatus::Busy;
+            const auto limit = runtime.m_Policy.Limits.MaxInboundMessagesPerStep;
+            if (limit && runtime.m_NextInboundCount >= limit)
+            {
+                runtime.Account(Resource::Inbound, runtime.m_NextInboundCount + 1, limit);
+                return BufferStatus::InvalidCapacity;
+            }
             const auto status = runtime.m_Inbound->WriteRaw(message.MessageId, message.Target,
                 {message.Payload, message.PayloadSize}, producer);
+            if (status == BufferStatus::Ok)
+                runtime.Account(Resource::Inbound, ++runtime.m_NextInboundCount, 0);
             if (status != BufferStatus::Overflow)
                 return status;
             const auto producerStatus = runtime.m_Inbound->ValidateInput(0, producer);
@@ -667,11 +735,18 @@ BufferStatus Runtime::DrainStaging()
         },
         [](void* context, BufferStatus status) {
             auto& runtime = *static_cast<Runtime*>(context);
+            if (status == BufferStatus::InvalidCapacity && runtime.m_Config.DeterministicExecution &&
+                runtime.m_Policy.Limits.MaxInboundMessagesPerStep)
+            {
+                const auto quota = runtime.m_Policy.Limits.MaxInboundMessagesPerStep;
+                runtime.Account(Resource::Inbound, std::uint64_t(quota) + 1, quota);
+                return;
+            }
             char diagnostic[96];
             std::snprintf(diagnostic, sizeof(diagnostic), "Dropped invalid staged input (BufferStatus %u)",
                 unsigned(status));
             runtime.Log(LogLevel::Warning, diagnostic);
-        });
+        }, remaining);
 }
 
 bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destination) const
@@ -719,6 +794,8 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         m_Tickets = std::move(tickets);
         m_TicketCapacity = capacity;
     }
+    const bool filter = m_Policy.RestrictIntents || m_Policy.AuthorizeIntent;
+    bool rejected = false;
     m_TicketCount = messageCount;
     std::size_t offset = sizeof(FrameHeader);
     MessageView message;
@@ -740,18 +817,43 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         }
         if (!meta->HasAsyncToken)
         {
+            if (filter && message.MessageId == Core::Id::CancelAction)
+            {
+                const auto cancel = message.ReadAs<Core::CancelAction>();
+                const auto* slot = m_Handles.FindInFlight(entry.Target);
+                if (!cancel || !slot || !cancel->Token || slot->ActiveToken != cancel->Token ||
+                    slot->bCancelledByScript || slot->bCompleted)
+                    continue;
+            }
             if (ResolvePayload(message, nullptr))
             {
+                if (filter && !PermitIntent(message, entry.Target, false))
+                {
+                    entry.Denied = rejected = true;
+                    if (m_State == RuntimeState::Faulted)
+                        return;
+                    continue;
+                }
                 entry.Status = LF_TICKET_NO_TICKET_VALID;
                 // Script exit abandons the wait. Still deliver the control to the executor.
                 // The built-in simulator consumes controls in order and settles its own ticket.
-                if (!m_DeterministicSim && message.MessageId == Core::Id::CancelAction)
+                if ((!m_DeterministicSim || filter) && message.MessageId == Core::Id::CancelAction)
                 {
                     const auto cancel = message.ReadAs<Core::CancelAction>();
                     auto* slot = m_Handles.FindInFlight(entry.Target);
                     if (cancel && slot && !slot->bCompleted && !slot->bCancelledByScript &&
                         slot->ActiveToken == cancel->Token && cancel->Token != 0)
                     {
+                        if (m_DeterministicSim)
+                        {
+                            // A denied start never entered the simulator, so suppress its internal refusal.
+                            if (slot->bDeniedByPolicy)
+                            {
+                                slot->bCancelledByScript = true;
+                                slot->bCompleted = true;
+                            }
+                            continue;
+                        }
                         slot->bCancelledByScript = true;
                         entry.PendingHostCancel = true;
                         entry.Ticket.Token = cancel->Token; // Ack correlation only. Never issued to the host.
@@ -777,11 +879,26 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         entry.Ticket = {m_RuntimeId, entry.Target, token, subject.HostEpoch, 0};
         m_Inbound->AlignPendingMigration(entry.Target);
         if (ResolvePayload(message, nullptr))
+        {
             entry.Status = LF_TICKET_OK;
+            if (filter && !PermitIntent(message, entry.Target, true))
+            {
+                slot.bDeniedByPolicy = true;
+                entry.Denied = rejected = true;
+                if (m_State == RuntimeState::Faulted)
+                    return;
+            }
+        }
         else
         {
             ++m_Stats.GhostDrops;
-            if (!m_DeterministicSim && SubmitActionDone(entry.Ticket, Core::ActionResult::Failed) != BufferStatus::Ok)
+            if (filter)
+            {
+                entry.Status = LF_TICKET_OK;
+                slot.bDeniedByPolicy = true;
+                entry.Denied = rejected = true;
+            }
+            else if (!m_DeterministicSim && SubmitActionDone(entry.Ticket, Core::ActionResult::Failed) != BufferStatus::Ok)
                 return;
         }
     }
@@ -796,6 +913,10 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         if (slot->ActiveToken != entry.Ticket.Token || slot->bCancelledByScript)
             entry.Status = LF_TICKET_INVALID;
     }
+    if (filter && (rejected || std::any_of(m_Tickets.get(), m_Tickets.get() + m_TicketCount, [](const TicketEntry& e) {
+            return e.Status != LF_TICKET_OK && e.Status != LF_TICKET_NO_TICKET_VALID;
+        })))
+        CompactDenied();
 }
 
 BufferSlice Runtime::GetOutboundView() const

@@ -19,7 +19,8 @@ namespace LuauFlow.Runtime
 
     public sealed partial class LuauFlowRuntime : IDisposable
     {
-        private static LuauFlowRuntime? _session;
+        [ThreadStatic] private static bool _insideStep;
+        [ThreadStatic] private static int _reverseDepth;
         private bool _registering;
         private readonly int _owner = Environment.CurrentManagedThreadId;
         private readonly ILuauFlowDispatcher?[] _dispatchers = new ILuauFlowDispatcher?[256];
@@ -33,6 +34,9 @@ namespace LuauFlow.Runtime
         private uint _lastFrame;
         public LfRuntimeState State => _state;
         public ulong RuntimeId { get; private set; }
+        private ulong _acceptingReceipts;
+        public bool AcceptsReceipts(ulong generation) =>
+            generation != 0 && System.Threading.Volatile.Read(ref _acceptingReceipts) == generation;
         // Includes driver checks, P/Invoke for tickets and resolution, dispatch and flush.
         // Excludes the two native VM phases. Units are Stopwatch ticks.
         public long LastManagedStepTicks { get; private set; }
@@ -53,7 +57,12 @@ namespace LuauFlow.Runtime
         public EntitySpawnPolicy SpawnPolicy => _options.SpawnPolicy;
         public CompletionAuthority Authority => _options.Authority;
         public bool IsOwner => Environment.CurrentManagedThreadId == _owner;
-        public bool CanUse => IsOwner && !_reverse && !_transition && _state == LfRuntimeState.Running;
+        public static bool InRuntimeCallback => _insideStep || _reverseDepth != 0;
+        // May also be queried by an executor when a spawn is refused inside a borrowed frame.
+        public bool EntityLimitReached => CanUse && _options.Policy != null && _options.Policy.Limits.MaxEntities != 0 &&
+            (Features & LfRuntimeFeatures.ResourceStats) != 0 && Interop.Native.ResourceStats(_rt, out var stats) &&
+            stats.Entities.Current >= _options.Policy.Limits.MaxEntities;
+        public bool CanUse => IsOwner && _reverseDepth == 0 && !_dispose && !_reboot && !_reverse && !_transition && _state == LfRuntimeState.Running;
         public event LfFrameObserver? Outbound;
         public event Action? OnDisposed;
         public event Action<ulong,LfUnavailableReason>? OnRuntimeUnavailable;
@@ -66,6 +75,7 @@ namespace LuauFlow.Runtime
 
         public static LuauFlowRuntime Create(LuauFlowOptions options)
         {
+            if (_reverseDepth != 0) throw new InvalidOperationException("Cannot create during a native callback");
             if (options == null) throw new ArgumentNullException(nameof(options));
             bool host = (options.Driver == LuauFlowStepDriverMode.EnginePlayerLoop ||
                 options.Driver == LuauFlowStepDriverMode.EcsSystemGroup) && !options.Deterministic &&
@@ -78,14 +88,11 @@ namespace LuauFlow.Runtime
                     : options.Authority == CompletionAuthority.ProjectSimulation);
             if (!host && !external) throw new ArgumentException("Invalid driver, spawn policy or completion authority");
             var runtime = new LuauFlowRuntime(options.Snapshot());
-            if (Interlocked.CompareExchange(ref _session, runtime, null) != null)
-                throw new InvalidOperationException("A LuauFlow session is already active");
             try { runtime.Initialize(); return runtime; }
             catch
             {
                 runtime.ReleaseNative();
                 runtime._state = LfRuntimeState.Disposed;
-                Interlocked.CompareExchange(ref _session, null, runtime);
                 throw;
             }
         }
@@ -102,6 +109,7 @@ namespace LuauFlow.Runtime
             if (IntPtr.Size != 8 || lf_get_abi_version() != 1 || Marshal.SizeOf<Config>() != 80 ||
                 Marshal.SizeOf<LuauFlowActionTicket>() != 24 || Marshal.SizeOf<LfQueryValue>() != 24)
                 throw new PlatformNotSupportedException("LuauFlow ABI mismatch");
+            PolicyHash = 0;
             _notified = _hasFrame = false;
             LastDispatchTicks = LastManagedStepTicks = 0;
             _state = LfRuntimeState.Uninitialized;
@@ -114,10 +122,13 @@ namespace LuauFlow.Runtime
             config.Deterministic = (byte)(_options.Deterministic ? 1 : 0);
             config.NativeCodegen = 0;
             config.WatchdogMs = _options.WatchdogMs;
+            if (_options.MaxVMMemoryMB.HasValue) config.MemoryMB = _options.MaxVMMemoryMB.Value;
+            if (_options.MaxBufferBytes.HasValue) config.MaxBytes = _options.MaxBufferBytes.Value;
             config.EntryModule = Marshal.StringToCoTaskMemUTF8(Text(_options.EntryModule));
             try { _rt = lf_runtime_create(in config); }
             finally { Marshal.FreeCoTaskMem(config.EntryModule); }
             if (_rt == IntPtr.Zero) throw new OutOfMemoryException();
+            InstallPolicy();
             Check(lf_runtime_register_script_root(_rt, "game", "Scripts/Game"), "script root");
             Check(lf_runtime_register_core_schemas(_rt, (uint)_options.Schemas), "schemas");
             Check(lf_runtime_configure_determinism(_rt, _options.MatchSeed, _options.MaxInstructions), "seed");
@@ -134,7 +145,7 @@ namespace LuauFlow.Runtime
 
         public void RequireOwner()
         {
-            if (!IsOwner || _registering || _reverse || _transition || _rt == IntPtr.Zero)
+            if (_reverseDepth != 0 || !IsOwner || _registering || _reverse || _transition || _rt == IntPtr.Zero)
                 throw new InvalidOperationException("Invalid owner or reverse callback reentry");
         }
 
@@ -167,11 +178,15 @@ namespace LuauFlow.Runtime
                 RuntimeId = lf_runtime_get_id(_rt);
                 _state = (LfRuntimeState)lf_runtime_get_state(_rt);
                 ActionCatalogHash = lf_runtime_get_action_catalog_hash(_rt);
+                if ((Features & LfRuntimeFeatures.Policy) != 0)
+                    PolicyHash = lf_runtime_get_policy_hash(_rt);
                 if (status != 0) _failure ??= new InvalidOperationException("Native Boot failed");
                 if (_options.ExpectedCatalogHash.HasValue && ActionCatalogHash != _options.ExpectedCatalogHash.Value)
                     _failure ??= new InvalidOperationException("Action catalog hash mismatch");
             }
             finally { FinishCall(); }
+            if (_state == LfRuntimeState.Running)
+                System.Threading.Volatile.Write(ref _acceptingReceipts, RuntimeId);
             return _state == LfRuntimeState.Running;
         }
 
@@ -256,20 +271,27 @@ namespace LuauFlow.Runtime
             if (_stepping || !CanUse) return new LfReloadResult(2, 0, 0, "Busy");
             foreach (var module in modules) Text(module);
             ++_depth;
-            try { return Reload(_rt, modules); }
-            finally { FinishCall(); }
+            _reloading = true;
+            try
+            {
+                var result = Reload(_rt, modules);
+                if (_reloadError == null) return result;
+                return new LfReloadResult(result.Status == 0 ? 2u : result.Status, result.Count,
+                    result.MigratedEntities, _reloadError.Message);
+            }
+            finally { _reloadError = null; _reloading = false; FinishCall(); }
         }
 
         public LfStepStatus ExecuteStep(in LuauFlowStepDriverToken token, uint frame, double deltaTime)
         {
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!IsOwner || _reverse || _stepping || _transition || _depth != 0) return LfStepStatus.Busy;
+            if (_insideStep || _reverseDepth != 0 || !IsOwner || _reverse || _stepping || _transition || _depth != 0) return LfStepStatus.Busy;
             if (!CanUse || _driver == null || token.Identity != _driver) return LfStepStatus.InvalidState;
             if ((_hasFrame && unchecked((int)(frame - _lastFrame)) <= 0) ||
                 (_options.Deterministic && deltaTime != _options.FixedDtMs / 1000.0)) return LfStepStatus.InvalidArgument;
             ulong generation = RuntimeId;
             long managed = 0;
-            _stepping = true;
+            _insideStep = _stepping = true;
             ++_depth;
             LfStepStatus status = LfStepStatus.Faulted;
             try
@@ -283,7 +305,7 @@ namespace LuauFlow.Runtime
                         started = System.Diagnostics.Stopwatch.GetTimestamp();
                         _hasFrame = true;
                         _lastFrame = frame;
-                        if (_failure == null) Dispatch(frame);
+                        if (_failure == null && !_dispose && !_reboot) Dispatch(frame);
                     }
                     finally
                     {
@@ -304,7 +326,8 @@ namespace LuauFlow.Runtime
                 _stepping = false;
                 if (_failure != null || lf_runtime_get_state(_rt) == (byte)LfRuntimeState.Faulted)
                     status = LfStepStatus.Faulted;
-                FinishCall();
+                try { FinishCall(); }
+                finally { _insideStep = false; }
                 if (generation == RuntimeId)
                     LastManagedStepTicks = managed + System.Diagnostics.Stopwatch.GetTimestamp() - started;
             }
@@ -366,6 +389,7 @@ namespace LuauFlow.Runtime
         {
             if (_notified) return;
             _notified = true;
+            System.Threading.Volatile.Write(ref _acceptingReceipts, 0);
             foreach (var host in _dispatchers)
             {
                 try { host?.OnRuntimeUnavailable(RuntimeId, reason); }
@@ -389,7 +413,7 @@ namespace LuauFlow.Runtime
 
         public void Dispose()
         {
-            if (!IsOwner || _registering) throw new InvalidOperationException("Cannot dispose on this thread or during registration");
+            if ((_reverseDepth != 0 && !_reverse) || !IsOwner || _registering) throw new InvalidOperationException("Cannot dispose on this thread or during registration");
             if (_state == LfRuntimeState.Disposed) return;
             _dispose = true;
             ProcessDeferred();
@@ -397,7 +421,7 @@ namespace LuauFlow.Runtime
 
         public void Reboot()
         {
-            if (!IsOwner || _registering || _state == LfRuntimeState.Disposed || _driver == null)
+            if ((_reverseDepth != 0 && !_reverse) || !IsOwner || _registering || _state == LfRuntimeState.Disposed || _driver == null)
                 throw new InvalidOperationException("Reboot requires an owner and driver");
             if (_transition || _restarting) return;
             _reboot = true;
@@ -419,7 +443,6 @@ namespace LuauFlow.Runtime
                 finally { _restarting = false; }
             }
             _state = LfRuntimeState.Disposed;
-            Interlocked.CompareExchange(ref _session, null, this);
             if (OnDisposed != null)
                 foreach (Action handler in OnDisposed.GetInvocationList())
                     try { handler(); } catch (Exception e) { LastError ??= e; }

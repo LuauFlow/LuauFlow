@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace LuauFlow.Runtime.Interop
 {
-    internal static class Native
+    internal static partial class Native
     {
         internal const string Library = "luauflow";
         [StructLayout(LayoutKind.Sequential)]

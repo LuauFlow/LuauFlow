@@ -12,6 +12,16 @@ using LuauFlow.Runtime;
 
 namespace LuauFlow.Object
 {
+    public sealed class LuauFlowEntityLimitException : InvalidOperationException
+    {
+        public LuauFlowEntityLimitException() : base("Runtime entity limit reached") { }
+    }
+
+    public interface ILuauFlowBindingOwner
+    {
+        bool AcceptsRuntime(LuauFlowRuntime runtime);
+    }
+
     public interface ILuauFlowObjectBinding
     {
         string Script { get; }
@@ -35,6 +45,7 @@ namespace LuauFlow.Object
     {
         private sealed class Record
         {
+            internal ulong Attachment;
             public LfHandle Handle;
             public ILuauFlowObjectBinding? Shell;
             public readonly ILuauFlowIntentExecutor[] Executors;
@@ -74,7 +85,7 @@ namespace LuauFlow.Object
                 ArrayPool<int>.Shared.Return(_routes);
                 var shell = Shell;
                 Shell = null;
-                shell?.OnUnbound(Handle);
+                if (shell != null) { Owners.Remove(shell); shell.OnUnbound(Handle); }
             }
         }
 
@@ -82,7 +93,10 @@ namespace LuauFlow.Object
         private readonly LuauFlowRuntime _runtime;
         private readonly ConcurrentQueue<(LuauFlowActionTicket Ticket, ActionResult Result)> _staged = new();
 
-        public void EnqueueCompletion(in LuauFlowActionTicket ticket, ActionResult result) => _staged.Enqueue((ticket, result));
+        public void EnqueueCompletion(in LuauFlowActionTicket ticket, ActionResult result)
+        {
+            lock (_staged) if (_runtime.AcceptsReceipts(ticket.RuntimeId)) _staged.Enqueue((ticket, result));
+        }
         public int Drain()
         {
             _runtime.RequireOwner();
@@ -102,34 +116,75 @@ namespace LuauFlow.Object
         {
             _runtime.RequireOwner();
             if (External) throw new InvalidOperationException("Use SpawnLogical and AttachVisual");
-            CheckShell(binding);
-            var executors = new List<ILuauFlowIntentExecutor>();
-            binding.CollectExecutors(executors);
-            return Spawn(binding.Script, binding.SpawnFlags, 0, executors, binding);
+            var generation = _runtime.RuntimeId;
+            Claim(binding);
+            try
+            {
+                var executors = new List<ILuauFlowIntentExecutor>();
+                binding.CollectExecutors(executors);
+                return Spawn(binding.Script, binding.SpawnFlags, 0, executors, binding, generation);
+            }
+            catch
+            {
+                if (Owners.TryGetValue(binding, out var owner) && ReferenceEquals(owner, this) &&
+                    !Array.Exists(_slots, entry => ReferenceEquals(entry?.Shell, binding)))
+                    Owners.Remove(binding);
+                throw;
+            }
         }
 
         public LfHandle SpawnLogical(string script, uint flags, uint seed, List<ILuauFlowIntentExecutor> executors)
         {
             _runtime.RequireOwner();
             if (!External) throw new InvalidOperationException("Use Bind for host lifecycle entities");
-            return Spawn(script, flags, seed, executors, null);
+            return Spawn(script, flags, seed, executors, null, _runtime.RuntimeId);
         }
 
-        private void CheckShell(ILuauFlowObjectBinding binding)
+        // Identity, never value equality. Hold the reservation through all user callbacks.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ILuauFlowObjectBinding, LuauFlowObjectHost>
+            Owners = new();
+
+        private void Claim(ILuauFlowObjectBinding binding)
         {
             if (binding == null) throw new ArgumentNullException(nameof(binding));
-            foreach (var entry in _slots)
-                if (entry != null && ReferenceEquals(entry.Shell, binding))
-                    throw new InvalidOperationException("Visual already bound");
+            ulong generation = _runtime.RuntimeId;
+            lock (Owners)
+            {
+                if (Owners.TryGetValue(binding, out _)) throw new InvalidOperationException("Visual already bound");
+                Owners.Add(binding, this);
+            }
+            try
+            {
+                if (binding is ILuauFlowBindingOwner scoped && !scoped.AcceptsRuntime(_runtime))
+                    throw new InvalidOperationException("Binding belongs to another runtime");
+                if (!_runtime.CanUse || generation != _runtime.RuntimeId)
+                    throw new InvalidOperationException("Binding generation changed");
+            }
+            catch
+            {
+                Owners.Remove(binding);
+                throw;
+            }
         }
 
-        private LfHandle Spawn(string script, uint flags, uint seed, List<ILuauFlowIntentExecutor> executors, ILuauFlowObjectBinding? shell)
+        private LfHandle Spawn(string script, uint flags, uint seed, List<ILuauFlowIntentExecutor> executors, ILuauFlowObjectBinding? shell, ulong runtimeId)
         {
+            if (_runtime.RuntimeId != runtimeId || !_runtime.CanUse) throw new InvalidOperationException("Binding generation changed");
             uint name = _runtime.InternName(script);
             var record = new Record(executors);
-            ulong runtimeId = _runtime.RuntimeId;
+            if (_runtime.RuntimeId != runtimeId || !_runtime.CanUse)
+            {
+                record.Release();
+                throw new InvalidOperationException("Binding generation changed");
+            }
             var h = _runtime.CreateEntity(LfHostType.Object, name, flags, 0, seed);
-            if (h.Raw == 0 || _runtime.RuntimeId != runtimeId || !_runtime.CanUse) { record.Release(); throw new InvalidOperationException("Entity creation failed"); }
+            if (h.Raw == 0 || _runtime.RuntimeId != runtimeId || !_runtime.CanUse)
+            {
+                record.Release();
+                if (h.Raw == 0 && name != 0 && _runtime.RuntimeId == runtimeId && _runtime.EntityLimitReached)
+                    throw new LuauFlowEntityLimitException();
+                throw new InvalidOperationException("Entity creation failed");
+            }
             if (h.Slot >= _slots.Length) Array.Resize(ref _slots, Math.Max(_slots.Length * 2, (int)h.Slot + 1));
             record.Handle = h;
             record.Shell = shell;
@@ -157,17 +212,27 @@ namespace LuauFlow.Object
             _runtime.RequireOwner();
             var record = Find(handle);
             if (!External || record == null || record.Removing || record.Shell != null) return false;
-            CheckShell(shell);
             ulong runtimeId = _runtime.RuntimeId;
+            Claim(shell);
+            if (!_runtime.CanUse || runtimeId != _runtime.RuntimeId || !ReferenceEquals(Find(handle), record) ||
+                record.Removing || record.Shell != null)
+            {
+                Owners.Remove(shell);
+                return false;
+            }
+            ulong attachment = ++record.Attachment;
             record.Shell = shell;
             try { shell.OnBound(handle); }
             catch
             {
-                if (runtimeId == _runtime.RuntimeId && ReferenceEquals(Find(handle), record) && ReferenceEquals(record.Shell, shell))
+                if (runtimeId == _runtime.RuntimeId && record.Attachment == attachment && ReferenceEquals(Find(handle), record) && ReferenceEquals(record.Shell, shell))
+                {
                     record.Shell = null;
+                    Owners.Remove(shell);
+                }
                 throw;
             }
-            return runtimeId == _runtime.RuntimeId && ReferenceEquals(Find(handle), record) && ReferenceEquals(record.Shell, shell);
+            return runtimeId == _runtime.RuntimeId && record.Attachment == attachment && ReferenceEquals(Find(handle), record) && ReferenceEquals(record.Shell, shell);
         }
 
         public bool Unbind(LfHandle handle, ILuauFlowObjectBinding shell, byte reason = 0)
@@ -177,6 +242,7 @@ namespace LuauFlow.Object
             if (record == null || record.Removing || !ReferenceEquals(record.Shell, shell)) return false;
             if (!External) return DestroyLogical(handle, reason);
             record.Shell = null;
+            Owners.Remove(shell);
             shell.OnUnbound(handle);
             return true;
         }
@@ -262,7 +328,7 @@ namespace LuauFlow.Object
         public void OnRuntimeUnavailable(ulong runtimeId, LfUnavailableReason reason)
         {
             Exception? failure = null;
-            while (_staged.TryDequeue(out _)) { }
+            lock (_staged) while (_staged.TryDequeue(out _)) { }
             foreach (var record in _slots)
             {
                 if (record == null) continue;

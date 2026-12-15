@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using LuauFlow.Runtime;
 using LuauFlow.Protocol.Core;
+using LuauFlow.Protocol;
 using LuauFlow.Validation;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -53,7 +54,8 @@ public sealed class RuntimeTests
         Assert.AreEqual(24, Marshal.SizeOf<LuauFlowActionTicket>());
         Assert.AreEqual(20, Marshal.OffsetOf<LuauFlowActionTicket>("StartEpoch").ToInt32());
         using var rt = LuauFlowRuntime.Create(Options());
-        Assert.ThrowsException<InvalidOperationException>(() => LuauFlowRuntime.Create(Options()));
+        using var concurrent = LuauFlowRuntime.Create(Options());
+        Assert.AreEqual(LfRuntimeState.Uninitialized, concurrent.State);
         var driver = rt.RegisterDriver(rt.DriverMode);
         Assert.ThrowsException<InvalidOperationException>(() => rt.RegisterDriver(rt.DriverMode));
         Assert.IsTrue(rt.Boot());
@@ -120,7 +122,7 @@ public sealed class RuntimeTests
             throw new ApplicationException();
         }
     }
-    [TestMethod] public void FailedSetupCannotUnlockNewSession()
+    [TestMethod] public void FailedSetupDoesNotAffectOtherSessions()
     {
         var provider = new FailingProvider();
         var options = Options();
@@ -128,7 +130,8 @@ public sealed class RuntimeTests
         Assert.ThrowsException<ApplicationException>(() => LuauFlowRuntime.Create(options));
         using var active = LuauFlowRuntime.Create(Options());
         provider.Captured!.Dispose();
-        Assert.ThrowsException<InvalidOperationException>(() => LuauFlowRuntime.Create(Options()));
+        using var concurrent = LuauFlowRuntime.Create(Options());
+        Assert.AreEqual(LfRuntimeState.Uninitialized, concurrent.State);
     }
 
     [TestMethod] public void BadPresetsAndCatalog()
@@ -217,5 +220,218 @@ public sealed class RuntimeTests
         rt.RegisterDriver(rt.DriverMode);
         Assert.IsFalse(rt.Boot());
         Assert.IsInstanceOfType<IOException>(rt.LastError);
+    }
+
+    [TestMethod] public void IsolatedGenerationsAndDrivers()
+    {
+        var rooms = new LuauFlowRuntime[4];
+        var drivers = new LuauFlowStepDriverToken[4];
+        var refs = new RuntimeEntityRef[4];
+        try
+        {
+            for (int i = 0; i < rooms.Length; ++i)
+            {
+                var room = rooms[i] = LuauFlowRuntime.Create(Options());
+                drivers[i] = room.RegisterDriver(room.DriverMode);
+                Assert.IsTrue(room.Boot());
+                refs[i] = new RuntimeEntityRef(room.RuntimeId, room.CreateEntity(LfHostType.Object, room.InternName("Agent")));
+                Assert.IsTrue(room.IsCurrent(refs[i]));
+                Assert.AreEqual(refs[0].Entity.Raw, refs[i].Entity.Raw);
+                if (i != 0) Assert.IsFalse(room.IsCurrent(refs[0]));
+            }
+            var nested = LfStepStatus.Ok;
+            rooms[0].Outbound += (in LfOutboundFrame _) => nested = rooms[1].ExecuteStep(drivers[1], 1, .02);
+            Assert.AreEqual(LfStepStatus.Ok, rooms[0].ExecuteStep(drivers[0], 1, .02));
+            Assert.AreEqual(LfStepStatus.Busy, nested);
+            rooms[0].Fault(new InvalidOperationException());
+            Assert.IsTrue(rooms[0].TryGetFaultInfo(out var fault));
+            Assert.AreEqual(LfFaultKind.External, fault.Kind);
+            for (int i = 0; i < 100; ++i)
+            {
+                rooms[0].Reboot();
+                Assert.IsFalse(rooms[0].IsCurrent(refs[0]));
+                Assert.AreEqual(LfStepStatus.Ok, rooms[0].ExecuteStep(drivers[0], 1, .02));
+            }
+            for (int i = 1; i < rooms.Length; ++i)
+                Assert.AreEqual(LfStepStatus.Ok, rooms[i].ExecuteStep(drivers[i], 1, .02));
+        }
+        finally { foreach (var room in rooms) room?.Dispose(); }
+    }
+
+    // Both sources publish the same module path, with disjoint payload ranges.
+    private sealed class RoomSource : ILuauFlowScriptSource
+    {
+        private readonly byte[] _entry;
+        public RoomSource(bool neighbor)
+        {
+            _entry = System.Text.Encoding.UTF8.GetBytes(@"
+local boot = require('@luauflow/boot')
+local LF = require('@luauflow/core')
+local Step = require('@luauflow/step')
+local Wire = require('@luauflow/wire')
+local Core = require('@luauflow-gen/Core.buffer.gen')
+local name = LF.name('sample')
+local sign = " + (neighbor ? "-1" : "1") + @"
+Step.onPostStep(function()
+    local value = sign * LF.det.randRange(1, 1000000)
+    assert(Core.write_EmitSignal(Wire.out, 0, name, value, 0))
+end)
+return boot");
+        }
+
+        public bool TryRead(string path, out byte[] bytes)
+        {
+            if (path != "@game/room.luau") return Scripts.TryRead(path, out bytes);
+            bytes = _entry;
+            return true;
+        }
+    }
+
+    private static void CheckRoomSignal(in LfOutboundFrame frame, uint expectedFrame, int sign)
+    {
+        if (frame.FrameIndex != expectedFrame || frame.MessageCount != 1 ||
+            !LfWire.TryReadMessageHeader(frame.Bytes.Slice(LfWire.FrameHeaderSize), out var header) ||
+            header.MessageId != EmitSignal.MessageId ||
+            !EmitSignal.TryRead(frame.Bytes.Slice(LfWire.FrameHeaderSize + LfWire.MessageHeaderSize), out var signal) ||
+            Math.Sign(signal.Param) != sign)
+            throw new InvalidDataException("Wrong room signal at frame " + expectedFrame);
+    }
+
+    [TestMethod] public void LockstepSurvivesNeighborRebootAndReversedBootOrder()
+    {
+        const int count = 10000;
+        var frames = new byte[count][];
+        var hashes = new ulong[count];
+        foreach (bool reverse in new[] { false, true })
+        {
+            using var target = LuauFlowRuntime.Create(LuauFlowOptions.CoreDeterministic(new RoomSource(false), "@game/room", 777));
+            using var neighbor = LuauFlowRuntime.Create(LuauFlowOptions.CoreDeterministic(new RoomSource(true), "@game/room", 777));
+            var driver = target.RegisterDriver(target.DriverMode);
+            var other = neighbor.RegisterDriver(neighbor.DriverMode);
+            Assert.IsTrue((reverse ? neighbor : target).Boot());
+            Assert.IsTrue((reverse ? target : neighbor).Boot());
+            int observed = 0, neighborObserved = 0;
+            uint otherFrame = 0;
+            neighbor.Outbound += (in LfOutboundFrame f) =>
+            {
+                CheckRoomSignal(f, otherFrame, -1);
+                ++neighborObserved;
+            };
+            target.Outbound += (in LfOutboundFrame f) =>
+            {
+                CheckRoomSignal(f, (uint)observed + 1, 1);
+                if (!reverse) frames[observed] = f.Bytes.ToArray();
+                else if (!f.Bytes.SequenceEqual(frames[observed]))
+                    throw new InvalidDataException("Outbound changed at frame " + f.FrameIndex);
+                ++observed;
+            };
+            for (uint i = 1; i <= count; ++i)
+            {
+                if (reverse && i == count / 2 + 1)
+                {
+                    ulong oldId = neighbor.RuntimeId;
+                    neighbor.Reboot();
+                    Assert.AreNotEqual(oldId, neighbor.RuntimeId);
+                    otherFrame = 0;
+                }
+                Assert.AreEqual(LfStepStatus.Ok, neighbor.ExecuteStep(other, ++otherFrame, .02));
+                Assert.AreEqual(LfStepStatus.Ok, target.ExecuteStep(driver, i, .02));
+                Assert.IsTrue(target.GetFrameHash(i, out var hash));
+                Assert.IsTrue(neighbor.GetFrameHash(otherFrame, out var otherHash));
+                if (i == otherFrame) Assert.AreNotEqual(otherHash, hash);
+                if (!reverse) hashes[i - 1] = hash;
+                else Assert.AreEqual(hashes[i - 1], hash);
+            }
+            Assert.AreEqual(count, observed);
+            Assert.AreEqual(count, neighborObserved);
+        }
+    }
+
+    [TestMethod] public void PoliciesAreFrozenAndAuthorizationUsesResolvedHandles()
+    {
+        var options = Options();
+        int seen = 0;
+        options.Policy = new LfRuntimePolicy
+        {
+            Load = LfScriptLoadPolicy.SourceOnly,
+            Modules = new[] { "@game/", "@luauflow/", "@luauflow-gen/" },
+            ValidateScript = (path, data, format, hot) => format == LfScriptFormat.Source && data.Length > 0,
+            Limits = new LfRuntimeLimits { MaxEntities = 1 },
+            AuthorizeIntent = (id, frame, message, subject, data, asyncToken) =>
+            {
+                if (asyncToken && subject.HostType == (byte)LfHostType.Object) ++seen;
+                return !asyncToken;
+            }
+        };
+        using var room = LuauFlowRuntime.Create(options);
+        options.Policy.Modules[0] = "@other/";
+        var driver = room.RegisterDriver(room.DriverMode);
+        Assert.IsTrue(room.Boot());
+        Assert.AreNotEqual(0UL, room.PolicyHash);
+        Assert.AreNotEqual(0UL, room.CreateEntity(LfHostType.Object, room.InternName("Agent")).Raw);
+        Assert.AreEqual(0UL, room.CreateEntity(LfHostType.Object, room.InternName("Agent")).Raw);
+        Assert.AreEqual(LfStepStatus.Ok, room.ExecuteStep(driver, 1, .02));
+        Assert.AreEqual(1, seen);
+        Assert.IsTrue(room.TryGetResourceStats(out var stats));
+        Assert.AreEqual(1UL, stats.IntentDenials);
+        Assert.AreEqual(1UL, stats.Entities.Rejections);
+    }
+
+    [TestMethod] public void PolicyCallbackFailureClosesFrame()
+    {
+        var options = Options();
+        options.Policy = new LfRuntimePolicy { AuthorizeIntent = (_,_,_,_,_,_) => throw new ApplicationException() };
+        using var room = LuauFlowRuntime.Create(options);
+        var driver = room.RegisterDriver(room.DriverMode);
+        Assert.IsTrue(room.Boot());
+        room.CreateEntity(LfHostType.Object, room.InternName("Agent"));
+        Assert.AreEqual(LfStepStatus.Faulted, room.ExecuteStep(driver, 1, .02));
+        Assert.IsInstanceOfType<ApplicationException>(room.LastError);
+        Assert.IsTrue(room.TryGetFaultInfo(out var fault));
+        Assert.AreEqual(LfFaultKind.Policy, fault.Kind);
+    }
+    private sealed class TypedSource : ILuauFlowScriptSourceEx
+    {
+        public LfScriptReadResult Compiled;
+        public int SourceReads;
+        public bool TryRead(string path, out byte[] bytes) => throw new InvalidOperationException("Untyped fallback");
+        public LfScriptReadResult Read(string path, out byte[] bytes, out LfScriptFormat format)
+        {
+            if (path.EndsWith(".luauc", StringComparison.Ordinal))
+            {
+                format = LfScriptFormat.Bytecode;
+                bytes = new byte[] { 1 };
+                return Compiled;
+            }
+            ++SourceReads;
+            format = LfScriptFormat.Source;
+            return Scripts.TryRead(path, out bytes) ? LfScriptReadResult.Found : LfScriptReadResult.Missing;
+        }
+    }
+
+    [TestMethod] public void TypedVfsOnlyFallsBackWhenBytecodeIsMissing()
+    {
+        foreach (var status in new[] { LfScriptReadResult.Found, LfScriptReadResult.Missing, LfScriptReadResult.Error })
+        {
+            var source = new TypedSource { Compiled = status };
+            var options = new LuauFlowOptions(source, "@game/agent")
+            {
+                Policy = new LfRuntimePolicy
+                {
+                    Load = LfScriptLoadPolicy.PreferVerifiedBytecode,
+                    ValidateScript = (path, bytes, format, reload) => format == LfScriptFormat.Source
+                }
+            };
+            using var runtime = LuauFlowRuntime.Create(options);
+            runtime.RegisterDriver(options.Driver);
+            bool expected = status == LfScriptReadResult.Missing;
+            Assert.AreEqual(expected, runtime.Boot());
+            Assert.AreEqual(expected, source.SourceReads != 0);
+            if (expected) continue;
+            Assert.IsTrue(runtime.TryGetFaultInfo(out var fault));
+            Assert.AreEqual(LfFaultPhase.Boot, fault.Phase);
+            Assert.IsTrue(runtime.TryGetResourceStats(out var resources));
+            Assert.AreEqual(status == LfScriptReadResult.Found ? 1UL : 0UL, resources.ScriptDenials);
+        }
     }
 }

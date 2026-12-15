@@ -146,18 +146,23 @@ bool Runtime::BootNumericFormulas()
     {
         std::uint8_t* raw = nullptr;
         std::size_t size = 0;
-        bool bytecode = false;
-        auto path = formula.Path + ".luau";
-        auto read = m_Config.BytecodeOnly ? FileStatus::Missing :
+        if (!Account(Resource::LoadedModules, Usage(Resource::LoadedModules).Current + 1, m_Policy.Limits.MaxLoadedModules) ||
+            !PermitModule(formula.Path, {}))
+            return false;
+        const bool prefer = m_Config.BytecodeOnly || m_Policy.Load == ScriptLoadPolicy::PreferVerifiedBytecode;
+        bool bytecode = prefer;
+        auto path = formula.Path + (prefer ? ".luauc" : ".luau");
+        auto read = prefer ? ReadScriptFile(path, bytecode, raw, size) :
             ReadScriptFile(path, bytecode, raw, size, m_Config.MaxNumericFormulaSourceBytes);
-        if (read == FileStatus::Missing)
+        if (read == FileStatus::Missing && !m_Config.BytecodeOnly && m_Policy.Load != ScriptLoadPolicy::SourceOnly)
         {
-            bytecode = true;
-            path = formula.Path + ".luauc";
-            read = ReadScriptFile(path, bytecode, raw, size);
+            bytecode = !prefer;
+            path = formula.Path + (bytecode ? ".luauc" : ".luau");
+            read = bytecode ? ReadScriptFile(path, bytecode, raw, size) :
+                ReadScriptFile(path, bytecode, raw, size, m_Config.MaxNumericFormulaSourceBytes);
         }
         const std::unique_ptr<std::uint8_t, decltype(&std::free)> bytes(raw, std::free);
-        if (read != FileStatus::Found || bytecode != path.ends_with(".luauc"))
+        if (read != FileStatus::Found || bytecode != path.ends_with(".luauc") || !PermitScript(path, raw, size, bytecode))
         {
             Log(LogLevel::Error, (path + ": cannot read numeric formula or source exceeds configured size").c_str());
             return false;

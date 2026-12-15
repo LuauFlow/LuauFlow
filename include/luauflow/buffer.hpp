@@ -302,6 +302,9 @@ public:
         RejectedRecord rejected = nullptr);
 
 private:
+    friend class Runtime;
+    BufferStatus DrainBounded(void* context, EventConsumer events, ReceiptConsumer receipts,
+        RejectedRecord rejected, std::size_t remaining);
     struct Shard;
     BufferAllocationPolicy m_Allocation;
     std::unique_ptr<Shard[]> m_Shards;

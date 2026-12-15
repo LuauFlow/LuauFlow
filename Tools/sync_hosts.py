@@ -262,6 +262,11 @@ def validation_files(build, without_entities, read_fixture=None):
     }
     for name in ("ValidationController.cs", "PatrolExecutor.cs"):
         files["Assets/LuauFlow/Validation/" + name] = read("object", name)
+    # A pinned pre-isolation package has only the default policy and can consume
+    # the first 10k block of the same oracle, without referencing Phase 7 types.
+    if read_fixture and b"LF_ISOLATION_PASS" not in files["Assets/LuauFlow/Validation/ValidationController.cs"]:
+        key = "Assets/LuauFlow/Validation/Lockstep.cs"
+        files[key] = b"#define LF_LEGACY_SDK\n" + files[key]
     for name in ("patrol.luau", "query_smoke.luau"):
         files[f"{scripts}/{name}"] = read("object", name)
     if not without_entities:

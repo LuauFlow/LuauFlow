@@ -2,6 +2,7 @@
 #pragma once
 
 #include "luauflow/buffer.hpp"
+#include "luauflow/policy.hpp"
 #include "luauflow/debugger.hpp"
 #include "luauflow/determinism.hpp"
 #include "luauflow/dispatcher.hpp"
@@ -124,6 +125,7 @@ struct RuntimeConfig
     std::uint32_t BootWatchdogMs = 2000;
     std::uint32_t HotReloadWatchdogMs = 1000;
     std::optional<std::uint32_t> FirstStepWatchdogMs; // Unset inherits WatchdogMs, zero disables only the first frame.
+    ScriptReadResult (*ReadScriptEx)(void*, const char*, std::uint8_t**, std::size_t*, bool*, VfsFreeFn*) = nullptr;
 };
 
 struct RuntimeStats
@@ -148,6 +150,12 @@ public:
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
 
+    // Copies the lists. Callback state must remain valid for the lifetime of this policy.
+    LF_API bool SetPolicy(const RuntimePolicy& policy);
+    std::uint64_t GetPolicyHash() const { return m_PolicyHash; }
+    const RuntimeResourceStats& GetResourceStats() const { return m_Resources; }
+    const RuntimeFaultInfo& GetFaultInfo() const { return m_FaultInfo; }
+    LF_API bool IsCurrent(RuntimeEntityRef ref) const;
     // A custom VFS receives the normalized @alias path. baseDir is used by the OS reader.
     LF_API bool RegisterScriptRoot(std::string_view alias, std::string_view baseDir);
     LF_API NumericEvalStatus RegisterNumericFormula(std::string_view virtualPath, std::uint32_t arity,
@@ -254,6 +262,7 @@ private:
         TicketAcquireStatus Status = LF_TICKET_INVALID;
         bool HandedOff = false;
         bool PendingHostCancel = false;
+        bool Denied = false;
     };
     struct Module
     {
@@ -310,7 +319,35 @@ private:
     bool CanRegister() const;
     bool CanWrite() const;
     void Log(LogLevel level, const char* message) const;
-    void Fault(const char* message);
+    void Fault(const char* message, FaultKind kind = FaultKind::Runtime, Resource limit = Resource::None);
+    bool CheckPolicy();
+    bool PermitModule(const std::string& path, std::string_view importer, bool entry = false);
+    bool PermitScript(const std::string& path, const std::uint8_t* data, std::size_t size, bool bytecode);
+    bool PermitIntent(const MessageView& message, Handle subject, bool async);
+    void CompactDenied();
+    void FailPolicyCallback(const char* message);
+    ResourceUsage& Usage(Resource resource) { return m_Resources.Usage[static_cast<std::size_t>(resource)]; }
+    bool Account(Resource resource, std::uint64_t value, std::uint64_t limit);
+    NameId InternLimited(NameTable& names, std::string_view name);
+    static thread_local Runtime* s_ActiveStep;
+    static thread_local unsigned s_CallbackDepth;
+    struct CallbackScope
+    {
+        CallbackScope() { ++s_CallbackDepth; }
+        ~CallbackScope() { --s_CallbackDepth; }
+    };
+    void ReleaseStep() { if (s_ActiveStep == this) s_ActiveStep = nullptr; }
+    RuntimePolicy m_Policy{};
+    std::vector<std::string> m_AllowedQueries, m_AllowedModules;
+    std::vector<std::uint16_t> m_AllowedIntents;
+    RuntimeResourceStats m_Resources{};
+    RuntimeFaultInfo m_FaultInfo{};
+    Resource m_LastLimit = Resource::None;
+    std::uint64_t m_LastLimitValue = 0;
+    void FailLoadBudget(Resource limit, std::uint64_t value);
+    std::uint64_t m_PolicyHash = 0;
+    bool m_InPolicy = false, m_ExecutionExceeded = false;
+    std::uint32_t m_NextInboundCount = 0;
     void Close();
     void RecordBufferFailure(BufferStatus status, const char* message, bool fatal);
     ProducerKey NextControlProducer();
@@ -352,7 +389,7 @@ private:
     void FinishInboundFrame();
     bool RunGC(int command, int budget);
     std::string NormalizeModule(std::string_view request, std::string_view importer) const;
-    Module* FindModule(lua_State* caller, std::string_view request, std::string_view importer);
+    Module* FindModule(lua_State* caller, std::string_view request, std::string_view importer, bool entry = false);
     FileStatus ReadScriptFile(const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes,
         std::size_t& size, std::size_t maxBytes = static_cast<std::size_t>(-1));
     bool LoadDeterministicManifest();

@@ -462,6 +462,9 @@ StepResult Runtime::ResumeDebugStep(DebugResumeMode mode)
     if (m_State != RuntimeState::DebugPaused || m_Phase != FramePhase::Preparing ||
         (mode != DebugResumeMode::Continue && !m_DebuggerAttached))
         return {StepStatus::InvalidState};
+    if (s_ActiveStep || s_CallbackDepth)
+        return {StepStatus::Busy};
+    s_ActiveStep = this;
     ClearDebugValues();
     const auto stack = m_PausedThreads.Active();
     auto* thread = stack.empty() ? m_StepThread : stack.back().State;
@@ -492,6 +495,7 @@ void Runtime::GetDebugStack(DebugStackVisitor visit, void* userData) const
                 // Outside the hook Luau has restored savedpc to the instruction about to run.
                 const int line = level == 0 && thread->State == m_DebugLocation.Thread ? m_DebugLocation.Line :
                     info.currentline;
+                const CallbackScope callback;
                 if (line > 0)
                     visit(userData, {id, info.source ? info.source : "", info.name ? info.name : "<anonymous>", line});
             }
@@ -632,6 +636,7 @@ bool Runtime::PublishDebugVariables(int status, std::size_t previousRefs, const 
         ClearDebugValues(previousRefs);
         return false;
     }
+    const CallbackScope callback;
     for (const auto& variable : variables)
         visit(userData, {variable.Name, variable.Value, variable.Type, variable.TableId});
     return true;

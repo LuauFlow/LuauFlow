@@ -102,6 +102,7 @@ namespace LuauFlow.Runtime
     public sealed class DirectoryScriptSource : ILuauFlowScriptSource
     {
         private readonly string _root;
+        public string Root => _root;
         public DirectoryScriptSource(string root) { _root = Path.GetFullPath(root); }
         public bool TryRead(string path, out byte[] bytes)
         {
@@ -137,6 +138,8 @@ namespace LuauFlow.Runtime
         public ulong? ExpectedCatalogHash;
         public uint FixedDtMs = 20;
         public uint WatchdogMs = 50;
+        public uint? MaxVMMemoryMB, MaxBufferBytes;
+        public LfRuntimePolicy? Policy;
         public Action<byte,string>? Log;
         public readonly List<(string Name, byte Id, uint DurationMs)> Actions = new();
         public readonly List<ILuauFlowQueryProvider> Queries = new();
@@ -144,6 +147,7 @@ namespace LuauFlow.Runtime
         {
             var value = new LuauFlowOptions(Source, EntryModule)
             {
+                Policy = Policy?.Snapshot(), MaxVMMemoryMB = MaxVMMemoryMB, MaxBufferBytes = MaxBufferBytes,
                 Schemas = Schemas, Driver = Driver, SpawnPolicy = SpawnPolicy, Authority = Authority,
                 Deterministic = Deterministic, MatchSeed = MatchSeed, MaxInstructions = MaxInstructions,
                 ExpectedCatalogHash = ExpectedCatalogHash, FixedDtMs = FixedDtMs, WatchdogMs = WatchdogMs, Log = Log

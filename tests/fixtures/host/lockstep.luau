@@ -25,7 +25,7 @@ local function emit(ctx, token)
     return Move.write_MoveToFixed(Wire.out, ctx.id, token, 9300000, 0, 0, 0, 2)
 end
 local function done(ctx, result)
-    local expected = if stage == 4 then Core.ActionResult.Cancelled elseif stage == 5 then Core.ActionResult.Failed else Core.ActionResult.Succeeded
+    local expected = if stage == 4 then Core.ActionResult.Cancelled elseif stage == 5 or (stage == 2 and ctx.spawnFlags == 2) then Core.ActionResult.Failed else Core.ActionResult.Succeeded
     assert(result == expected, "unexpected simulation result")
     assert(Core.write_EmitSignal(Wire.out, ctx.id, doneSignal, stage * 10 + result, 0))
     ready = det.frame() + 1

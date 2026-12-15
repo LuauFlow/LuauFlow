@@ -64,6 +64,24 @@ def verify_install(project, revision, packages):
     print("LF_GIT " + next(iter(hashes)), flush=True)
 
 
+def verify_player_metrics(player, run, mixed, dual=False):
+    if re.search(r"^(?:[\w.]*Exception:|Assertion failed|AssertException:|Unhandled Exception:)", player, re.MULTILINE):
+        raise RuntimeError(f"Player exception ({run})")
+    if mixed:
+        for probe in ("LF_GC_PROBE", "LF_GC_POST"):
+            result = re.search(r"^" + probe + r" tiny=(\d+) large=(\d+)$", player, re.MULTILINE)
+            if not result or int(result[1]) < 1 or int(result[2]) < 512:
+                raise RuntimeError(f"Missing or ineffective allocation probe ({run})")
+        line = next((s for s in player.splitlines() if s.startswith("LF_MIXED ")), "")
+        metrics = {k:float(v) for k,v in re.findall(r"(\w+)=([0-9.Ee+-]+)", line)}
+        if not (metrics["seconds"] >= 60 and metrics["frames"] == metrics["steps"] - 120 and
+                metrics["frames"] >= 3000 and metrics["minIntents"] >= 200 and
+                metrics["ecs"] == (1000 if dual else 2000) and metrics["objects"] == 50 and (dual or metrics["maxMs"] <= .5) and
+                metrics["gcBytes"] == 0 and metrics["multiStep"] > 0 and metrics["stale"] == 1 and
+                metrics["receipts"] == (75 if dual else 150) * metrics["steps"] and metrics["objectReceipts"] == 50 * metrics["steps"]):
+            raise RuntimeError(f"Invalid performance report ({run})")
+
+
 def validate(editor, version, build, backend, mixed, source, revision=None):
     tag = version + ("-mixed" if mixed else "-object") + ("-source" if source else "")
     packages = git_packages(revision, mixed) if revision else {}
@@ -117,25 +135,22 @@ def validate(editor, version, build, backend, mixed, source, revision=None):
     player = execute([output,"-batchmode","-nographics"], run/"Player.log", 180)
     if not re.search(r"^Initialize engine version: " + re.escape(version) + r" ", player, re.MULTILINE):
         raise RuntimeError(f"Unexpected Player engine version ({run})")
-    if re.search(r"^(?:[\w.]*Exception:|Assertion failed|AssertException:|Unhandled Exception:)", player, re.MULTILINE):
-        raise RuntimeError(f"Player exception ({run})")
-    if mixed:
-        for probe in ("LF_GC_PROBE", "LF_GC_POST"):
-            result = re.search(r"^" + probe + r" tiny=(\d+) large=(\d+)$", player, re.MULTILINE)
-            if not result or int(result[1]) < 1 or int(result[2]) < 512:
-                raise RuntimeError(f"Missing or ineffective allocation probe ({run})")
-        line = next((s for s in player.splitlines() if s.startswith("LF_MIXED ")), "")
-        metrics = {k:float(v) for k,v in re.findall(r"(\w+)=([0-9.Ee+-]+)", line)}
-        if not (metrics["seconds"] >= 60 and metrics["frames"] == metrics["steps"] - 120 and
-                metrics["frames"] >= 3000 and metrics["minIntents"] >= 200 and
-                metrics["ecs"] == 2000 and metrics["objects"] == 50 and metrics["maxMs"] <= .5 and
-                metrics["gcBytes"] == 0 and metrics["multiStep"] > 0 and metrics["stale"] == 1 and
-                metrics["receipts"] == 150 * metrics["steps"] and metrics["objectReceipts"] == 50 * metrics["steps"]):
-            raise RuntimeError(f"Invalid performance report ({run})")
+    verify_player_metrics(player, run, mixed)
     lines = set(player.splitlines())
     checks = {"LF_PLAYER_PASS mixed"} if mixed else {
         "LF_LOCKSTEP 10000 frames matched, catalog 8A52A4B0A2A3AB8D, completed 1131",
-        "LF_QUERY_PASS", "LF_LIFECYCLE_PASS", "LF_PLAYER_PASS patrol=1 chase=1 receipts=2 cancel=1 unbound=1"}
+        "LF_QUERY_PASS", "LF_LIFECYCLE_PASS", "LF_ISOLATION_PASS", "LF_PLAYER_PASS patrol=1 chase=1 receipts=2 cancel=1 unbound=1"}
+    if revision:
+        checks.discard("LF_ISOLATION_PASS")
+    if mixed and not revision and "LF_ECS_DISPOSAL_PASS" not in lines:
+        raise RuntimeError("Missing nested ECS disposal check")
+    if mixed and not revision and "LF_PLAYER_PASS mixed" in lines:
+        for mode in ("off", "static", "dynamic"):
+            dual = execute([output, "-batchmode", "-nographics", "-lfDual", mode], run/f"Dual-{mode}.log", 180)
+            verify_player_metrics(dual, run, True, dual=True)
+            if ("LF_PLAYER_FAIL" in dual or "LF_PLAYER_PASS mixed" not in dual.splitlines() or f"LF_TOTAL mode={mode} " not in dual or
+                    sorted(re.findall(r"^LF_TIMING key=([01]) vmBytes=[1-9]\d* gcBytes=0 ", dual, re.MULTILINE)) != ["0", "1"]):
+                raise RuntimeError(f"Dual runtime gate failed ({mode}, {run})")
     if "LF_PLAYER_FAIL" in player or not checks.issubset(lines):
         raise RuntimeError(f"Incomplete Player verification ({run})")
 

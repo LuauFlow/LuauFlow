@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -257,7 +258,7 @@ bool IsLocalFileWithin(const std::filesystem::path& root, const std::filesystem:
     return part != file.end();
 }
 
-std::FILE* OpenScript(const std::string& base, const std::string& relative)
+std::FILE* OpenScript(const std::string& base, const std::string& relative, bool& missing)
 {
     namespace fs = std::filesystem;
     std::error_code error;
@@ -265,6 +266,7 @@ std::FILE* OpenScript(const std::string& base, const std::string& relative)
     if (error)
         return nullptr;
     const auto file = fs::canonical(root / fs::path(relative), error);
+    missing = error == std::errc::no_such_file_or_directory;
     if (error || !IsLocalFileWithin(root, file) || !fs::is_regular_file(file, error) || error)
         return nullptr;
 #ifdef _WIN32
@@ -325,6 +327,31 @@ struct Runtime::Reload
     bool Failed = false;
 };
 
+void Runtime::FailLoadBudget(Resource limit, std::uint64_t value)
+{
+    if (m_Reload)
+    {
+        m_Reload->Failed = true;
+        m_Reload->Error = "Script loading budget exceeded";
+    }
+    else if (m_State == RuntimeState::Booting)
+    {
+        m_FaultInfo.Usage = value;
+        Fault("Script loading budget exceeded", FaultKind::ResourceLimit, limit);
+    }
+}
+
+void Runtime::FailPolicyCallback(const char* message)
+{
+    if (m_Reload)
+    {
+        m_Reload->Failed = true;
+        m_Reload->Error = message;
+    }
+    else
+        Fault(message, FaultKind::Policy);
+}
+
 struct Runtime::ReloadCall
 {
     Runtime& Owner;
@@ -340,6 +367,7 @@ Runtime& Runtime::FromVm(lua_State* state)
 void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, std::size_t newSize)
 {
     auto& runtime = *static_cast<Runtime*>(context);
+    const CallbackScope callback;
     auto& stats = runtime.m_Stats;
     const auto& config = runtime.m_Config;
     const std::size_t previous = ptr ? oldSize : 0;
@@ -351,11 +379,14 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
         else
             std::free(ptr);
         stats.VMBytes = base;
+        runtime.Usage(Resource::VMBytes).Current = base;
         return nullptr;
     }
     const auto limit = std::uint64_t{config.MaxVMMemoryMB} * 1024 * 1024;
     if (newSize > limit || base > limit - newSize)
     {
+        auto& memory = runtime.Usage(Resource::VMBytes);
+        if (!memory.Rejections++) memory.FirstFrame = runtime.m_FrameIndex;
         ++stats.AllocationFailures;
         return nullptr;
     }
@@ -366,6 +397,7 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
         return nullptr;
     }
     stats.VMBytes = base + newSize;
+    runtime.Account(Resource::VMBytes, stats.VMBytes, 0);
     if (newSize > previous)
         stats.AllocatedBytes += newSize - previous;
     if (stats.VMBytes > stats.PeakVMBytes)
@@ -380,6 +412,11 @@ void Runtime::Panic(lua_State* state, int)
 
 void Runtime::BeginWatchdog(WatchdogPhase phase)
 {
+    if (phase == WatchdogPhase::Boot || phase == WatchdogPhase::HotReload)
+    {
+        Usage(Resource::Safepoints).Current = 0;
+        m_ExecutionExceeded = false;
+    }
     m_Watchdog = {};
     auto& timer = m_Watchdog;
     timer.Phase = phase;
@@ -431,7 +468,7 @@ bool Runtime::EndLoadWatchdog()
     const auto now = Clock::now();
     m_LoadTimings->ElapsedMs = std::chrono::duration<double, std::milli>(now - m_Watchdog.Started).count();
     LoadExpired(now); // The last native call may have returned without another VM safepoint.
-    const bool ok = !m_LoadTimings->TimedOut;
+    const bool ok = !m_LoadTimings->TimedOut && !m_ExecutionExceeded;
     m_LoadTimings = nullptr;
     m_Watchdog = {};
     return ok;
@@ -471,6 +508,7 @@ void Runtime::Interrupt(lua_State* state, int gc)
     {
         // Luau invokes this at interpreter safepoints. GC interrupts carry a nonnegative state.
         const auto limit = runtime.m_Config.MaxDeterministicInstructions;
+        runtime.Account(Resource::Safepoints, runtime.m_DeterministicInterrupts + 1, limit);
         if (runtime.m_DeterministicInterrupts == limit)
         {
             runtime.m_DeterministicBudgetExceeded = true;
@@ -478,6 +516,13 @@ void Runtime::Interrupt(lua_State* state, int gc)
         }
         ++runtime.m_DeterministicInterrupts;
         return;
+    }
+    const auto budget = runtime.m_Policy.Limits.MaxExecutionSafepoints;
+    if (budget && (runtime.m_Phase == FramePhase::Preparing || runtime.m_LoadTimings) &&
+        !runtime.Account(Resource::Safepoints, runtime.Usage(Resource::Safepoints).Current + 1, budget))
+    {
+        runtime.m_ExecutionExceeded = true;
+        luaL_error(state, "Execution safepoint budget exceeded");
     }
     auto& timer = runtime.m_Watchdog;
     if (!timer.BudgetMs || timer.Paused)
@@ -568,6 +613,8 @@ bool Runtime::BootVm()
     // deadline crossed in native code may only be reported by this check.
     if (!ready || !withinBudget || m_DeterministicBudgetExceeded)
         Log(withinBudget ? LogLevel::Info : LogLevel::Error, LoadDiagnostic(m_BootTimings).c_str());
+    if (m_ExecutionExceeded)
+        Fault("Execution safepoint budget exceeded during Boot", FaultKind::ResourceLimit, Resource::Safepoints);
     if (m_DeterministicBudgetExceeded)
         Log(LogLevel::Error, "LuauFlow deterministic instruction budget exceeded during Boot");
     return ready && withinBudget && !m_DeterministicBudgetExceeded;
@@ -595,7 +642,7 @@ void Runtime::SetupVm(lua_State* state, void* context)
         if (runtime.m_Config.MaxDeterministicInstructions != 0)
             lua_callbacks(state)->interrupt = Interrupt;
     }
-    else if (runtime.m_Config.WatchdogMs > 0 || runtime.m_Config.EnableNumericEval)
+    else if (runtime.m_Config.WatchdogMs > 0 || runtime.m_Config.EnableNumericEval || runtime.m_Policy.Limits.MaxExecutionSafepoints)
     {
         auto* callbacks = lua_callbacks(state);
         callbacks->interrupt = Interrupt;
@@ -680,10 +727,10 @@ std::string Runtime::NormalizeModule(std::string_view request, std::string_view 
     return canonical;
 }
 
-Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request, std::string_view importer)
+Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request, std::string_view importer, bool entry)
 {
     const auto canonical = NormalizeModule(request, importer);
-    if (canonical.empty() || IsNumericFormula(canonical))
+    if (canonical.empty() || IsNumericFormula(canonical) || !PermitModule(canonical, importer, entry))
         return nullptr;
     const auto live = m_Modules.find(canonical);
     if (m_Reload)
@@ -716,20 +763,32 @@ Runtime::Module* Runtime::FindModule(lua_State* caller, std::string_view request
     if (LoadModule(caller, position->second))
         return &position->second;
     if (inserted)
+    {
         m_Modules.erase(position);
+        Usage(Resource::LoadedModules).Current = m_Modules.size() + (m_Config.EnableNumericEval ? m_NumericFormulaModules.size() : 0);
+    }
     return nullptr;
 }
 
 Runtime::FileStatus Runtime::ReadScriptFile(
     const std::string& virtualPath, bool& bytecode, std::uint8_t*& bytes, std::size_t& size, std::size_t maxBytes)
 {
-    if (m_Config.ReadScript)
+    const auto moduleLimit = m_Policy.Limits.MaxModuleBytes;
+    const bool isModule = virtualPath.ends_with(".luau") || virtualPath.ends_with(".luauc");
+    const auto fits = [&](std::size_t bytesRead) {
+        return (!isModule || Account(Resource::ModuleBytes, bytesRead, moduleLimit)) && bytesRead <= maxBytes;
+    };
+    if (m_Config.ReadScript || m_Config.ReadScriptEx)
     {
         std::uint8_t* data = nullptr;
         VfsFreeFn release = nullptr;
-        const bool found = m_Config.ReadScript(m_Config.UserData, virtualPath.c_str(), &data, &size, &bytecode, &release);
+        const CallbackScope callback;
+        const auto result = m_Config.ReadScriptEx ?
+            m_Config.ReadScriptEx(m_Config.UserData, virtualPath.c_str(), &data, &size, &bytecode, &release) :
+            (m_Config.ReadScript(m_Config.UserData, virtualPath.c_str(), &data, &size, &bytecode, &release) ?
+                ScriptReadResult::Found : ScriptReadResult::Missing);
         // A VFS can reuse its storage on the next call, including a nested require.
-        if (found && size <= maxBytes && (data || size == 0))
+        if (result == ScriptReadResult::Found && fits(size) && (data || size == 0))
         {
             bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
             if (bytes && size != 0)
@@ -737,16 +796,17 @@ Runtime::FileStatus Runtime::ReadScriptFile(
         }
         if (data && release)
             release(m_Config.UserData, data);
-        return !found ? FileStatus::Missing : bytes ? FileStatus::Found : FileStatus::Failed;
+        return result == ScriptReadResult::Missing ? FileStatus::Missing : bytes ? FileStatus::Found : FileStatus::Failed;
     }
 
     const auto slash = virtualPath.find('/');
     const auto& root = m_Roots.find(virtualPath.substr(1, slash - 1))->second;
-    std::FILE* file = OpenScript(root, virtualPath.substr(slash + 1));
+    bool missing = false;
+    std::FILE* file = OpenScript(root, virtualPath.substr(slash + 1), missing);
     if (!file)
-        return FileStatus::Missing;
+        return missing || m_Policy.Load == ScriptLoadPolicy::Legacy ? FileStatus::Missing : FileStatus::Failed;
     const auto length = std::fseek(file, 0, SEEK_END) == 0 ? std::ftell(file) : -1L;
-    if (length >= 0 && static_cast<std::size_t>(length) <= maxBytes && std::fseek(file, 0, SEEK_SET) == 0)
+    if (length >= 0 && fits(static_cast<std::size_t>(length)) && std::fseek(file, 0, SEEK_SET) == 0)
     {
         size = static_cast<std::size_t>(length);
         bytes = static_cast<std::uint8_t*>(std::malloc(size ? size : 1));
@@ -782,12 +842,12 @@ bool Runtime::LoadDeterministicManifest()
 
 bool Runtime::ReadModule(ModuleLoad& load)
 {
-    bool bytecode = !m_Reload;
+    bool bytecode = !m_Reload && m_Policy.Load != ScriptLoadPolicy::SourceOnly;
     auto virtualPath = load.Script.Path + (bytecode ? ".luauc" : ".luau");
     auto read = ReadScriptFile(virtualPath, bytecode, load.Bytes, load.Size);
     if (m_LoadTimings && LoadExpired(Clock::now()))
         return false;
-    if (read == FileStatus::Missing && !m_Reload && !m_Config.BytecodeOnly)
+    if (read == FileStatus::Missing && virtualPath.ends_with(".luauc") && !m_Reload && !m_Config.BytecodeOnly)
     {
         bytecode = false;
         virtualPath = load.Script.Path + ".luau";
@@ -804,10 +864,15 @@ bool Runtime::ReadModule(ModuleLoad& load)
 
     const bool deterministic = m_Config.DeterministicExecution;
     std::string error;
-    if ((deterministic || m_Config.BytecodeOnly) && bytecode != virtualPath.ends_with(".luauc"))
+    if ((deterministic || m_Config.BytecodeOnly || m_Policy.Load != ScriptLoadPolicy::Legacy) && bytecode != virtualPath.ends_with(".luauc"))
     {
         error = virtualPath + ": VFS bytecode flag does not match the file extension";
         Log(LogLevel::Error, error.c_str());
+        return false;
+    }
+    if (!PermitScript(virtualPath, load.Bytes, load.Size, bytecode))
+    {
+        if (m_Reload) m_Reload->Error = virtualPath + ": rejected by script validator";
         return false;
     }
     if (bytecode)
@@ -875,6 +940,15 @@ bool Runtime::LoadModule(lua_State* caller, Module& module)
         return true;
     // Each module runs on a new VM thread, so Luau's per-thread C call limit
     // does not cover recursion across modules.
+    std::size_t modules = m_Modules.size() + (m_Config.EnableNumericEval ? m_NumericFormulaModules.size() : 0);
+    if (m_Reload)
+    {
+        for (const auto& item : m_Reload->Modules)
+            modules += !m_Modules.contains(item.first);
+    }
+    if (!Account(Resource::LoadedModules, modules, m_Policy.Limits.MaxLoadedModules) ||
+        !Account(Resource::RequireDepth, m_ModuleLoadDepth + 1, m_Policy.Limits.MaxRequireDepth))
+        return false;
     if (m_ModuleLoadDepth >= 64)
     {
         if (m_Reload && m_Reload->Error.empty())
@@ -929,6 +1003,7 @@ bool Runtime::LoadModule(lua_State* caller, Module& module)
         ReleaseModuleReferences(module);
     if (m_Reload && loaded && !module.Rejected)
         m_Reload->LoadOrder.push_back(module.Path);
+    Usage(Resource::RequireDepth).Current = m_ModuleLoadDepth;
     return loaded;
 }
 
@@ -1031,6 +1106,8 @@ int Runtime::Require(lua_State* state)
     std::size_t importerLength = 0;
     const char* importer = lua_tolstring(state, lua_upvalueindex(1), &importerLength);
     auto& runtime = FromVm(state);
+    if (!importer && (runtime.m_Policy.CheckModule || runtime.m_Policy.RestrictModules))
+        luaL_error(state, "require must be called with a module origin");
     auto* module = runtime.FindModule(state, {request, length},
         importer ? std::string_view(importer, importerLength) : std::string_view{});
     if (!module)
@@ -1174,6 +1251,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         return finish(HotReloadStatus::DisabledInDeterministic);
     }
 
+    if (m_Config.BytecodeOnly)
+        return finish(HotReloadStatus::RestartRequired);
+    const CallbackScope reloadScope;
     m_HotReloadTimings = {};
     std::set<std::string, std::less<>> changed;
     for (const auto request : changedModules)
@@ -1218,7 +1298,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
             continue;
         }
         auto& candidate = reload.Modules.try_emplace(*it, Module{*it}).first->second;
-        reload.Failed = !LoadModule(m_Lua, candidate) || reload.Failed;
+        reload.Failed = !PermitModule(candidate.Path, {}) || !LoadModule(m_Lua, candidate) || reload.Failed;
         it = candidate.Rejected ? changed.erase(it) : std::next(it);
     }
 
@@ -1308,6 +1388,8 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         if (!reload.Error.empty())
             result.Diagnostics.push_back(std::move(reload.Error));
     }
+    Usage(Resource::LoadedModules).Current = m_Modules.size() + (m_Config.EnableNumericEval ? m_NumericFormulaModules.size() : 0);
+    Usage(Resource::Names).Current = m_Names->Count();
     return finish(reload.Failed ? HotReloadStatus::Failed : HotReloadStatus::Ok);
 }
 
@@ -1456,7 +1538,7 @@ std::uint64_t Runtime::GetDebugGhostDrops()
 void Runtime::LoadEntry(lua_State* state, void* context)
 {
     auto& runtime = *static_cast<Runtime*>(context);
-    auto* module = runtime.FindModule(state, runtime.m_EntryModule, {});
+    auto* module = runtime.FindModule(state, runtime.m_EntryModule, {}, true);
     if (!module)
         luaL_error(state, "Cannot load entry module %s", runtime.m_EntryModule.c_str());
     lua_getref(state, module->Reference);
@@ -1558,7 +1640,9 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
 
     lua_newtable(state);
     for (auto& query : runtime.m_Queries)
-        if (!runtime.m_Config.DeterministicExecution || query.Deterministic)
+        if ((!runtime.m_Config.DeterministicExecution || query.Deterministic) &&
+            (!runtime.m_Policy.RestrictQueries || std::binary_search(runtime.m_AllowedQueries.begin(),
+                runtime.m_AllowedQueries.end(), query.Name)))
         {
             lua_pushlightuserdata(state, &query);
             lua_pushcclosure(state, InvokeQuery, query.Name, 1);
@@ -1592,7 +1676,12 @@ int Runtime::InvokeQuery(lua_State* state)
     if (FromVm(state).m_Reload)
         luaL_error(state, "Host queries are unavailable during hot reload initialization");
     const auto* query = static_cast<const NativeFnMeta*>(lua_touserdata(state, lua_upvalueindex(1)));
-    return query->Function(state, FromVm(state), query->UserData);
+    auto& runtime = FromVm(state);
+    if (runtime.m_Phase == FramePhase::Preparing &&
+        !runtime.Account(Resource::Queries, runtime.Usage(Resource::Queries).Current + 1,
+            runtime.m_Policy.Limits.MaxQueriesPerStep))
+        luaL_error(state, "Query budget exceeded");
+    return query->Function(state, runtime, query->UserData);
 }
 
 int Runtime::GrowOutbound(lua_State* state)
@@ -1626,7 +1715,9 @@ int Runtime::InternNameNative(lua_State* state)
     std::size_t length = 0;
     const char* name = luaL_checklstring(state, 1, &length);
     auto& runtime = FromVm(state);
-    const auto id = runtime.m_Reload ? runtime.m_Reload->Names.Intern({name, length}) : runtime.InternName({name, length});
+    const auto id = runtime.m_Reload ? runtime.InternLimited(runtime.m_Reload->Names, {name, length}) : runtime.InternName({name, length});
+    if (!id && runtime.m_Policy.Limits.MaxInternedNames)
+        luaL_error(state, "Cannot intern name within the configured limits");
     if (id == 0 && runtime.m_Names->IsFrozen())
         luaL_error(state, "Name was not interned before deterministic Boot completed");
     lua_pushnumber(state, id);
@@ -1738,6 +1829,7 @@ void Runtime::FinishInboundFrame()
 
 StepResult Runtime::DiscardFrame()
 {
+    ReleaseStep();
     ClearDebugPause();
     FinishInboundFrame();
     m_Outbound->Reset();
@@ -1769,8 +1861,9 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     }
     const int resumeStatus = m_DebuggerAttached || m_PausedThreads.Count != 0
         ? ResumeDebugThreads(argumentCount) : lua_resume(thread, nullptr, argumentCount);
-    if (m_DeterministicBudgetExceeded)
-        Fault("LuauFlow deterministic instruction budget exceeded");
+    if (m_ExecutionExceeded || m_DeterministicBudgetExceeded)
+        Fault(m_ExecutionExceeded ? "Execution safepoint budget exceeded" : "LuauFlow deterministic instruction budget exceeded",
+            FaultKind::ResourceLimit, Resource::Safepoints);
     if (resumeStatus == LUA_BREAK && m_State != RuntimeState::Faulted)
     {
         m_Watchdog.Paused = true;
@@ -1783,6 +1876,7 @@ StepResult Runtime::ResumeFrame(int argumentCount)
         return DiscardFrame();
     if (resumeStatus == LUA_BREAK)
     {
+        ReleaseStep();
         m_State = RuntimeState::DebugPaused;
         return {StepStatus::DebugPaused};
     }
@@ -1805,6 +1899,11 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     {
         RecordBufferFailure(status == BufferStatus::Ok ? BufferStatus::InvalidFrame : status,
             "Invalid outbound frame", true);
+        return DiscardFrame();
+    }
+    if (!Account(Resource::Outbound, count, m_Policy.Limits.MaxOutboundMessagesPerStep))
+    {
+        Fault("Outbound message budget exceeded", FaultKind::ResourceLimit, Resource::Outbound);
         return DiscardFrame();
     }
     BuildTickets(count);
@@ -1840,7 +1939,7 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     }
     m_Dispatched = false;
     m_Phase = FramePhase::Ready;
-    return {StepStatus::Ok, bytes, count};
+    return {StepStatus::Ok, static_cast<std::uint32_t>(m_Outbound->View().Size), m_TicketCount};
 }
 
 int Runtime::BreakDebugStep(lua_State* state)
@@ -1866,7 +1965,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
         return {StepStatus::DebugPaused};
     if (m_State != RuntimeState::Running)
         return {StepStatus::InvalidState};
-    if (m_InNumericEval || m_Phase != FramePhase::Idle)
+    if (s_ActiveStep || s_CallbackDepth || m_InNumericEval || m_Phase != FramePhase::Idle)
         return {StepStatus::Busy};
     if (!std::isfinite(dt) || dt < 0 || (m_HasFrame && static_cast<std::int32_t>(frameIndex - m_FrameIndex) <= 0))
         return {StepStatus::InvalidArgument};
@@ -1881,6 +1980,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
         m_DeterministicInterrupts = 0;
     }
 
+    s_ActiveStep = this;
     m_Phase = FramePhase::Preparing;
     auto status = DrainStaging();
     if (m_State == RuntimeState::Faulted)
@@ -1889,6 +1989,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     {
         // Retry before consuming this frame number so every accepted input stays in the same batch.
         m_Phase = FramePhase::Idle;
+        ReleaseStep();
         return {StepStatus::Busy};
     }
     if (status != BufferStatus::Ok)
@@ -1902,6 +2003,10 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
         return DiscardFrame();
     }
 
+    m_NextInboundCount = static_cast<std::uint32_t>(m_Inbound->m_EventEnd - m_Inbound->m_EventHead);
+    m_ExecutionExceeded = false;
+    Usage(Resource::Queries).Current = 0;
+    Usage(Resource::Safepoints).Current = 0;
     m_FrameIndex = frameIndex;
     m_HasFrame = true;
     m_LogicalTime += dt;
@@ -1961,5 +2066,6 @@ void Runtime::EndStep()
         RunGC(LUA_GCSTEP, static_cast<int>(m_Config.GCStepBudgetKB > maxBudget ? maxBudget : m_Config.GCStepBudgetKB));
     }
     m_Phase = FramePhase::Idle;
+    ReleaseStep();
 }
 }

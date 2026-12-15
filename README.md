@@ -115,6 +115,7 @@ Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a c
 | 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`), `LuauFlowMass`, Actor↔Mass Rebind |
 | 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
 | 07 | [Unity Integration](./UserGuide/en/07-Unity-Integration.md) | Git UPM installation, Object and ECS examples, mixed hosts, AOT, statistics and lockstep |
+| 08 | [Runtime isolation and extensibility](./UserGuide/en/08-Runtime-Isolation-and-Extensibility.md) | Multiple instances, module access, authorization, resource limits and recovery |
 
 ---
 

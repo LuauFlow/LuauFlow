@@ -75,7 +75,7 @@
 
 `LuauFlowWorld.Start` 创建会话，检查 ABI、冻结已启用的协议并核对组合 SchemaHash，再在 Boot 前执行配置回调。Core 协议始终启用。`LfSchemas.Realtime` 提供下例的移动消息，可用按位或加上 `Presentation`。首版托管宿主只识别内置协议集合。
 
-同一进程只运行一个托管会话。Object 默认使用 `EnginePlayerLoop`，混合和 ECS 使用 `EcsSystemGroup`，锁步使用 `ExternalLogicFrame`。后两者须在配置回调中认领驱动，避免重复 Step。所有 VM 操作都在创建 Runtime 的 Unity 主线程完成。
+`v0.1.0` 每进程使用一个托管会话。Phase 7 多实例接入见[第 08 章](08-Runtime-Isolation-and-Extensibility.md)。Object 默认使用 `EnginePlayerLoop`，混合和 ECS 使用 `EcsSystemGroup`，锁步使用 `ExternalLogicFrame`。后两者须在配置回调中认领驱动，避免重复 Step。所有 VM 操作都在创建 Runtime 的 Unity 主线程完成。
 
 ## 3. 让一个方块移动两米
 

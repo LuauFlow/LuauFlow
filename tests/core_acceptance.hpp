@@ -184,6 +184,8 @@ void FullCoreSchema();
 void CrossLangBinaryFixture();
 void ExtendedTypesAndStrictReject();
 void CancellationAndHandoff();
+void RuntimeIsolation();
+void RuntimePolicies();
 void CAbiCallbackGuards();
 void CompletionAuthorityMatrix();
 void ConfigValidationAndPresets();

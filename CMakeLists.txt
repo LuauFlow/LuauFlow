@@ -157,6 +157,7 @@ set(luauflow_sources
     src/handle.cpp
     src/name_table.cpp
     src/presentation.cpp
+    src/policy.cpp
     src/runtime.cpp
     src/schema.cpp
     src/version.cpp
@@ -303,6 +304,8 @@ if(BUILD_TESTING)
         Protocol.ExtendedTypesAndStrictReject
         Core.SchedulerWithoutPresentationAndZeroGC
         Core.CompletionAuthorityMatrix
+        Core.RuntimeIsolation
+        Core.RuntimePolicies
         Core.CancellationAndHandoff
         Core.CAbiCallbackGuards
         Core.LookAtInvalidation

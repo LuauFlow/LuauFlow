@@ -865,6 +865,7 @@ struct InboundStaging::Shard
     std::size_t Capacity = 0;
     std::atomic<std::size_t> Read{0};
     std::atomic<std::size_t> Write{0};
+    std::size_t DrainEnd = 0; // Owner-only snapshot of the producer boundary.
 
     std::size_t Advance(std::size_t cursor) const { return (cursor + 1) % Capacity; }
 
@@ -961,14 +962,37 @@ BufferStatus InboundStaging::PushReceiptCandidate(std::size_t shard, ActionTicke
 BufferStatus InboundStaging::Drain(void* context, EventConsumer eventConsumer, ReceiptConsumer receiptConsumer,
     RejectedRecord rejected)
 {
+    return DrainBounded(context, eventConsumer, receiptConsumer, rejected, SIZE_MAX);
+}
+
+BufferStatus InboundStaging::DrainBounded(void* context, EventConsumer eventConsumer,
+    ReceiptConsumer receiptConsumer, RejectedRecord rejected, std::size_t remaining)
+{
     if (m_ShardCount != 0 && !m_Shards)
         return BufferStatus::OutOfMemory;
+    // A bounded deterministic barrier accepts all business events or none. Never choose
+    // winners by physical worker shard. Reliable receipts are independent of this quota.
+    bool rejectEvents = false;
+    if (remaining != SIZE_MAX)
+    {
+        for (std::size_t i = 0; i < m_ShardCount; ++i)
+        {
+            auto& shard = m_Shards[i];
+            shard.DrainEnd = shard.Write.load(std::memory_order_acquire);
+            for (auto n = shard.Read.load(std::memory_order_relaxed); n != shard.DrainEnd; n = shard.Advance(n))
+            {
+                if (shard.Records[n].bReceipt) continue;
+                if (remaining == 0) { rejectEvents = true; break; }
+                --remaining;
+            }
+        }
+    }
     BufferStatus retry = BufferStatus::Ok;
     for (std::size_t i = 0; i < m_ShardCount; ++i)
     {
         auto& shard = m_Shards[i];
         auto cursor = shard.Read.load(std::memory_order_relaxed);
-        const auto end = shard.Write.load(std::memory_order_acquire);
+        const auto end = remaining == SIZE_MAX ? shard.Write.load(std::memory_order_acquire) : shard.DrainEnd;
         while (cursor != end)
         {
             const auto& record = shard.Records[cursor];
@@ -979,6 +1003,8 @@ BufferStatus InboundStaging::Drain(void* context, EventConsumer eventConsumer, R
                     return BufferStatus::InvalidArgument;
                 status = receiptConsumer(context, record.Candidate);
             }
+            else if (rejectEvents)
+                status = BufferStatus::InvalidCapacity;
             else
             {
                 if (!eventConsumer)

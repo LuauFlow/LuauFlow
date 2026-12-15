@@ -21,6 +21,7 @@ public:
     LF_API NameId Find(std::string_view utf8Name) const;
     LF_API std::string_view GetName(NameId id) const;
     LF_API void Freeze();
+    std::size_t Count() const { return m_Names.size() + (m_Source ? m_Source->m_Names.size() : 0); }
     bool IsFrozen() const { return m_Frozen; }
 
     // Candidates borrow existing IDs and stage only their own additions.

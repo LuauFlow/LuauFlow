@@ -53,6 +53,12 @@ namespace LuauFlow.ECS
     {
         private readonly EcsReceiptCandidate[] _queue;
         private int _first, _count;
+        private LuauFlowRuntime? _owner;
+        private bool _closed;
+        internal void Attach(LuauFlowRuntime? owner, bool closed)
+        {
+            lock (_queue) { _owner = owner; _closed = closed; }
+        }
         public EcsReceiptStaging(int capacity = 4096)
         {
             if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
@@ -62,7 +68,7 @@ namespace LuauFlow.ECS
         {
             lock (_queue)
             {
-                if (_count == _queue.Length) return false;
+                if (_closed || (_owner != null && !_owner.AcceptsReceipts(candidate.Ticket.RuntimeId)) || _count == _queue.Length) return false;
                 _queue[(_first+_count++) % _queue.Length] = candidate;
                 return true;
             }
@@ -93,7 +99,12 @@ namespace LuauFlow.ECS
         private Binding[] _slots = new Binding[64];
         private readonly LuauFlowRuntime _runtime;
         private readonly IEcsEntityKeyMap _map;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IEcsEntityKeyMap, HashSet<EcsEntityKey>>
+            Reservations = new();
+        private readonly HashSet<EcsEntityKey> _reserved;
         private readonly List<(IEcsIntentBatchExecutor Executor, HashSet<ushort> Intents)> _executors = new();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IEcsReceiptStaging, LuauFlowEcsHost>
+            StagingOwners = new();
         public IEcsReceiptStaging Staging { get; }
         private uint _order;
         public LuauFlowEcsHost(LuauFlowRuntime runtime, IEcsEntityKeyMap map,
@@ -101,9 +112,30 @@ namespace LuauFlow.ECS
         {
             _runtime = runtime;
             _map = map;
+            _reserved = Reservations.GetValue(map, _ => new HashSet<EcsEntityKey>());
             Staging = staging ?? new EcsReceiptStaging();
-            RegisterExecutor(executor);
-            runtime.RegisterDispatcher(LfHostType.Ecs, this);
+            lock (StagingOwners)
+            {
+                if (StagingOwners.TryGetValue(Staging, out _))
+                    throw new InvalidOperationException("Receipt staging already belongs to another host");
+                StagingOwners.Add(Staging, this);
+                if (Staging is EcsReceiptStaging queue) queue.Attach(runtime, false);
+            }
+            try
+            {
+                RegisterExecutor(executor);
+                runtime.RegisterDispatcher(LfHostType.Ecs, this);
+                runtime.OnDisposed += ReleaseStaging;
+            }
+            catch { DetachStaging(false); throw; }
+        }
+
+        private void ReleaseStaging() => DetachStaging(true);
+        private void DetachStaging(bool closed)
+        {
+            if (Staging is EcsReceiptStaging queue) queue.Attach(null, closed);
+            _runtime.OnDisposed -= ReleaseStaging;
+            StagingOwners.Remove(Staging);
         }
 
         public int RegisterExecutor(IEcsIntentBatchExecutor executor)
@@ -122,6 +154,14 @@ namespace LuauFlow.ECS
         {
             _runtime.RequireOwner();
             if ((uint)executorIndex >= _executors.Count) throw new ArgumentOutOfRangeException(nameof(executorIndex));
+            // Reserve before the first user callback. A second runtime can have the same numeric handle.
+            lock (_reserved) if (!_reserved.Add(key)) return default;
+            try { return SpawnReserved(key, script, flags, executorIndex); }
+            finally { lock (_reserved) _reserved.Remove(key); }
+        }
+
+        private LfHandle SpawnReserved(EcsEntityKey key, uint script, uint flags, int executorIndex)
+        {
             var id = _runtime.RuntimeId;
             if (!_map.IsAlive(key) || _map.TryResolve(key, out _) || id != _runtime.RuntimeId || !_runtime.CanUse)
                 return default;
@@ -142,27 +182,43 @@ namespace LuauFlow.ECS
             }
             finally
             {
-                if (!committed && id == _runtime.RuntimeId && Bound(handle))
-                    _runtime.TryDestroy(handle);
+                if (!committed)
+                {
+                    if (id == _runtime.RuntimeId && Bound(handle)) _runtime.TryDestroy(handle);
+                    else if (_map.TryResolve(key, out var leftover) && leftover.Raw == handle.Raw)
+                        _map.Unbind(key, handle);
+                }
             }
         }
 
         public int SpawnBatch(ReadOnlySpan<EcsEntityKey> keys, uint script, Span<LfHandle> results, int executorIndex = 0)
         {
             if (results.Length < keys.Length) throw new ArgumentException("Insufficient output space");
+            ulong generation = _runtime.RuntimeId;
             int spawned = 0;
             for (int i = 0; i < keys.Length; ++i)
             {
                 results[i] = Spawn(keys[i], script, 0, executorIndex);
+                if (_runtime.RuntimeId != generation || !_runtime.CanUse)
+                {
+                    results.Slice(0, keys.Length).Clear();
+                    return 0;
+                }
                 if (results[i].Raw != 0) ++spawned;
             }
             return spawned;
         }
 
         private bool Bound(LfHandle h) => h.Raw != 0 && h.Slot < _slots.Length && _slots[h.Slot].Handle.Raw == h.Raw;
-        private bool Live(LfHandle handle, EcsEntityKey key) => Bound(handle) && !_slots[handle.Slot].Pending && !_slots[handle.Slot].Removing &&
-            _slots[handle.Slot].Key.Equals(key) && _map.IsAlive(key) &&
-            _map.TryResolve(key, out var current) && current.Raw == handle.Raw;
+        private bool Matches(LfHandle h, EcsEntityKey key) => Bound(h) && !_slots[h.Slot].Pending &&
+            !_slots[h.Slot].Removing && _slots[h.Slot].Key.Equals(key);
+
+        private bool Live(LfHandle handle, EcsEntityKey key)
+        {
+            ulong generation = _runtime.RuntimeId;
+            return Matches(handle, key) && _map.IsAlive(key) && _map.TryResolve(key, out var current) &&
+                current.Raw == handle.Raw && generation == _runtime.RuntimeId && Matches(handle, key);
+        }
 
         public bool Destroy(EcsEntityKey key, LfHandle h, byte reason = 0)
         {
@@ -197,14 +253,17 @@ namespace LuauFlow.ECS
             if (!Bound(handle)) return;
             var key = _slots[handle.Slot].Key;
             _slots[handle.Slot] = default;
-            _map.Unbind(key, handle);
+            bool reserved;
+            lock (_reserved) reserved = _reserved.Add(key);
+            try { _map.Unbind(key, handle); }
+            finally { if (reserved) lock (_reserved) _reserved.Remove(key); }
         }
 
         public bool Dispatch(in LfMessageView msg, in LuauFlowActionTicket ticket, bool hasTicket)
         {
             if (!Bound(msg.Target)) return false;
+            if (!Live(msg.Target, _slots[msg.Target.Slot].Key)) return false;
             ref var record = ref _slots[msg.Target.Slot];
-            if (!Live(msg.Target, record.Key)) return false;
             var route = _executors[record.ExecutorIndex];
             bool despawn = msg.MessageId == RequestDespawn.MessageId;
             bool control = despawn || msg.MessageId == CancelAction.MessageId ||
@@ -225,7 +284,7 @@ namespace LuauFlow.ECS
         public bool Submit(in EcsReceiptCandidate receipt)
         {
             _runtime.RequireOwner();
-            return Live(new LfHandle { Raw = receipt.Ticket.Handle }, receipt.Key) &&
+            return receipt.Ticket.RuntimeId == _runtime.RuntimeId && Live(new LfHandle { Raw = receipt.Ticket.Handle }, receipt.Key) &&
                 _runtime.SubmitActionDone(receipt.Ticket, receipt.Result) == LfSubmitStatus.Ok;
         }
         public int Drain()

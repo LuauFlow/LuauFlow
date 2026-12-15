@@ -47,7 +47,7 @@ private:
 };
 
 inline constexpr std::uint32_t ReplayMagic = 0x0052464c; // LFR\0
-inline constexpr std::uint16_t ReplayFormatVersion = 1;
+inline constexpr std::uint16_t ReplayFormatVersion = 2;
 
 struct ReplayHeader
 {
@@ -59,6 +59,7 @@ struct ReplayHeader
     std::uint64_t MatchSeed = 0;
     std::uint32_t FixedDtMs = 0;
     std::uint32_t CheckpointInterval = 0;
+    std::uint64_t PolicyHash = 0;
 };
 
 struct ReplayInput
@@ -99,7 +100,7 @@ LF_API bool RestoreCheckpoint(Runtime& runtime, std::uint32_t frameIndex, std::s
 LF_API std::vector<std::uint8_t> CaptureRestartCheckpoint(const Runtime& runtime, std::uint32_t frameIndex,
     std::span<const std::uint8_t> scriptState);
 LF_API bool ReadRestartScriptState(std::uint32_t frameIndex, std::uint64_t frameHash,
-    std::span<const std::uint8_t> checkpoint, std::span<const std::uint8_t>& scriptState);
+    std::span<const std::uint8_t> checkpoint, std::span<const std::uint8_t>& scriptState, std::uint64_t policyHash = 0);
 // Restore after Boot and before the first step or host input. The caller reconstructs its script state.
 LF_API bool RestoreRestartCheckpoint(Runtime& runtime, std::uint32_t frameIndex, std::uint64_t frameHash,
     std::span<const std::uint8_t> checkpoint);

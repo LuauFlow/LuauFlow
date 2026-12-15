@@ -195,6 +195,8 @@ bool ValidateReplayHeader(const ReplayHeader& recorded, const ReplayHeader& loca
         return Fail(error, "ScriptBundleHash mismatch");
     if (recorded.EnabledModules != local.EnabledModules || recorded.CombinedSchemaHash != local.CombinedSchemaHash)
         return Fail(error, "EnabledModules or CombinedSchemaHash mismatch");
+    if (recorded.PolicyHash != local.PolicyHash)
+        return Fail(error, "PolicyHash mismatch");
     if (recorded.ActionCatalogHash != local.ActionCatalogHash)
         return Fail(error, "ActionCatalogHash mismatch");
     if (recorded.MatchSeed != local.MatchSeed || recorded.FixedDtMs != local.FixedDtMs)
@@ -221,6 +223,7 @@ bool EncodeReplay(const ReplayRecording& recording, std::vector<std::uint8_t>& b
     writer.Put(header.MatchSeed);
     writer.Put(header.FixedDtMs);
     writer.Put(header.CheckpointInterval);
+    writer.Put(header.PolicyHash);
     writer.Put(static_cast<std::uint32_t>(recording.Frames.size()));
     std::optional<std::uint32_t> previous;
     for (const auto& frame : recording.Frames)
@@ -261,7 +264,7 @@ bool DecodeReplay(Bytes bytes, ReplayRecording& recording, std::string& error)
     std::uint16_t version = 0, moduleCount = 0;
     if (!reader.Get(magic) || magic != ReplayMagic)
         return Fail(error, "Invalid replay Magic");
-    if (!reader.Get(version) || version != ReplayFormatVersion)
+    if (!reader.Get(version) || (version != 1 && version != ReplayFormatVersion))
         return Fail(error, "Unsupported replay FormatVersion");
     if (!reader.Text(header.RuntimeVersion) || !reader.Get(header.ScriptBundleHash) || !reader.Get(moduleCount))
         return Fail(error, "Truncated replay header");
@@ -275,7 +278,7 @@ bool DecodeReplay(Bytes bytes, ReplayRecording& recording, std::string& error)
     std::uint32_t frameCount = 0;
     if (!reader.Get(header.CombinedSchemaHash) || !reader.Get(header.ActionCatalogHash) ||
         !reader.Get(header.MatchSeed) || !reader.Get(header.FixedDtMs) || !reader.Get(header.CheckpointInterval) ||
-        !ValidHeader(header) || !reader.Get(frameCount) || frameCount == 0 ||
+        (version >= 2 && !reader.Get(header.PolicyHash)) || !ValidHeader(header) || !reader.Get(frameCount) || frameCount == 0 ||
         frameCount > reader.Rest.size() / MinFrameRecordBytes)
         return Fail(error, "Invalid replay header or frame count");
     std::optional<std::uint32_t> previous;
@@ -373,6 +376,7 @@ std::vector<std::uint8_t> CaptureCheckpoint(const Runtime& runtime, std::uint32_
         PutState(writer, state);
     }
     writer.Block(simState);
+    if (runtime.GetPolicyHash()) writer.Put(runtime.GetPolicyHash());
     writer.Put(Fnv1a64({writer.Bytes.data(), writer.Bytes.size()}));
     return std::move(writer.Bytes);
 }
@@ -402,7 +406,9 @@ bool RestoreCheckpoint(Runtime& runtime, std::uint32_t frameIndex, Bytes bytes)
             return false;
     }
     Bytes simState;
-    if (!reader.Block(simState) || !reader.Rest.empty() || !sim->LoadState(simState))
+    std::uint64_t policyHash = 0;
+    if (!reader.Block(simState) || (!reader.Rest.empty() && !reader.Get(policyHash)) ||
+        !reader.Rest.empty() || policyHash != runtime.GetPolicyHash() || !sim->LoadState(simState))
         return false;
     runtime.SetGlobalRngState(global);
     for (std::size_t i = 0; i < ids.size(); ++i)
@@ -540,6 +546,10 @@ struct ReplayCheckpointAccess
         if (!reader.Rest.empty())
             return false;
 
+        const auto active = static_cast<std::uint64_t>(std::count_if(handles.m_Slots.begin(), handles.m_Slots.end(),
+            [](const auto& slot) { return slot.Type != HostType::Invalid; }));
+        const auto limit = runtime.m_Policy.Limits.MaxEntities;
+        if (limit && active > limit) return false;
         auto& entities = runtime.m_DeterministicSim->m_Entities;
         for (std::size_t i = 0; i < handles.m_Slots.size(); ++i)
         {
@@ -565,6 +575,7 @@ struct ReplayCheckpointAccess
             runtime.m_FrameHashCount = 0;
             return false;
         }
+        runtime.Account(Resource::Entities, active, limit);
         runtime.m_FrameIndex = frame;
         runtime.m_HasFrame = true;
         runtime.m_ControlSequence = sequence;
@@ -581,7 +592,7 @@ struct ReplayCheckpointAccess
 
 namespace
 {
-struct RestartBlocks { Bytes Script, Native, State; };
+struct RestartBlocks { Bytes Script, Native, State; std::uint64_t PolicyHash = 0; };
 
 bool ReadRestart(std::uint32_t frame, std::uint64_t hash, Bytes checkpoint, RestartBlocks& blocks)
 {
@@ -593,7 +604,8 @@ bool ReadRestart(std::uint32_t frame, std::uint64_t hash, Bytes checkpoint, Rest
     std::uint64_t expected = 0;
     return Fnv1a64({body.data(), body.size()}) == ReadUnaligned<std::uint64_t>(checkpoint.data() + body.size()) &&
         reader.Get(index) && index == frame && reader.Get(expected) && expected == hash &&
-        reader.Block(blocks.Script) && reader.Block(blocks.Native) && reader.Block(blocks.State) && reader.Rest.empty();
+        reader.Block(blocks.Script) && reader.Block(blocks.Native) && reader.Block(blocks.State) &&
+        (reader.Rest.empty() || reader.Get(blocks.PolicyHash)) && reader.Rest.empty();
 }
 }
 
@@ -610,14 +622,15 @@ std::vector<std::uint8_t> CaptureRestartCheckpoint(const Runtime& runtime, std::
     writer.Block(scriptState);
     writer.Block(native);
     writer.Block(state);
+    if (runtime.GetPolicyHash()) writer.Put(runtime.GetPolicyHash());
     writer.Put(Fnv1a64({writer.Bytes.data(), writer.Bytes.size()}));
     return std::move(writer.Bytes);
 }
 
-bool ReadRestartScriptState(std::uint32_t frameIndex, std::uint64_t frameHash, Bytes checkpoint, Bytes& scriptState)
+bool ReadRestartScriptState(std::uint32_t frameIndex, std::uint64_t frameHash, Bytes checkpoint, Bytes& scriptState, std::uint64_t policyHash)
 {
     RestartBlocks blocks;
-    if (!ReadRestart(frameIndex, frameHash, checkpoint, blocks))
+    if (!ReadRestart(frameIndex, frameHash, checkpoint, blocks) || blocks.PolicyHash != policyHash)
         return false;
     scriptState = blocks.Script;
     return true;
@@ -626,7 +639,7 @@ bool ReadRestartScriptState(std::uint32_t frameIndex, std::uint64_t frameHash, B
 bool RestoreRestartCheckpoint(Runtime& runtime, std::uint32_t frameIndex, std::uint64_t frameHash, Bytes checkpoint)
 {
     RestartBlocks blocks;
-    return ReadRestart(frameIndex, frameHash, checkpoint, blocks) &&
+    return ReadRestart(frameIndex, frameHash, checkpoint, blocks) && blocks.PolicyHash == runtime.GetPolicyHash() &&
         ReplayCheckpointAccess::Restore(runtime, frameIndex, frameHash, blocks.Native, blocks.State);
 }
 

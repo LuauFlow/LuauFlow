@@ -31,7 +31,13 @@ namespace LuauFlow.Runtime
         private static readonly QueryFn QueryCallback = Query;
         private readonly List<GCHandle> _roots = new();
         private bool _reverse;
-        private Exception? _failure;
+        private Exception? _failure, _reloadError;
+        private bool _reloading;
+        private void CaptureLoadException(Exception e)
+        {
+            if (_reloading) _reloadError ??= e;
+            else _failure ??= e;
+        }
 
         private sealed class Registration
         {
@@ -57,9 +63,26 @@ namespace LuauFlow.Runtime
             compiled = 0;
             var runtime = Get(ctx);
             runtime._reverse = true;
+            ++_reverseDepth;
             try
             {
-                if (!runtime._options.Source.TryRead(Marshal.PtrToStringUTF8(path)!, out byte[] bytes)) return 0;
+                string name = Marshal.PtrToStringUTF8(path)!;
+                byte[] bytes;
+                if (runtime._options.Source is ILuauFlowScriptSourceEx typed)
+                {
+                    var result = typed.Read(name, out bytes, out var format);
+                    if (result != LfScriptReadResult.Found) return result == LfScriptReadResult.Missing ? 0 : -1;
+                    if (format != LfScriptFormat.Source && format != LfScriptFormat.Bytecode) return -1;
+                    compiled = (byte)format;
+                }
+                else if (!runtime._options.Source.TryRead(name, out bytes)) return 0;
+                var limit = runtime._options.Policy?.Limits.MaxModuleBytes ?? 0;
+                if (limit != 0 && bytes.Length > limit && (name.EndsWith(".luau", StringComparison.Ordinal) ||
+                    name.EndsWith(".luauc", StringComparison.Ordinal)))
+                {
+                    size = (UIntPtr)(uint)bytes.Length;
+                    return 1; // Native checks the advertised length before copying or dereferencing.
+                }
                 data = Marshal.AllocHGlobal(Math.Max(1, bytes.Length));
                 Marshal.Copy(bytes, 0, data, bytes.Length);
                 size = (UIntPtr)(uint)bytes.Length;
@@ -70,10 +93,10 @@ namespace LuauFlow.Runtime
             {
                 if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
                 data = IntPtr.Zero;
-                runtime._failure ??= e;
-                return 0;
+                runtime.CaptureLoadException(e);
+                return -1;
             }
-            finally { runtime._reverse = false; }
+            finally { --_reverseDepth; runtime._reverse = false; }
         }
 
         [MonoPInvokeCallback(typeof(FreeFn))]
@@ -88,9 +111,10 @@ namespace LuauFlow.Runtime
         {
             var runtime = Get(ctx);
             runtime._reverse = true;
+            ++_reverseDepth;
             try { if (level >= 2) runtime._options.Log?.Invoke(level, Marshal.PtrToStringUTF8(message) ?? ""); }
             catch (Exception e) { runtime._failure ??= e; }
-            finally { runtime._reverse = false; }
+            finally { --_reverseDepth; runtime._reverse = false; }
         }
 
         [MonoPInvokeCallback(typeof(QueryFn))]
@@ -99,6 +123,7 @@ namespace LuauFlow.Runtime
             var entry = (Registration)GCHandle.FromIntPtr(ctx).Target!;
             var runtime = entry.Runtime;
             runtime._reverse = true;
+            ++_reverseDepth;
             try
             {
                 var value = entry.Fn(Interop.Native.QueryArgs(args, argc));
@@ -106,7 +131,7 @@ namespace LuauFlow.Runtime
                 return 0;
             }
             catch (Exception e) { runtime._failure ??= e; return -1; }
-            finally { runtime._reverse = false; }
+            finally { --_reverseDepth; runtime._reverse = false; }
         }
 
         private readonly List<(string Name, byte[] Kinds, LfQueryKind Result, LfQuery Fn, bool Nullable, bool Allowed)> _directQueries = new();

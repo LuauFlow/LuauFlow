@@ -4,6 +4,8 @@
 #include "luauflow/c_api.h"
 
 #include <array>
+#include <algorithm>
+#include <chrono>
 #include <thread>
 
 namespace acceptance
@@ -903,5 +905,194 @@ HFSM.register(LF.name("Control"), HFSM.define({
     cpp.Begin(0);
     ExpectInbound(cpp, {});
     cpp.Vm.EndStep();
+}
+}
+
+namespace acceptance
+{
+static void SampleIsolatedRuntimes()
+{
+    using Clock = std::chrono::steady_clock;
+    auto record = [](auto& samples, auto fn) {
+        const auto start = Clock::now();
+        fn();
+        samples.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
+    };
+    auto report = [](const char* label, auto& samples) {
+        std::sort(samples.begin(), samples.end());
+        double total = 0;
+        for (double us : samples) total += us;
+        std::printf("LF_BENCH %s n=%zu mean_us=%.4f p95_us=%.4f p99_us=%.4f max_us=%.4f\n", label, samples.size(),
+            total / static_cast<double>(samples.size()), samples[samples.size() * 95 / 100 - 1],
+            samples[samples.size() * 99 / 100 - 1], samples.back());
+    };
+    World source;
+    source.SetEntry("");
+    source.Config.WatchdogMs = 0;
+    std::vector<double> create, boot, reboot, dispose, steps;
+    steps.reserve(10000);
+    for (unsigned i = 0; i < 100; ++i)
+    {
+        std::unique_ptr<Runtime> runtime;
+        record(create, [&] { runtime = std::make_unique<Runtime>(); });
+        Core::RegisterSchema(runtime->GetSchemaRegistry());
+        REQUIRE(runtime->RegisterScriptRoot("acceptance", "."));
+        record(boot, [&] { REQUIRE(runtime->Boot(source.Config)); });
+        const auto id = runtime->GetRuntimeId();
+        record(reboot, [&] { REQUIRE(runtime->Reboot()); });
+        REQUIRE(runtime->GetRuntimeId() != id);
+        if (i == 0)
+        {
+            std::uint32_t frame = 0;
+            const auto tick = [&] { REQUIRE(runtime->Step(1.0 / 60.0, ++frame).Status == StepStatus::Ok); };
+            for (int n = 0; n < 1000; ++n) tick();
+            const auto stats = runtime->GetStats();
+            for (int n = 0; n < 10000; ++n) record(steps, tick);
+            const auto allocated = runtime->GetStats().AllocatedBytes - stats.AllocatedBytes;
+            std::printf("LF_VM empty_bytes=%llu allocated_per_step=%.4f\n",
+                static_cast<unsigned long long>(stats.VMBytes), static_cast<double>(allocated) / 10000);
+            REQUIRE(allocated < 1024u * 10000u);
+        }
+        record(dispose, [&] { runtime.reset(); });
+        REQUIRE(source.Vfs.Bytes == 0);
+    }
+    report("empty_step", steps);
+    report("create", create);
+    report("boot", boot);
+    report("reboot", reboot);
+    report("dispose", dispose);
+}
+
+void RuntimeIsolation()
+{
+    SampleIsolatedRuntimes();
+    std::array<ActionWorld, 4> rooms;
+    std::array<ActionTicket, 4> tickets{};
+    for (unsigned i = 0; i < rooms.size(); ++i)
+    {
+        auto& room = rooms[i];
+        room.Boot();
+        tickets[i] = room.Start();
+        REQUIRE(tickets[i].Handle == tickets[0].Handle && tickets[i].Token == tickets[0].Token);
+        REQUIRE(room.Vm.IsCurrent({tickets[i].RuntimeId, tickets[i].Handle}));
+        if (i)
+        {
+            REQUIRE(!room.Vm.IsCurrent({tickets[0].RuntimeId, tickets[i].Handle}));
+            REQUIRE(room.Vm.SubmitActionDone(tickets[0], Result::Failed) == BufferStatus::InvalidTicket);
+        }
+    }
+    rooms[0].Begin(0);
+    REQUIRE(rooms[1].Vm.BeginStep(0.02, 2).Status == StepStatus::Busy);
+    rooms[0].Vm.EndStep();
+    REQUIRE(rooms[0].Vm.Reboot());
+    REQUIRE(rooms[0].Vm.GetRuntimeId() != tickets[0].RuntimeId);
+    REQUIRE(rooms[0].Vm.SubmitActionDone(tickets[0], Result::Failed) == BufferStatus::InvalidTicket);
+    rooms[0].Vm.Shutdown();
+    for (unsigned i = 1; i < rooms.size(); ++i)
+    {
+        auto& room = rooms[i];
+        REQUIRE(room.Vm.SubmitActionDone(tickets[i], Result::Failed) == BufferStatus::Ok);
+        room.Begin(1);
+        room.ExpectResult(tickets[i].Handle, Result::Failed);
+        room.Vm.EndStep();
+    }
+}
+
+void RuntimePolicies()
+{
+    ActionWorld world(true);
+    RuntimePolicy policy;
+    policy.RestrictIntents = true;
+    std::uint16_t allowed[] = {Core::RequestDespawn::MessageId};
+    policy.Intents = allowed;
+    policy.Limits.MaxEntities = 1;
+    REQUIRE(world.Vm.SetPolicy(policy));
+    allowed[0] = Realtime::MoveToEntity::MessageId;
+    world.Boot();
+    REQUIRE(world.Vm.GetPolicyHash() && !world.Vm.SetPolicy(policy));
+    const auto subject = world.Spawn("OneAction");
+    REQUIRE(world.Vm.CreateEntity(HostType::Actor, world.Vm.InternName("OneAction"), 0, 0).IsZero());
+    world.Step();
+    REQUIRE(world.Vm.GetResourceStats().IntentDenials == 1);
+    world.Begin(1);
+    world.ExpectResult(subject, Result::Failed);
+    world.Vm.EndStep();
+    world.Step();
+
+    ActionWorld mixed(true);
+    RuntimePolicy auth;
+    unsigned calls = 0;
+    auth.UserData = &calls;
+    auth.AuthorizeIntent = [](void* data, const IntentAuthorizationContext& request) -> std::int32_t {
+        if (!request.HasAsyncToken) return 1;
+        REQUIRE(request.Subject == ReadUnaligned<Handle>(request.Payload + offsetof(Realtime::MoveToEntity, GoalEntity)));
+        return ++*static_cast<unsigned*>(data) % 2 == 0;
+    };
+    REQUIRE(mixed.Vm.SetPolicy(auth));
+    mixed.Boot();
+    mixed.Spawn("OneAction");
+    const auto kept = mixed.Spawn("OneAction");
+    mixed.Begin(1);
+    REQUIRE(calls == 2 && mixed.Acquire().Handle == kept);
+    mixed.Vm.EndStep();
+
+    World cache;
+    cache.SetEntry("local a = require('./data') assert(a == 42) local ok = pcall(require, '@acceptance/data') assert(not ok)");
+    cache.Vfs.Scripts["@acceptance/data.luau"] = "return 42";
+    unsigned reads = 0;
+    RuntimePolicy access;
+    access.UserData = &reads;
+    access.CheckModule = [](void* count, const ModuleAccessContext& ctx) -> std::int32_t {
+        if (std::string_view(ctx.RequestedModule) != "@acceptance/data") return 1;
+        REQUIRE(!ctx.IsEntryModule && std::string_view(ctx.Importer) == "@acceptance/entry");
+        return ++*static_cast<unsigned*>(count) == 1;
+    };
+    REQUIRE(cache.Vm.SetPolicy(access));
+    cache.Boot();
+    REQUIRE(reads == 2 && cache.Vm.GetResourceStats().ModuleDenials == 1);
+
+    World denied;
+    denied.SetEntry("");
+    RuntimePolicy deny;
+    deny.CheckModule = [](void*, const ModuleAccessContext& request) { return request.IsEntryModule ? 0 : 1; };
+    REQUIRE(denied.Vm.SetPolicy(deny) && !denied.Vm.Boot(denied.Config));
+    REQUIRE(denied.Vm.GetResourceStats().ModuleDenials == 1);
+    World limit;
+    limit.SetEntry("");
+    RuntimePolicy tiny;
+    tiny.Limits.MaxModuleBytes = 1;
+    REQUIRE(limit.Vm.SetPolicy(tiny) && !limit.Vm.Boot(limit.Config));
+    REQUIRE(limit.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::ModuleBytes)].Rejections);
+    World deterministic;
+    deterministic.EnableDeterministicExecution();
+    deterministic.SetEntry("");
+    REQUIRE(deterministic.Vm.SetPolicy(auth) && !deterministic.Vm.Boot(deterministic.Config));
+    REQUIRE(deterministic.Vm.GetFaultInfo().Kind == FaultKind::Policy);
+
+    World budgeted;
+    budgeted.Config.WatchdogMs = 0;
+    budgeted.Config.BootWatchdogMs = 0;
+    budgeted.SetEntry("local n = 0 for i=1,1000000 do n += i end assert(n > 0)");
+    RuntimePolicy budget;
+    budget.Limits.MaxExecutionSafepoints = 500;
+    REQUIRE(budgeted.Vm.SetPolicy(budget));
+    REQUIRE(!budgeted.Vm.Boot(budgeted.Config));
+    REQUIRE(budgeted.Vm.GetFaultInfo().Kind == FaultKind::ResourceLimit);
+    REQUIRE(budgeted.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::Safepoints)].Rejections);
+
+    World hot;
+    hot.SetEntry("");
+    budget.Limits.MaxExecutionSafepoints = 50000;
+    REQUIRE(hot.Vm.SetPolicy(budget));
+    hot.Boot();
+    const auto generation = hot.Vm.GetRuntimeId();
+    hot.SetEntry("local n = 0 for i=1,1000000 do n += i end assert(n > 0)");
+    HotReloadResult reload;
+    REQUIRE(hot.Vm.HotReload({&Entry, 1}, reload) == HotReloadStatus::Failed);
+    REQUIRE(hot.Vm.GetRuntimeId() == generation);
+    hot.Step();
+    hot.SetEntry("");
+    REQUIRE(hot.Vm.HotReload({&Entry, 1}, reload) == HotReloadStatus::Ok);
+    hot.Step();
 }
 }

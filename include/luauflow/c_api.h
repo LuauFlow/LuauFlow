@@ -126,6 +126,60 @@ typedef struct LfRuntimeStatsC
 
 LF_C_API int32_t lf_runtime_get_stats(const LfRuntime* runtime, LfRuntimeStatsC* output, uint32_t outputSize);
 LF_C_API uint32_t lf_get_abi_version(void);
+
+/* Optional ABI-1 extensions. Set Size to sizeof(T) and Version to 1.
+ * Callbacks borrow their arguments only until return, using the config UserData.
+ * Return 1 for allow, 0 for denial or -1 for failure. For the extended VFS
+ * these values mean found, missing (only this permits fallback) and error. */
+enum { LF_FEATURE_POLICY = 1, LF_FEATURE_RESOURCE_STATS = 2, LF_FEATURE_TYPED_VFS = 4,
+       LF_FEATURE_MULTI_RUNTIME = 8, LF_RESOURCE_COUNT = 11 };
+enum { LF_LOAD_LEGACY, LF_LOAD_SOURCE_ONLY, LF_LOAD_VERIFIED_BYTECODE_ONLY, LF_LOAD_PREFER_VERIFIED_BYTECODE };
+enum { LF_RESOURCE_NONE, LF_RESOURCE_SAFEPOINTS, LF_RESOURCE_MODULE_BYTES, LF_RESOURCE_MODULES,
+       LF_RESOURCE_REQUIRE_DEPTH, LF_RESOURCE_ENTITIES, LF_RESOURCE_QUERIES, LF_RESOURCE_OUTBOUND,
+       LF_RESOURCE_INBOUND, LF_RESOURCE_NAMES, LF_RESOURCE_VM_BYTES };
+typedef struct LfRuntimeLimitsC
+{
+    uint32_t Size, Version;
+    uint64_t MaxExecutionSafepoints;
+    uint32_t MaxModuleBytes, MaxLoadedModules, MaxRequireDepth, MaxEntities;
+    uint32_t MaxQueriesPerStep, MaxOutboundMessagesPerStep, MaxInboundMessagesPerStep, MaxInternedNames;
+} LfRuntimeLimitsC;
+typedef struct LfResourceUsageC
+{
+    uint64_t Current, Peak, Rejections;
+    uint32_t FirstFrame, Reserved;
+} LfResourceUsageC;
+typedef struct LfRuntimeResourceStatsC
+{
+    uint32_t Size, Version;
+    LfResourceUsageC Usage[LF_RESOURCE_COUNT];
+    uint64_t ModuleDenials, ScriptDenials, IntentDenials;
+} LfRuntimeResourceStatsC;
+typedef struct LfRuntimeFaultInfoC
+{
+    uint32_t Size, Version;
+    uint64_t RuntimeId, EntityId, Usage;
+    uint32_t FrameIndex, Kind, Phase, Limit;
+    char Module[192], Text[384];
+} LfRuntimeFaultInfoC;
+typedef int32_t (*LfModulePolicyFn)(void*, const char* importer, const char* path, uint8_t entry, uint8_t reload);
+typedef int32_t (*LfScriptValidatorFn)(void*, const char* path, const uint8_t*, size_t, uint8_t bytecode, uint8_t reload);
+typedef int32_t (*LfIntentAuthorizerFn)(void*, uint64_t runtimeId, uint32_t frame, uint16_t id,
+    LfHandle subject, const uint8_t* payload, uint32_t size, uint8_t asyncToken);
+LF_C_API uint64_t lf_get_runtime_features(void);
+LF_C_API int32_t lf_runtime_set_limits(LfRuntime*, const LfRuntimeLimitsC*);
+LF_C_API int32_t lf_runtime_set_policy_options(LfRuntime*, uint64_t rulesHash, uint8_t externalLockstep);
+LF_C_API int32_t lf_runtime_set_script_reader(LfRuntime*, LfVfsReadFn);
+LF_C_API int32_t lf_runtime_set_script_load_policy(LfRuntime*, uint8_t mode);
+LF_C_API int32_t lf_runtime_set_script_validator(LfRuntime*, LfScriptValidatorFn);
+LF_C_API int32_t lf_runtime_set_module_policy(LfRuntime*, const char* const*, uint32_t count, uint8_t restrictModules, LfModulePolicyFn);
+LF_C_API int32_t lf_runtime_set_query_allowlist(LfRuntime*, const char* const*, uint32_t count);
+LF_C_API int32_t lf_runtime_set_intent_allowlist(LfRuntime*, const uint16_t*, uint32_t count);
+LF_C_API int32_t lf_runtime_set_intent_authorizer(LfRuntime*, LfIntentAuthorizerFn);
+LF_C_API uint64_t lf_runtime_get_policy_hash(const LfRuntime*);
+LF_C_API int32_t lf_runtime_get_resource_stats(const LfRuntime*, LfRuntimeResourceStatsC*);
+LF_C_API int32_t lf_runtime_get_fault_info(const LfRuntime*, LfRuntimeFaultInfoC*);
+
 LF_C_API uint64_t lf_runtime_get_id(const LfRuntime* rt);
 LF_C_API uint8_t lf_runtime_get_state(const LfRuntime* rt);
 LF_C_API int32_t lf_runtime_finalize_schemas(LfRuntime* rt, uint64_t* hash);

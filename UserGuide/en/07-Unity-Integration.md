@@ -75,7 +75,7 @@ Install Git on the PATH inherited by Unity. Choose one configuration and merge t
 
 `LuauFlowWorld.Start` creates the session, checks the ABI, freezes enabled schemas and checks the combined SchemaHash. It then invokes the configuration callback before Boot. Core messages are always present. `LfSchemas.Realtime` enables movement in this example. Combine flags with bitwise OR to add `Presentation`. The current managed host supports the built-in schemas.
 
-Run one managed session per process. The default Object clock is `EnginePlayerLoop`. ECS and mixed projects use `EcsSystemGroup`. Lockstep uses `ExternalLogicFrame`. The latter two claim the driver during configuration. Keep all VM calls on the Unity main thread that created the Runtime.
+The `v0.1.0` packages use one managed session per process. See [chapter 08](08-Runtime-Isolation-and-Extensibility.md) for Phase 7 multi-instance support. The default Object clock is `EnginePlayerLoop`. ECS and mixed projects use `EcsSystemGroup`. Lockstep uses `ExternalLogicFrame`. The latter two claim the driver during configuration. Keep all VM calls on the Unity main thread that created the Runtime.
 
 ## 3. Move one cube two metres
 

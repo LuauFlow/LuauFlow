@@ -19,6 +19,7 @@ struct InFlightActionSlot
     bool bTerminalDeliveredToLuau = false;
     bool bCancelledByScript = false;
     bool bHostCancelDelivered = false; // Acknowledgement only, never grants completion rights.
+    bool bDeniedByPolicy = false; // The current action never entered the simulator or a host.
 };
 
 struct ResolvedHandle
