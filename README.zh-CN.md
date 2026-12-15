@@ -14,7 +14,7 @@ LuauFlow 以**高性能 Luau ↔ C++ 二进制通信协议**为底座，通过�
 
 - **二进制 Buffer 协议与通用内核（本仓库）**：100% 引擎无关的纯 C++20 运行时（零异常、零 RTTI）+ 薄 C ABI（[`include/luauflow/c_api.h`](./include/luauflow/c_api.h)）+ Luau 0.750 VM + [`*.buffer.yaml`](./Protocols)（`schema: 1`）三端代码生成器（C++ / Luau / C# `.NET Standard 2.1`）+ 内置 `--!strict` HFSM 与协程调度框架 + 可选受限同步数值公式求值入口 + 确定性锁步子系统。
 - **Unreal Engine 插件套件（[LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin)）**：面向 Unreal Engine 5.8+（同时以兼容 UE 5.4–5.7 为目标）的模块化插件（含共享 Virtual `ULuauFlowScriptBinding` 的 `LuauFlowCore`、`LuauFlowActor`、`LuauFlowMass`，以及按需扩展 `LuauFlowActorGAS`［`UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`］、`LuauFlowMassStandard`、`LuauFlowMassActorBridge`），不强绑任何移动、动画或网络方案。
-- **C# 宿主与 Unity**。[`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) 通过 ABI 1 调用原生共享库。Object 与 ECS 两个独立宿主通过 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) 接入 GameObject 和 Unity Entities。参见 [C# 源码](./csharp)与[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)。
+- **C# 宿主与 Unity**。[`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) 通过 ABI 1 调用原生共享库。Object 与 ECS 两个独立宿主通过 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0) 接入 GameObject 和 Unity Entities。参见 [C# 源码](./csharp)与[Unity 接入](./UserGuide/zh-CN/06-Unity-Integration.md)。
 - **项目执行层**：定义自定义项目通信协议（`0x8000..0xFFFF`），由实体绑定的执行器解释高层意图（移动、动作、技能、载具操控、场景交互等）并提交不可变回执凭据。
 
 ---
@@ -81,41 +81,35 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ### 2. 配合 Unreal Engine 插件（`LuauFlowUEPlugin`）使用
 
-1. 将配套插件仓库 [LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin) 克隆到 `<YourUEProject>/Plugins/`。
-2. 编译预编译 Luau 静态库并同步通用核心至 `LuauFlowCore`：
-   ```powershell
-   # 开发模式（Windows 目录联接 Junction）
-   python Tools/BuildLuau.py --output "<YourUEProject>/Plugins/LuauFlowCore/Source/LuauThirdParty/Win64"
-   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore"
+从 [LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin) 选择所需插件，放入项目的 `Plugins/` 目录。以下示例在核心仓库根目录执行，假设 `MyGame` 与核心仓库并列。
 
-   # 或打包自包含副本（适合独立分发或提交至 Fab）
-   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundle
-   ```
+```powershell
+python Tools/SyncToUE.py --plugin-dir "../MyGame/Plugins/LuauFlowCore" --build-luau
+```
 
-完整分步教程、自定义 Buffer 协议定义与最小代码示例请参阅 [快速开始](./UserGuide/zh-CN/03-Getting-Started.md)和 [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md)。
+参见[协议生成](./UserGuide/zh-CN/03-Getting-Started.md#protocols)、[插件安装与独立分发](./UserGuide/zh-CN/05-UE-Integration.md#install)、[守卫示例](./UserGuide/zh-CN/05-UE-Integration.md#actor)和[编辑器工具链](./UserGuide/zh-CN/05-UE-Integration.md#tools)。
 
 ---
 
 ## 安装 Unity 包
 
-按[Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md)中的 Git 配置安装 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0)。各包统一固定到 `v0.2.0`。需要多个独立逻辑世界时，参见[Runtime 隔离与扩展](./UserGuide/zh-CN/08-Runtime-Isolation-and-Extensibility.md)。所有组合保留 [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.core)，按需加装 [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.object) 或 [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.entities)。Core 提供 Win64 和 Linux x64 运行库、内置脚本与裁剪规则。项目入口为 `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`。
+按[Unity 接入](./UserGuide/zh-CN/06-Unity-Integration.md)中的 Git 配置安装 [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0)。各包统一固定到 `v0.2.0`。需要多个独立逻辑世界时，参见[Runtime 隔离与扩展](./UserGuide/zh-CN/07-Advanced-Topics.md#isolation)。所有组合保留 [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.core)，按需加装 [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.object) 或 [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.entities)。Core 提供 Win64 和 Linux x64 运行库、内置脚本与裁剪规则。项目入口为 `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`。
 
 主验 Unity 6000.3.18f1，Core 和 Object 同时验证 2022.3.14f1。默认由 UPM 解析 Entities 依赖。复现 ECS 测试基线时，在项目清单中将 `com.unity.entities` 固定到 1.3.14，最低 Editor 版本为 2022.3.20f1。独立源码构建可在原生开发者终端运行 [`python Tools/RunHostTests.py`](./Tools/RunHostTests.py)。
 
 ## 用户指南
 
-查看 **[用户指南总入口](./UserGuide/README.md)** 或直接跳转对应章节：
+从[用户指南目录](./UserGuide/README.md)选择语言，或按下表直接进入对应章节。
 
 | 章节 | 标题 | 内容摘要 |
 | --- | --- | --- |
-| 01 | [概览](./UserGuide/zh-CN/01-Overview.md) | 核心理念、功能清单、适用场景与核心术语 |
-| 02 | [架构设计](./UserGuide/zh-CN/02-Architecture.md) | 三层职责边界、模块依赖关系、单帧流程、线程与生命周期模型 |
-| 03 | [快速开始](./UserGuide/zh-CN/03-Getting-Started.md) | 独立 Core 构建、UE 插件接入、自定义 Buffer 协议与代码生成、最小守卫巡逻示例 |
-| 04 | [Luau 脚本编写](./UserGuide/zh-CN/04-Luau-Scripting.md) | HFSM 状态机、协程调度器、动作封装、可选表现镜像与零 GC 最佳实践 |
-| 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | `LuauFlowCore`、共享 Virtual `ScriptBinding`、`LuauFlowActor`、GAS（`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`）、`LuauFlowMass` 与 Actor↔Mass 重绑 |
-| 06 | [高级主题](./UserGuide/zh-CN/06-Advanced-Topics.md) | C/C++ 嵌入、同步数值求值、分阶段 Watchdog 与加载耗时、联机与确定性锁步回放、编辑器工具链与混合 `.luauc` 打包 |
-| 07 | [Unity 接入](./UserGuide/zh-CN/07-Unity-Integration.md) | Git UPM 安装、Object 与 ECS 示例、混合宿主、AOT、统计与锁步 |
-| 08 | [Runtime 隔离与扩展](./UserGuide/zh-CN/08-Runtime-Isolation-and-Extensibility.md) | 多实例、模块访问、授权、资源配额和故障恢复 |
+| 01 | [概览](./UserGuide/zh-CN/01-Overview.md) | 阅读路线、适用场景与核心术语 |
+| 02 | [架构设计](./UserGuide/zh-CN/02-Architecture.md) | 三层职责、每实例独立的 VM、帧驱动与宿主归属 |
+| 03 | [快速开始](./UserGuide/zh-CN/03-Getting-Started.md) | 环境准备、独立构建 Core、Buffer 协议生成与 SchemaHash 校验 |
+| 04 | [Luau 脚本编写](./UserGuide/zh-CN/04-Luau-Scripting.md) | HFSM、协程调度、动作、表现镜像、数值公式与零 GC |
+| 05 | [Unreal Engine 接入](./UserGuide/zh-CN/05-UE-Integration.md) | 插件安装、Actor 守卫示例、Virtual、GAS、Mass、重绑、编辑器工具与 Cook |
+| 06 | [Unity 接入](./UserGuide/zh-CN/06-Unity-Integration.md) | Git UPM v0.2.0、Object、Entities、混合驱动、开发工具与 IL2CPP |
+| 07 | [高级主题](./UserGuide/zh-CN/07-Advanced-Topics.md) | C++ 与 C ABI、Watchdog、Runtime 隔离、策略、配额、故障恢复与确定性回放 |
 
 ---
 

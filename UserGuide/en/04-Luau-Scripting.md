@@ -1,12 +1,14 @@
 # 04 · Luau Scripting
 
-**English** | [简体中文](../zh-CN/04-Luau-Scripting.md) | [Table of Contents](../README.md)
+**English** · [简体中文](../zh-CN/04-Luau-Scripting.md) · [Contents](../README.md)
 
----
+[Aliases](#aliases) · [HFSM](#hfsm) · [Scheduler](#scheduler) · [Actions](#actions) · [Formulas](#formulas) · [Allocation](#practices)
 
-## 1. Module Aliases & `--!strict`
+<a name="aliases"></a>
 
-All built-in LuauFlow modules and generated protocol codecs use `--!strict` and are imported via `.luaurc` aliases:
+## 4.1 Module Aliases & `--!strict`
+
+`@game` selects a project script root. UE maps `@game/AI/Guard` to `Scripts/AI/Guard.luau` by default. Unity resolves the same name to `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau`. The editor uses `.luaurc` for analysis. The host script source resolves modules at runtime. See [UE tools](05-UE-Integration.md#tools) and [Unity script roots](06-Unity-Integration.md#world).
 
 | Alias | Purpose |
 | --- | --- |
@@ -18,15 +20,15 @@ All built-in LuauFlow modules and generated protocol codecs use `--!strict` and 
 | [`@luauflow/det/fx`](../../Scripts/LuauFlow/det/fx.luau) | Deterministic 53-bit fixed-point math (`SCALE = 10000`) |
 | [`@luauflow/det/ordered`](../../Scripts/LuauFlow/det/ordered.luau) | Deterministic ordered table iteration |
 | [`@luauflow-gen/*`](../../Scripts/Generated) | Generated protocol codecs from [`LuauFlowBufferGen.py`](../../Tools/LuauFlowBufferGen.py) (`Core.buffer.gen`, `CoreRealtime.buffer.gen`, `CorePresentation.buffer.gen`, etc.) |
-| `@game/*` | Project modules. In Unity, `@game/AI/Guard` maps to `Assets/StreamingAssets/LuauFlow/Scripts/Game/AI/Guard.luau` |
-
-Unity resolves framework and generated modules through `LuauFlowWorld.CreateScriptSource()`. See [07 · Unity Integration](./07-Unity-Integration.md) for Player packaging. When a LookAt target is destroyed, the presentation mirror clears the reference and retries its dirty snapshot. Required payload targets still undergo strict validation.
+| `@game/*` | Project behaviour modules resolved by the host |
 
 ---
 
-## 2. HFSM (Hierarchical Finite State Machine)
+<a name="hfsm"></a>
 
-### 2.1 Defining & Registering Machines
+## 4.2 HFSM (Hierarchical Finite State Machine)
+
+### Defining & Registering Machines
 
 Define machines with `HFSM.define` and register them with `HFSM.register(LF.name("..."), machine)`:
 
@@ -57,12 +59,12 @@ local Machine = HFSM.define({
             },
             children = {
                 Idle = {
-                    on = { NoiseHeard = "Investigate" },
+                    on = { NoiseHeard = "Alive.Investigate" },
                 },
                 Investigate = {
                     enter = function(ctx) ctx.bb.alertLevel = 1 end,
                     exit = function(ctx) ctx.bb.alertLevel = 0 end,
-                    on = { AllClear = "Idle" },
+                    on = { AllClear = "Alive.Idle" },
                 },
             },
         },
@@ -77,13 +79,15 @@ local Machine = HFSM.define({
 HFSM.register(LF.name("AI.AlertUnit"), Machine)
 ```
 
-### 2.2 Posting Internal Events
+### Posting Internal Events
 
 Use `HFSM.post(ctx, "EventName", payload)` to enqueue an internal event for the current entity safely without reentrant state corruption.
 
 ---
 
-## 3. Coroutine Scheduler & Async Actions
+<a name="scheduler"></a>
+
+## 4.3 Coroutine Scheduler & Async Actions
 
 `@luauflow/scheduler` is completely decoupled from presentation and provides generic **"emit intent → await completion → cancel on exit"** orchestration:
 
@@ -98,48 +102,54 @@ Use `HFSM.post(ctx, "EventName", payload)` to enqueue an internal event for the 
 
 ### Zero-GC Custom Async Action Pattern
 
-```lua
---!strict
+This fragment uses a fixed-size [CoreRealtime](../../Protocols/CoreRealtime.buffer.yaml) message. The project interprets speed mode `1`. Define the emitter at module scope and pass only the action parameters from the state coroutine.
+
+```luau
 local Scheduler = require("@luauflow/scheduler")
 local Wire = require("@luauflow/wire")
-local MyProto = require("@luauflow-gen/MyGame.buffer.gen")
+local RT = require("@luauflow-gen/CoreRealtime.buffer.gen")
 
--- Module-level static emit function: zero per-call closure allocation
-local function emitCastSpell(ctx, token: number, spellId: number, targetId: number): boolean
-    return MyProto.write_CastSpell(Wire.out, ctx.id, token, spellId, targetId)
+local function emitMove(ctx, token, goal, radius)
+    return RT.write_MoveTo(Wire.out, ctx.id, token, goal, radius, 1)
 end
 
-local function castSpell(ctx, spellId: number, targetId: number): number
-    local result = Scheduler.runAction(ctx, emitCastSpell, nil, spellId, targetId)
+local function move(ctx, goal, radius)
+    local result = Scheduler.runAction(ctx, emitMove, emitMove, goal, radius)
     return result
 end
 ```
 
 ---
 
-## 4. Movement & Optional Presentation Mirror
+<a name="actions"></a>
 
-### 4.1 `@luauflow/actions` (Requires `CoreRealtime` or `CoreDeterminism`)
+## 4.4 Movement & Optional Presentation Mirror
+
+### `@luauflow/actions` (Requires `CoreRealtime` or `CoreDeterminism`)
 
 - `Actions.moveTo(ctx, goalVec3, acceptanceRadius, speedMode?)`: Real-time vector movement.
 - `Actions.moveToFixed(ctx, fx, fy, fz, radiusFx, speedMode?)`: Deterministic fixed-point movement.
 - `Actions.moveToEntity(ctx, targetEntityId, acceptanceRadius, speedMode?)`: Follow/chase a target entity.
 - `Actions.stopMove(ctx)`: Cancels active movement (the completion authority reports `Cancelled`).
 
-### 4.2 `@luauflow/presentation` (Optional, Requires `CorePresentation`)
+### `@luauflow/presentation` (Optional, Requires `CorePresentation`)
 
 If your project uses the default presentation protocol (e.g., animation state machines or ECS VAT rendering — AnimBP / Mass VAT in UE):
 
-- `Mirror.setFlag(ctx, Mirror.Flags.Alert, true)`: Toggle a state bitflag.
+Intern `local ATTACK = LF.name("Attack_Light")` at module load and register that name in the action catalog. When a LookAt target disappears, the mirror clears its reference and marks the snapshot dirty again. Required action targets still undergo validity checks.
+
+- `Mirror.setFlag(ctx, Mirror.Flags.Moving, true)`: Toggle a state bitflag.
 - `Mirror.setStance(ctx, stanceEnum)`: Update stance enum.
 - `Mirror.setLookAt(ctx, targetEntityId)`: Set look-at target entity.
-- `Mirror.playAction(ctx, LF.name("Attack_Light"), 1000)`: Emit a `PlayAction` intent while updating `SyncedState.ActionId` and incrementing `ActionCounter` (`1000` = 1.0x play rate).
+- `Mirror.playAction(ctx, ATTACK, 1000)`: Emit a `PlayAction` intent while updating `SyncedState.ActionId` and incrementing `ActionCounter` (`1000` = 1.0x play rate).
 
 Updates mark the entity dirty and flush once at frame end as a 16-byte POD `SetSyncedState` message. On Object ↔ ECS rebind (e.g., UE Actor ↔ Mass), the mirror baseline resets per `(EntityId, HostEpoch)` so the new host always receives an initial snapshot.
 
 ---
 
-## 5. Pure Numeric Formula Modules (Opt-In Sync Evaluation)
+<a name="formulas"></a>
+
+## 4.5 Pure Numeric Formula Modules (Opt-In Sync Evaluation)
 
 When a non-deterministic authoritative world enables synchronous numeric formula evaluation (e.g., for GAS `ULuauFlowGameplayEffectExecutionCalculation`), formula modules must return a single pure Luau function accepting numeric inputs and returning one finite `number`:
 
@@ -157,7 +167,9 @@ end
 
 ---
 
-## 6. Zero-GC & Best Practices
+<a name="practices"></a>
+
+## 4.6 Zero-GC & Best Practices
 
 To keep steady-state Luau allocations **< 1 KB/frame**:
 
@@ -166,6 +178,8 @@ To keep steady-state Luau allocations **< 1 KB/frame**:
 3. **Never share mutable default tables**: Always use a factory function for `blackboard` when it contains nested tables.
 4. **Follow determinism rules when enabled**: Under `DeterministicExecution`, avoid generalized `for..in` loops (use `ipairs` or `@luauflow/det/ordered`), `^` exponentiation, non-integer float literals, and `os.*` / `math.random` (use `LF.det.rand*` and `@luauflow/det/fx`).
 
+See the [UE guard](05-UE-Integration.md#actor), [Unity cube](06-Unity-Integration.md#object) and [numeric formula host](07-Advanced-Topics.md#numeric).
+
 ---
 
-Previous: [03 · Getting Started](./03-Getting-Started.md) | Next: [05 · Unreal Engine Integration](./05-UE-Integration.md)
+[Previous · Getting Started](03-Getting-Started.md) · [Contents](../README.md) · [Next · Unreal Engine Integration](05-UE-Integration.md)

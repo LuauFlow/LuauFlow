@@ -14,7 +14,7 @@ LuauFlow combines a **high-performance Luau ↔ C++ binary communication protoco
 
 - **Binary Buffer Protocol & Core Runtime (this repository)**: 100% engine-agnostic C++20 runtime (no exceptions, no RTTI) + flat C ABI ([`include/luauflow/c_api.h`](./include/luauflow/c_api.h)) + Luau 0.750 VM + multi-target [`*.buffer.yaml`](./Protocols) (`schema: 1`) code generator (C++ / Luau / C# `.NET Standard 2.1`) + built-in `--!strict` HFSM & coroutine scheduler + optional restricted synchronous numeric formula evaluator + deterministic lockstep subsystem.
 - **Unreal Engine Plugin Suite ([LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin))**: Modular plugins for Unreal Engine 5.8+ (`LuauFlowCore` with shared Virtual `ULuauFlowScriptBinding`, `LuauFlowActor`, `LuauFlowMass`, plus opt-in extensions `LuauFlowActorGAS` with `UAbilityTask_RunLuauScript` / `ApplyEffectToTarget` / `ULuauFlowGameplayEffectExecutionCalculation`, `LuauFlowMassStandard`, `LuauFlowMassActorBridge`) that bind scripts to Actors, Subsystems, Abilities, or Mass Entities without forcing any movement, animation, or networking stack. The plugins also target compatibility with UE 5.4–5.7.
-- **C# hosts and Unity**. [`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/07-Unity-Integration.md).
+- **C# hosts and Unity**. [`LuauFlow.Runtime`](./csharp/LuauFlow.Runtime) calls the shared native library through ABI 1. Independent Object and ECS hosts connect to GameObjects and Unity Entities through [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0). See the [C# sources](./csharp) and [Unity Integration](./UserGuide/en/06-Unity-Integration.md).
 - **Project Layer**: Defines custom game protocols (`0x8000..0xFFFF`), interprets high-level intents (movement, actions, abilities, vehicle controls, interactions) via per-entity executors, and submits immutable completion tickets back to the runtime.
 
 ---
@@ -81,41 +81,35 @@ dotnet test csharp/LuauFlow.Protocol.Tests
 
 ### 2. Pair with Unreal Engine (`LuauFlowUEPlugin`)
 
-1. Clone the [LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin) repository into `<YourUEProject>/Plugins/`.
-2. Build precompiled Luau static libraries and sync Core into `LuauFlowCore`:
-   ```powershell
-   # Development link (Windows Junction)
-   python Tools/BuildLuau.py --output "<YourUEProject>/Plugins/LuauFlowCore/Source/LuauThirdParty/Win64"
-   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore"
+Copy the selected [LuauFlowUEPlugin](https://github.com/LuauFlow/LuauFlowUEPlugin) folders into the project’s `Plugins/` directory. Run this from the Core repository with `MyGame` beside it.
 
-   # Or export a self-contained bundle (no junction dependency)
-   python Tools/SyncToUE.py --plugin "<YourUEProject>/Plugins/LuauFlowCore" --bundle
-   ```
+```powershell
+python Tools/SyncToUE.py --plugin-dir "../MyGame/Plugins/LuauFlowCore" --build-luau
+```
 
-For full step-by-step instructions, custom Buffer protocol authoring, and minimal working examples, see the [Getting Started](./UserGuide/en/03-Getting-Started.md) and [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md).
+See [protocol generation](./UserGuide/en/03-Getting-Started.md#protocols), [plugin installation and bundling](./UserGuide/en/05-UE-Integration.md#install), the [guard example](./UserGuide/en/05-UE-Integration.md#actor) and the [editor tools](./UserGuide/en/05-UE-Integration.md#tools).
 
 ---
 
 ## Install Unity packages
 
-Use the Git entries in [Unity Integration](./UserGuide/en/07-Unity-Integration.md) to install [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0). Pin all packages to `v0.2.0`. See [Runtime isolation and extensibility](./UserGuide/en/08-Runtime-Isolation-and-Extensibility.md) to run multiple worlds in one session. Keep [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.core) in all profiles and add [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.object) or [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.entities) as needed. Core supplies native libraries for Win64 and Linux x64, built-in scripts and linker rules. Project scripts start at `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`.
+Use the Git entries in [Unity Integration](./UserGuide/en/06-Unity-Integration.md) to install [LuauFlowUnity](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0). Pin all packages to `v0.2.0`. See [Runtime isolation and extensibility](./UserGuide/en/07-Advanced-Topics.md#isolation) to run multiple worlds in one session. Keep [Core](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.core) in all profiles and add [Object](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.object) or [Entities](https://github.com/LuauFlow/LuauFlowUnity/tree/v0.2.0/Packages/com.luauflow.entities) as needed. Core supplies native libraries for Win64 and Linux x64, built-in scripts and linker rules. Project scripts start at `Assets/StreamingAssets/LuauFlow/Scripts/Game/main.luau`.
 
 Unity 6000.3.18f1 is the primary Editor. Core and Object also run on 2022.3.14f1. By default UPM resolves the Entities dependency. To reproduce the ECS test baseline, pin `com.unity.entities` to 1.3.14 in the project manifest. Its Editor minimum is 2022.3.20f1. For a standalone source build, run [`python Tools/RunHostTests.py`](./Tools/RunHostTests.py) from a native developer shell.
 
 ## User Guide
 
-Browse the **[User Guide Index](./UserGuide/README.md)** or jump directly to a chapter:
+Choose a language in the [User Guide](./UserGuide/README.md) or go straight to a chapter below.
 
 | # | Chapter | Topics |
 | --- | --- | --- |
-| 01 | [Overview](./UserGuide/en/01-Overview.md) | Core concepts, design philosophy, capability summary, and use cases |
-| 02 | [Architecture](./UserGuide/en/02-Architecture.md) | Three-layer boundary, module dependency rules, single-frame flow, threading & lifecycle |
-| 03 | [Getting Started](./UserGuide/en/03-Getting-Started.md) | Building Core, UE plugin setup, custom Buffer protocols & codegen, minimal Guard patrol setup |
-| 04 | [Luau Scripting](./UserGuide/en/04-Luau-Scripting.md) | HFSM, Coroutine Scheduler, Actions, Presentation Mirror, zero-GC practices |
-| 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | `LuauFlowCore`, Virtual `ScriptBinding`, `LuauFlowActor`, GAS (`AbilityTask` / `ApplyEffectToTarget` / `ExecutionCalculation`), `LuauFlowMass`, Actor↔Mass Rebind |
-| 06 | [Advanced Topics](./UserGuide/en/06-Advanced-Topics.md) | C/C++ embedding, numeric evaluation, watchdog budgets and load timings, networking & lockstep replay, Editor tooling & mixed `.luauc` packaging |
-| 07 | [Unity Integration](./UserGuide/en/07-Unity-Integration.md) | Git UPM installation, Object and ECS examples, mixed hosts, AOT, statistics and lockstep |
-| 08 | [Runtime isolation and extensibility](./UserGuide/en/08-Runtime-Isolation-and-Extensibility.md) | Multiple instances, module access, authorization, resource limits and recovery |
+| 01 | [Overview](./UserGuide/en/01-Overview.md) | Reading paths, use cases and glossary |
+| 02 | [Architecture](./UserGuide/en/02-Architecture.md) | Layers, per-runtime VMs, frame drivers and host ownership |
+| 03 | [Getting Started](./UserGuide/en/03-Getting-Started.md) | Prerequisites, standalone Core build, Buffer generation and schema checks |
+| 04 | [Luau Scripting](./UserGuide/en/04-Luau-Scripting.md) | HFSM, scheduling, actions, presentation, numeric formulas and zero GC |
+| 05 | [Unreal Engine Integration](./UserGuide/en/05-UE-Integration.md) | Plugins, Actor guard, Virtual, GAS, Mass, rebinding, editor tools and cooking |
+| 06 | [Unity Integration](./UserGuide/en/06-Unity-Integration.md) | Git UPM v0.2.0, Object, Entities, mixed hosts, tools and IL2CPP |
+| 07 | [Advanced Topics](./UserGuide/en/07-Advanced-Topics.md) | C++ and C ABI, watchdog, isolation, policies, quotas, recovery and deterministic replay |
 
 ---
 
