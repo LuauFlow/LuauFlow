@@ -21,6 +21,9 @@ type Reader = {
     meta: Shape.Meta,
     read: Read,
     payload: Payload,
+    event: boolean,
+    generated: boolean,
+    fieldCount: number,
     handlerSlot: Entity.WireSlot?,
 }
 type Readers = { [number]: Reader }
@@ -76,6 +79,10 @@ function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
         end
         readers[message.id] = { name = name, nameId = nameId, meta = meta,
             read = readerFor(registry.modules[message.moduleName], name), payload = {},
+            event = message.id ~= Core.Id.EntitySpawned and message.id ~= Core.Id.EntityDespawned
+                and message.id ~= Core.Id.HostMigrated and message.id ~= Core.Id.ActionDone,
+            generated = not Wire.deterministic and rawequal(registry.modules[message.moduleName], Core),
+            fieldCount = #meta.Fields,
             handlerSlot = if nested then { values = {} } else nil }
     end
 end
@@ -88,6 +95,7 @@ local function prepareReaders(registry: Schema.Registry, protocols: { [string]: 
             local reader = table.clone(readers[message.id])
             reader.meta = protocol.Meta[message.id]
             reader.read = readerFor(protocol, message.name)
+            reader.generated = false
             nextReaders[message.id] = reader
         end
     end
@@ -183,29 +191,25 @@ end
 
 local runBatch = HFSM.bindBatchDriver(readRow, Wire.out)
 
-local function tryBatch(inbound: buffer, cursor: number, remaining: number, id: number, target: number, reader: Reader): number
-    if id == Core.Id.EntitySpawned or id == Core.Id.EntityDespawned or id == Core.Id.ActionDone or
-        id == Core.Id.HostMigrated or terminalFallbacks.byId[id] then return 0 end
-    local ctx = Entity.find(target)
-    if not ctx or ctx._faulted or ctx._dead or ctx._despawning or ctx.machine.onDespawn then return 0 end
-    local node = ctx.active[#ctx.active]
-    local handler = if node and node.batches then node.batches[reader.name] else nil
-    if not handler or not node.resolved or type(node.resolved[reader.name]) ~= "function" then return 0 end
-    local wait = rawget(ctx, "_wait")
+local resetFlat = if Host.bindings then Host.bindings.native.resetFlatPayload else nil
+local function canGroup(ctx: Context): boolean
+    local machine = rawget(ctx, "machine")
+    if rawget(ctx, "_dead") or rawget(ctx, "_despawning") or type(machine) ~= "table"
+        or rawget(machine, "onDespawn") then return false end
     local terminal = rawget(ctx, "_pendingTerminal")
     local action = rawget(ctx, "_pendingAction")
-    if (wait and wait.state == "Event") or (terminal and (terminal.fallback or terminal.writer or terminal.delivered))
-        or (action and action.onDone) or type(rawget(ctx, "_resumeKind")) == "function" then return 0 end
-
-    return runBatch(inbound, cursor, remaining, ctx, handler, ctx.hostEpoch, id, target)
+    return not ((terminal and (type(terminal) ~= "table" or rawget(terminal, "fallback")
+            or rawget(terminal, "writer") or rawget(terminal, "delivered")))
+        or (action and (type(action) ~= "table" or rawget(action, "onDone")))
+        or type(rawget(ctx, "_resumeKind")) == "function")
 end
 
 function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
+    HFSM.assertOutsideBatch()
     local cursor = Wire.FrameSize
-    local batches = count > 1 and runBatch and HFSM.batchesEnabled()
     local remaining = count
+    local entities = Entity.live()
     while remaining > 0 do
-        -- Schema.assertFrame has checked every boundary before the first handler.
         local id = buffer.readu16(inbound, cursor)
         local size = buffer.readu16(inbound, cursor + 2)
         local target = buffer.readu32(inbound, cursor + 4) + buffer.readu16(inbound, cursor + 8) * 4294967296
@@ -213,19 +217,55 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
         assert(offset <= stop and size <= stop - offset, "Truncated inbound payload")
         local reader = readers[id]
         assert(reader, "No reader for inbound message")
-        if batches and remaining > 1 then
-            local consumed = tryBatch(inbound, cursor, remaining, id, target, reader)
-            if consumed > 0 then
-                cursor += consumed * (Wire.MessageSize + size)
-                remaining -= consumed
-                continue
+        local ctx = if id == Core.Id.EntitySpawned then nil else entities[target]
+        local fallback = terminalFallbacks.byId[id]
+        local direct: Entity.EventHandler? = nil
+        if reader.event and not fallback and ctx and not rawget(ctx, "_faulted") then
+            -- The leaf and wait can both change as a result of the previous row.
+            local active = rawget(ctx, "active")
+            local leaf = if type(active) == "table" and getmetatable(active :: any) == nil then active[#active] else nil
+            local events = if type(leaf) == "table" then rawget(leaf, "events") else nil
+            if type(events) == "table" then
+                local plan = rawget(events, reader.name) :: Entity.EventPlan?
+                local wait = rawget(ctx, "_wait")
+                if not wait or (type(wait) == "table" and rawget(wait, "state") ~= "Event") then
+                    if not plan and reader.generated then
+                        -- No callback can change the consumer within this contiguous run.
+                        -- Compare the complete header, including the high host bits.
+                        local key = buffer.readu32(inbound, cursor)
+                        local lo = buffer.readu32(inbound, cursor + 4)
+                        local hi = buffer.readu32(inbound, cursor + 8)
+                        local stride = Wire.MessageSize + size
+                        repeat
+                            cursor += stride
+                            remaining -= 1
+                        until remaining == 0 or cursor + stride > stop or buffer.readu32(inbound, cursor) ~= key
+                            or buffer.readu32(inbound, cursor + 4) ~= lo or buffer.readu32(inbound, cursor + 8) ~= hi
+                        continue
+                    end
+                    if type(plan) == "table" and table.isfrozen(plan) and getmetatable(plan :: any) == nil then
+                        if plan.batch and runBatch and remaining > 1 and canGroup(ctx) then
+                            local n = runBatch(inbound, cursor, remaining, ctx, plan.batch, ctx.hostEpoch, id, target)
+                            if n > 0 then
+                                cursor += n * (Wire.MessageSize + size)
+                                remaining -= n
+                                continue
+                            end
+                        end
+                        if reader.generated and not reader.handlerSlot and type(plan.handler) == "function" then
+                            direct = plan.handler
+                        end
+                    end
+                end
             end
         end
         remaining -= 1
-        -- Flat messages reuse a cleared root. Nested decoder tables stay private.
         local payload = reader.payload
         if not reader.handlerSlot then
-            if table.isfrozen(payload) or getmetatable(payload :: any) ~= nil then
+            if resetFlat then
+                payload = resetFlat(payload, reader.fieldCount)
+                reader.payload = payload
+            elseif table.isfrozen(payload) or getmetatable(payload :: any) ~= nil or #(payload :: any) > 64 then
                 payload = {}
                 reader.payload = payload
             else
@@ -233,31 +273,32 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
             end
         end
         assert(reader.read(inbound, offset, size, payload, true), "Invalid inbound payload")
-        if id == Core.Id.EntitySpawned then
+        if direct and ctx then
+            local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
+            local ok, value = (pcall :: any)(direct, ctx, payload)
+            if ok and value then
+                ok, value = Debug.protect(HFSM.transition, ctx, value, eventId)
+            end
+            if not ok then HFSM.fault(ctx, value) end
+        elseif id == Core.Id.EntitySpawned then
             spawn(target, buffer.readu8(inbound, cursor + 11), payload)
-        else
-            local ctx = Entity.find(target)
-            if ctx then
-                if id == Core.Id.EntityDespawned then
-                    HFSM.despawn(ctx)
-                else
-                    local fallback = terminalFallbacks.byId[id]
-                    if fallback then
-                        Entity.setTerminalFallback(ctx, fallback.writer, fallback.result)
+        elseif ctx then
+            if id == Core.Id.EntityDespawned then
+                HFSM.despawn(ctx)
+            else
+                if fallback then Entity.setTerminalFallback(ctx, fallback.writer, fallback.result) end
+                local ok, message = true, nil :: any
+                if id == Core.Id.HostMigrated then
+                    ok, message = Debug.protect(migrate, ctx, reader, payload)
+                elseif not rawget(ctx, "_faulted") then
+                    if id == Core.Id.ActionDone then
+                        ok, message = (pcall :: any)(Scheduler.actionDone, ctx, payload.Token, payload.HostEpoch, payload.Result)
+                    else
+                        local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
+                        ok, message = Debug.protect(HFSM.dispatch, ctx, reader.name, payload, eventId, nil, reader.meta, nil, reader.handlerSlot)
                     end
-                    local ok, message = true, nil :: any
-                    if id == Core.Id.HostMigrated then
-                        ok, message = Debug.protect(migrate, ctx, reader, payload)
-                    elseif not rawget(ctx, "_faulted") then
-                        if id == Core.Id.ActionDone then
-                            ok, message = (pcall :: any)(Scheduler.actionDone, ctx, payload.Token, payload.HostEpoch, payload.Result)
-                        else
-                            local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
-                            ok, message = Debug.protect(HFSM.dispatch, ctx, reader.name, payload, eventId, nil, reader.meta, nil, reader.handlerSlot)
-                        end
-                    end
-                    if not ok then HFSM.fault(ctx, message) end
                 end
+                if not ok then HFSM.fault(ctx, message) end
             end
         end
         cursor = offset + size

@@ -52,9 +52,11 @@ function Schema.registered(name: string): Protocol?
 end
 
 local exported: { [string]: Protocol }? = nil
+local currentCore = Core
 
 function Schema.activate(registry: Registry?)
     active = registry
+    currentCore = if registry then registry.modules.Core :: any else Core
     exported = nil
 end
 
@@ -70,7 +72,7 @@ function Schema.protocol(name: string): Protocol?
 end
 
 function Schema.core(): typeof(Core)
-    return if active then (active.modules.Core :: any) else Core
+    return currentCore
 end
 
 function Schema.prepareReload(protocols: { Protocol }): { [string]: Protocol }
@@ -81,6 +83,9 @@ function Schema.prepareReload(protocols: { Protocol }): { [string]: Protocol }
         if current then
             assert(not byName[name] and current.SchemaHashLo == protocol.SchemaHashLo
                 and current.SchemaHashHi == protocol.SchemaHashHi, "Invalid protocol reload")
+            if name == "Core" then
+                assert(type(rawget(protocol :: any, "write_EmitSignal")) == "function", "Missing outbound writer: EmitSignal")
+            end
             byName[name] = protocol
         end
     end
@@ -94,6 +99,7 @@ function Schema.commitReload(protocols: { Protocol })
         local name = protocol.Module
         if registry and registry.modules[name] then
             registry.modules[name] = protocol
+            if name == "Core" then currentCore = protocol :: any end
             for _, entry in ipairs(registry.inbound) do
                 if entry.moduleName == name then registry.meta[entry.id] = protocol.Meta[entry.id] end
             end

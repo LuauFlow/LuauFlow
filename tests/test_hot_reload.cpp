@@ -236,6 +236,13 @@ end
     REQUIRE(world.Vm.HotReload(changed, result) == HotReloadStatus::Ok);
     expectBindings(117, 3);
 
+    auto& candidate = world.Vfs.Scripts.at(std::string(core));
+    const auto original = candidate;
+    amend(core, "M.write_EmitSignal = nil\nsetmetatable(M, {__index=function() error('missing writer') end})\n");
+    REQUIRE(world.Vm.HotReload(changed, result) == HotReloadStatus::Failed);
+    REQUIRE(result.ReloadedModules.empty());
+    expectBindings(117, 3);
+    candidate = original;
     amend(core, "M.read_Signal = nil\n");
     amend(realtime, "M.write_MoveTo = function() error('uncommitted writer') end\n");
     REQUIRE(world.Vm.HotReload(changed, result) == HotReloadStatus::Failed);

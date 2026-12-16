@@ -332,6 +332,79 @@ return {stepLoop=run,schemaHashes=boot.schemaHashes}
     w.Step();
 }
 
+void EventConsumerSelection()
+{
+    World isolated;
+    isolated.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local function onSignal(ctx, p)
+    if p.Param == 1 then
+        setmetatable(ctx.active, {__len = function() error("poisoned active path") end})
+    else
+        assert(LF.emitSignal(ctx, p.Name, p.Param))
+    end
+end
+HFSM.register(LF.name("Poison"), HFSM.define({name="Poison", initial="A", states={A={on={Signal=onSignal}}}}))
+)lua");
+    isolated.Boot();
+    const auto bad = isolated.Spawn("Poison");
+    const auto good = isolated.Spawn("Poison");
+    isolated.Step();
+    isolated.Signal(bad, "Poison", 1);
+    isolated.Signal(bad, "Poison", 2);
+    isolated.Signal(good, "Poison", 3);
+    isolated.Begin(1);
+    REQUIRE(Payload<Core::EmitSignal>(FrameReader(isolated.Vm.GetOutboundView()).Next()).Param == 3);
+    isolated.Vm.EndStep();
+
+    World w;
+    w.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Scheduler = require("@luauflow/scheduler")
+local name = LF.name("Pick")
+local old, calls = nil, 0
+local function receive(ctx, p)
+    calls += 1
+    assert(not old or not rawequal(old,p))
+    assert(p.Name == name and p[1] == nil and not p.extra)
+    if p.Param == 1 then
+        for i=1,4096 do p[i]=i end
+    elseif p.Param == 2 then
+        setmetatable(p,{__metatable=false})
+    elseif p.Param == 3 then
+        table.freeze(p)
+    else
+        assert(calls == 4 and LF.emitSignal(ctx,name,p.Param))
+        return "Quiet"
+    end
+    old=p
+end
+local function consume(ctx)
+    local p=Scheduler.waitEvent(ctx,name)
+    assert(p.Param==44 and LF.emitSignal(ctx,name,p.Param))
+end
+HFSM.register(LF.name("PickMachine"), HFSM.define({
+    name="PickMachine",initial="A",stateNames={"A","Quiet"},
+    states={A={on={Signal=receive},eventNames={"Signal"}},Quiet={run=consume}}
+}))
+LF.name("Other")
+)lua");
+    w.Boot();
+    auto target = w.Spawn("PickMachine");
+    w.Step();
+    for (int i=1; i<=4; ++i)
+        w.Signal(target, "Pick", i);
+    w.Step(1);
+    w.Signal(target, "Other", 0);
+    w.Signal(target, "Pick", 44);
+    w.Signal(target, "Pick", 45);
+    w.Begin(1);
+    REQUIRE(Payload<Core::EmitSignal>(FrameReader(w.Vm.GetOutboundView()).Next()).Param == 44);
+    w.Vm.EndStep();
+}
+
 void BufferRoundtrip10K()
 {
     using Clock = std::chrono::steady_clock;
@@ -1200,6 +1273,7 @@ int main(int argc, char** argv)
         {"Core.CAbiSmoke", CAbiSmoke},
         {"Core.OomProtectedBoundary", OomProtectedBoundary},
         {"Core.NativeFramePreflight", NativeFramePreflight},
+        {"Core.EventConsumerSelection", EventConsumerSelection},
         {"Core.BufferRoundtrip10K", BufferRoundtrip10K},
         {"Core.BufferBatchView10K", BufferBatchView10K},
         {"Core.BufferBatchForward10K", BufferBatchForward10K},

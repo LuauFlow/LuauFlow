@@ -33,6 +33,10 @@ export type Batch = {
     forward: (Batch, number) -> boolean,
 }
 export type BatchHandler = (EntityContext, Batch) -> string?
+export type EventPlan = {
+    handler: string | EventHandler,
+    batch: BatchHandler?,
+}
 export type StateNode = {
     nameId: number,
     path: string,
@@ -43,8 +47,7 @@ export type StateNode = {
     exit: ((EntityContext) -> ())?,
     run: ((EntityContext) -> string?)?,
     on: { [string]: string | EventHandler }?,
-    resolved: { [string]: string | EventHandler }?,
-    batches: { [string]: BatchHandler }?,
+    events: { [string]: EventPlan }?,
 }
 export type Machine = {
     name: string,

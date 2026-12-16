@@ -46,6 +46,27 @@ const char* ErrorText(lua_State* state)
 constexpr char ModuleMemoryLimit[] = "LuauFlow VM memory limit exceeded loading a module";
 
 // Only the predicate escapes the VM. Never expose table traversal order.
+// Reader scratch can be modified by ordinary handlers. Discard inflated storage
+// before clearing it a second time. rawiter visits the array and hash part without
+// running user metamethods. The caller supplies the number of generated fields.
+int ResetFlatPayload(lua_State* state)
+{
+    luaL_checktype(state, 1, LUA_TTABLE);
+    const int fields = luaL_checkinteger(state, 2);
+    if (fields < 0 || fields > 65535)
+        luaL_error(state, "Invalid payload field count");
+    const int limit = (std::max)(64, fields * 4);
+    if (lua_getreadonly(state, 1) || lua_getmetatable(state, 1) ||
+        lua_objlen(state, 1) > limit || lua_rawiter(state, 1, limit) >= 0)
+        lua_createtable(state, 0, fields);
+    else
+    {
+        lua_cleartable(state, 1);
+        lua_pushvalue(state, 1);
+    }
+    return 1;
+}
+
 int IsDenseArray(lua_State* state)
 {
     luaL_checktype(state, 1, LUA_TTABLE);
@@ -1806,6 +1827,8 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
     install(BuiltinFnGroup::Native);
     if (!runtime.m_Config.DeterministicExecution)
     {
+        lua_pushcfunction(state, ResetFlatPayload, "resetFlatPayload");
+        lua_setfield(state, -2, "resetFlatPayload");
         lua_pushcfunction(state, PreflightInbound, "preflightInbound");
         lua_setfield(state, -2, "preflightInbound");
         lua_pushcfunction(state, BindBatchDriver, "bindBatchDriver");

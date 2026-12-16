@@ -325,6 +325,7 @@ if(BUILD_TESTING)
         Core.CAbiSmoke
         Core.OomProtectedBoundary
         Core.NativeFramePreflight
+        Core.EventConsumerSelection
         Core.BufferRoundtrip10K
         Core.BufferBatchView10K
         Core.BufferBatchForward10K
