@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
+#include <memory>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -65,6 +66,7 @@ struct Sample
 {
     U64 Stamp, Wall, CpuDelta, Submit, Begin, VerifyEnd, GC, VM, Alloc;
     int StartCore, EndCore;
+    U64 PeakVM; // runtime high-water mark including Boot and warmup
 };
 
 void Mark(std::string& source, const std::string& line, int slot)
@@ -278,7 +280,8 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
     std::puts("frame,stamp,wall,cpu,submit,begin,verifyEnd,gc,vm,allocated,core0,core1,staging,seal,resume,validate,tickets,"
         "preflight,dispatch,timer,scheduler,hfsm,post,decode,write,interrupts,safepoints,clocks,steps,assists,cycles,heap,freed,"
         "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep,gcBudgetKB,"
-        "gcStart,gcEnd,gcCpu,gcTid,gcCore0,gcCore1,heapBeforeGC");
+        "gcStart,gcEnd,gcCpu,gcTid,gcCore0,gcCore1,heapBeforeGC,gcWorkKB,gcSegments,gcReason,"
+        "gcNewBytes,gcLiveHeap,gcDebtBytes,gcCycleFrames,gcGrowingCycles,peakVM");
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const auto& s = rows[i];
@@ -305,15 +308,80 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
         emit(t.GCStart.ThreadId);
         std::printf(",%d,%d", t.GCStart.Processor, t.GCEnd.Processor);
         emit(t.HeapBeforeGC);
+        emit(t.GCWorkKB);
+        emit(t.GCSegments);
+        emit(static_cast<unsigned>(t.GCSchedule));
+        emit(t.GCNewBytes);
+        emit(t.GCLiveHeap);
+        emit(t.GCDebtBytes);
+        emit(t.GCCycleFrames);
+        emit(t.GCGrowingCycles);
+        emit(s.PeakVM);
         std::puts("");
     }
+}
+
+// Four live worlds with interleaved Steps, separate frame samples and per-world gates.
+void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
+{
+    struct Instance
+    {
+        std::vector<RuntimeFrameTrace> Frames;
+        std::vector<Sample> Samples;
+        RuntimeTraceRing Trace{};
+        World W;
+    };
+    auto instances = std::make_unique<Instance[]>(4);
+    const unsigned chunks[] = {0,1024,8192,65536};
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        auto& instance = instances[i];
+        auto& w = instance.W;
+        w.Vfs.Scripts = source.Vfs.Scripts;
+        w.SetEntry(i ? Fixture("pressure",chunks[i],n+warm,0,0) : "");
+        w.Config.PerformanceConfig = source.Config.PerformanceConfig;
+        w.Config.EnableNativeCodegen = source.Config.EnableNativeCodegen;
+        w.Config.WatchdogMs = source.Config.WatchdogMs;
+        instance.Samples.resize(n);
+        if (detail)
+        {
+            instance.Frames.resize(n);
+            instance.Trace = {instance.Frames.data(), n, 0, StampGC};
+            w.Config.Trace = &instance.Trace;
+            Instrument(w);
+        }
+        w.Boot();
+        w.Step();
+    }
+    for (unsigned frame=0; frame<n+warm; ++frame)
+    {
+        for (unsigned i=0; i<4; ++i)
+        {
+            auto& w = instances[i].W;
+            const auto& stats = w.Vm.GetStats();
+            const auto lastAlloc = stats.AllocatedBytes, lastGC = stats.GCNanoseconds;
+            const int core = Processor();
+            const auto cpu = Cpu();
+            const auto start = Clock::now();
+            REQUIRE(w.Vm.Step(w.LogicDt,++w.Frame).Status == StepStatus::Ok);
+            const auto finish = Clock::now();
+            const auto spent = Cpu() - cpu;
+            const int to = Processor();
+            REQUIRE(w.Vm.GetState() == RuntimeState::Running && !stats.AllocationFailures);
+            if (frame >= warm)
+                instances[i].Samples[frame-warm] = {Ns({},start),Ns(start,finish),spent,0,0,Ns(start,finish),
+                    stats.GCNanoseconds-lastGC,stats.VMBytes,stats.AllocatedBytes-lastAlloc,core,to,stats.PeakVMBytes};
+        }
+    }
+    for (unsigned i=0; i<4; ++i)
+        Print(instances[i].Samples, instances[i].Trace, warm);
 }
 }
 
 int main(int argc, char** argv)
 {
     using namespace acceptance;
-    REQUIRE(argc == 12 || argc == 13);
+    REQUIRE(argc == 12 || argc == 13 || argc == 14);
     const std::string_view mode(argv[1]);
     auto arg = [argv](int index) { return static_cast<unsigned>(std::strtoul(argv[index], nullptr, 10)); };
     const auto count = arg(2), entities = arg(3), warm = arg(4), n = arg(5);
@@ -323,7 +391,7 @@ int main(int argc, char** argv)
     std::vector<RuntimeFrameTrace> buffer(detail ? n : 0);
     RuntimeTraceRing trace{buffer.data(), buffer.size()};
     World w;
-    if (argc == 13)
+    if (argc >= 13)
     {
         REQUIRE(std::filesystem::is_directory(argv[12]));
         // A saved executable must use the matching framework revision.
@@ -342,7 +410,7 @@ int main(int argc, char** argv)
         script.insert(script.find("return table.freeze(M)"),
             "local original = M.write_EmitSignal\nM.write_EmitSignal = function(...) return original(...) end\n");
     }
-    if (detail)
+    if (detail && mode != "multi")
     {
         trace.SampleGC = StampGC;
         w.Config.Trace = &trace;
@@ -363,11 +431,23 @@ int main(int argc, char** argv)
     if (arg(10)) w.Config.PerformanceConfig.WatchdogClockInterval = arg(10);
     REQUIRE(arg(11) <= 1);
     if (arg(11)) w.Config.PerformanceConfig.GarbageCollection = GCMode::Fixed;
+    if (argc == 14)
+    {
+        REQUIRE(mode == "pressure" || mode == "burst");
+        w.Config.GCStepBudgetKB = arg(13);
+    }
     if (mode.starts_with("row-")) w.Config.GCStepBudgetKB = 0;
-    w.Boot();
+    const bool multi = mode == "multi";
+    if (!multi) w.Boot();
     std::fprintf(stderr, "LF_PERF %s %u %u %u %u %u %u\n", argv[1], unsigned(w.Config.EnableNativeCodegen),
         w.Config.WatchdogMs, w.Config.PerformanceConfig.WatchdogClockInterval,
         unsigned(w.Config.PerformanceConfig.GarbageCollection == GCMode::Fixed), w.Config.GCStepBudgetKB, unsigned(detail));
+    if (multi)
+    {
+        REQUIRE(!count && !entities && !w.Config.EnableNativeCodegen);
+        MultiPressure(w, warm, n, detail);
+        return 0;
+    }
     if (w.Config.EnableNativeCodegen)
     {
         // Generated Wire modules opt into CodeGen. Reject silent interpreter fallback
@@ -445,12 +525,12 @@ int main(int argc, char** argv)
         const auto finish = Clock::now();
         const auto spent = Cpu() - cpu;
         const int to = Processor();
-        REQUIRE(w.Vm.GetState() == RuntimeState::Running);
+        REQUIRE(w.Vm.GetState() == RuntimeState::Running && !w.Vm.GetStats().AllocationFailures);
         if (frame >= warm)
         {
             const auto& stats = w.Vm.GetStats();
             rows[frame-warm] = {Ns({}, start),Ns(start,finish),spent,Ns(start,sent),Ns(sent,begun),Ns(begun,finish),
-                stats.GCNanoseconds-lastGC,stats.VMBytes,stats.AllocatedBytes-lastAlloc,core,to};
+                stats.GCNanoseconds-lastGC,stats.VMBytes,stats.AllocatedBytes-lastAlloc,core,to,stats.PeakVMBytes};
             lastGC = stats.GCNanoseconds;
             lastAlloc = stats.AllocatedBytes;
             if (mode == "pace" || mode == "pacealloc")

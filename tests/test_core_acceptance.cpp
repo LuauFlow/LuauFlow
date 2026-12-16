@@ -1307,6 +1307,13 @@ int main(int argc, char** argv)
         {"Core.ModuleLoadTiming", ModuleLoadTiming},
         {"Core.TimerOrdering", TimerOrdering},
         {"Core.AdaptiveGC", AdaptiveGC},
+        {"Core.GCAdaptiveLowPressure", GCAdaptiveLowPressure},
+        {"Core.GCAdaptiveSustainedAllocation", GCAdaptiveSustainedAllocation},
+        {"Core.GCAdaptiveBurstRecovery", GCAdaptiveBurstRecovery},
+        {"Core.GCAdaptiveMemoryLimit", GCAdaptiveMemoryLimit},
+        {"Core.GCAdaptiveMultiRuntime", GCAdaptiveMultiRuntime},
+        {"Core.GCAdaptiveLifecycle", GCAdaptiveLifecycle},
+        {"Core.GCFixedDeterministicCompatibility", GCFixedDeterministicCompatibility},
         {"Core.Soak10MinGC", Soak10MinGC},
     };
     if (argc == 2)

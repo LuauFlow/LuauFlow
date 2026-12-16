@@ -22,6 +22,7 @@ CASES = {
     "Perf.EmptyStep": [("empty", 0, 0), ("sleep", 0, 100), ("sleep", 0, 2000)],
     "Perf.GCPressure": [("pressure", 0, 0, k) for k in (1024, 8192, 65536)] +
                        [("burst", 0, 0, 65536), ("active", 0, 2000)],
+    "Perf.GCMulti": [("multi", 0, 0)],
     "Perf.GCLatency": [("sleep", 0, 100)],
     "Perf.Paced": [("pace", 0, 100), ("pacealloc", 0, 0, 1024)],
     "Perf.RowExecutionCosts": [("row-" + op, 0, 0) for op in
@@ -104,6 +105,23 @@ def summarize(path, case, frames, diagnostic):
     return dict(case=case, csv=path.name, diagnostic=diagnostic, data=data, failures=failures, historical=historical)
 
 
+def split_worlds(path, frames):
+    """Archive the original interleaved run. Require exactly four complete world traces."""
+    with path.open(encoding="utf8") as stream:
+        for index, chunk in enumerate((0, 1024, 8192, 65536)):
+            world = path.with_name(path.stem + f"-world{index}-{chunk}.csv")
+            with world.open("x", encoding="utf8") as target:
+                header = stream.readline()
+                if not header.startswith("frame,"):
+                    raise ValueError(f"Missing CSV header for world {index}")
+                target.write(header)
+                for _ in range(frames):
+                    target.write(stream.readline())
+            yield world, (("pressure", 0, 0, chunk) if chunk else ("empty", 0, 0))
+        if stream.readline():
+            raise ValueError("Unexpected world data")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("suite", choices=CASES)
@@ -119,13 +137,19 @@ def main():
     p.add_argument("--fixed", action="store_true", help="force fixed GC on candidate")
     p.add_argument("--reference-gc", choices=("same", "adaptive", "fixed"), default="same")
     p.add_argument("--interval", type=int, choices=(1, 8, 16, 32, 64), default=1)
+    p.add_argument("--gc-kb", type=int, help="explicit GC ceiling for a pressure or burst experiment")
     p.add_argument("--mode", help="restrict to one fixture")
     args = p.parse_args()
     if args.rounds < 1 or not 0 <= args.watchdog <= 0xffffffff:
         p.error("Invalid rounds or watchdog")
     cases = [c for c in CASES[args.suite] if not args.mode or c[0] == args.mode]
+    if args.gc_kb is not None and (args.mode not in ("pressure", "burst") or args.reference or
+                                   not 1 <= args.gc_kb <= 2097151):
+        p.error("--gc-kb requires a single-build pressure or burst run and a positive supported budget")
     if args.reference_mode and (not args.reference or args.mode != "map"):
         p.error("--reference-mode requires --reference and --mode map")
+    if args.suite == "Perf.GCMulti" and args.native:
+        p.error("The GC isolation fixture runs in the interpreter")
     if args.suite == "Perf.GCAttribution":
         args.detail = True
     if args.reference and not (args.reference / "Scripts/LuauFlow/step.luau").is_file():
@@ -153,7 +177,13 @@ def main():
                 path = args.out / ("-".join(map(str, [args.suite, *scenario, label, k])) + ".csv")
                 program = [directory / EXE, mode, count, entities, warm, n, int(args.native), config["watchdogMs"],
                            chunk[0] if chunk else 0, int(args.detail), args.interval, int(fixed)]
-                if label == "baseline" or (directory / "Scripts").is_dir(): program.append(directory / "Scripts")
+                if label == "baseline" or (directory / "Scripts").is_dir():
+                    program.append(directory / "Scripts")
+                if args.gc_kb is not None:
+                    config["budgetKB"] = args.gc_kb
+                    if len(program) == 12:
+                        program.append(ROOT / "Scripts")
+                    program.append(args.gc_kb)
                 command = list(map(str, program))
                 with path.open("x", encoding="utf8") as stream:
                     result = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, check=False)
@@ -169,6 +199,15 @@ def main():
                     record["failures"] = ["execution" if result.returncode else "configuration"]
                     record["returncode"] = result.returncode or 1
                     print(path.stem, record["failures"], expected, result.stderr, file=sys.stderr)
+                elif mode == "multi":
+                    for world, workload in split_worlds(path, n):
+                        report = dict(record, workload=workload)
+                        report.update(summarize(world, workload, n, args.detail))
+                        world.with_suffix(".json").write_text(json.dumps(report, indent=2), encoding="utf8")
+                        print(world.stem, report["data"]["gc"], report["failures"], flush=True)
+                        if label == "current" and report["failures"]:
+                            failures.append(report)
+                    continue
                 else:
                     record.update(summarize(path, scenario, n, args.detail))
                     print(path.stem, "wall", record["data"]["wall"], "GC", record["data"]["gc"],

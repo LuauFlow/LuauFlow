@@ -2852,35 +2852,69 @@ std::uint32_t Runtime::SelectGCBudget()
 {
     constexpr auto maxBudget = static_cast<std::uint32_t>((std::numeric_limits<int>::max)() / 1024);
     const auto cap = (std::min)(m_Config.GCStepBudgetKB, maxBudget);
+    auto& p = m_GCPressure;
+    p.Reason = GCReason::Fixed;
     if (!cap || m_Config.DeterministicExecution || m_Config.PerformanceConfig.GarbageCollection == GCMode::Fixed)
         return cap;
 
-    auto& pressure = m_GCPressure;
     const std::uint64_t heap = lua_totalbytes(m_Lua, -1);
-    const auto growth = heap > pressure.Heap ? heap - pressure.Heap : 0;
-    const auto allocated = m_Stats.AllocatedBytes - pressure.Allocated;
-    pressure.Allocated = m_Stats.AllocatedBytes;
-    pressure.Heap = heap;
-    if (!growth)
-        pressure.GrowthFrames = 0;
-    else if (pressure.GrowthFrames < 4)
-        ++pressure.GrowthFrames;
+    const auto growth = heap > p.Heap ? heap - p.Heap : 0;
+    const auto allocated = m_Stats.AllocatedBytes - p.Allocated;
+    // A page allocation and logical heap growth can account for the same object.
+    const auto fresh = (std::max)(allocated, growth);
     const std::uint64_t limit = std::uint64_t{m_Config.MaxVMMemoryMB} * 1024 * 1024;
-    const bool high = m_Stats.VMBytes >= limit - limit / 5 || pressure.GrowthFrames >= 4;
-    if (high || allocated || growth)
+    const bool emergency = limit && m_Stats.VMBytes >= limit - limit / 5;
+    const bool paused = lua_gc(m_Lua, LUA_GCISPAUSED, 0) != 0;
+    if (paused && p.CycleFrames) FinishGCCycle(heap); // automatic collection completed during resume
+    if (m_TraceFrame) m_TraceFrame->GCNewBytes = fresh;
+    if (!fresh && !emergency && !p.Debt)
     {
-        pressure.IdleFrames = 0;
-        if (high) return cap;
-        // Allocator pages and logical bytes can describe the same allocation.
-        const auto bytes = (std::max)(allocated, growth);
-        const auto kb = (std::max)(std::uint64_t{8}, 1 + (bytes - 1) / 1024);
-        return kb >= cap ? cap : static_cast<std::uint32_t>(kb);
+        if (!paused)
+        {
+            p.Reason = GCReason::Continue;
+            return 1;
+        }
+        p.Reason = GCReason::Idle;
+        p.Heap = heap;
+        p.Allocated = m_Stats.AllocatedBytes;
+        if (++p.IdleFrames < 120) return 0;
+        p.IdleFrames = 0;
+        p.Reason = GCReason::Maintenance;
+        return 1;
     }
-    if (!lua_gc(m_Lua, LUA_GCISPAUSED, 0))
-        return 1; // always finish a cycle, including one started by automatic assist
-    if (++pressure.IdleFrames < 120) return 0;
-    pressure.IdleFrames = 0;
-    return 1;
+
+    p.IdleFrames = 0;
+    // Debt counts work not requested yet, never the whole uncollected heap.
+    // Bound it by the VM limit, including when the application is capped at 1 KiB.
+    const auto ceiling = limit ? limit : std::uint64_t{UINT32_MAX};
+    p.Debt += (std::min)(fresh, ceiling - p.Debt);
+    if (emergency)
+    {
+        p.Reason = GCReason::MemoryLimit;
+        return cap;
+    }
+    const auto lag = (std::min)(3u, p.CycleFrames / 32u);
+    const auto boost = (std::max)(lag, p.GrowingCycles > 1 ? p.GrowingCycles - 1 : 0u);
+    p.Reason = boost ? GCReason::CatchUp : GCReason::Allocation;
+    if (boost == 3) return cap;
+    // A 24 KiB floor for sustained mid-size allocations bounds retained pages.
+    // At high allocation rates avoid transferring work to automatic assist.
+    const auto kb = p.Debt <= 8192 ? std::uint64_t{8} :
+        (std::max)(std::uint64_t{24}, (p.Debt + 1023) / 1024);
+    return static_cast<std::uint32_t>((std::min)(std::uint64_t{cap}, kb << boost));
+}
+
+void Runtime::FinishGCCycle(std::uint64_t live)
+{
+    auto& p = m_GCPressure;
+    // Compare only completed cycles. Small allocator fluctuations are expected.
+    if (p.LiveHeap && live > p.LiveHeap && live - p.LiveHeap > 1024)
+        p.GrowingCycles = (std::min)(4u, p.GrowingCycles + 1);
+    else
+        p.GrowingCycles = 0;
+    p.LiveHeap = live;
+    p.CycleFrames = 0;
+    p.Debt = 0;
 }
 
 bool Runtime::RunGC(int command, int budget)
@@ -2891,6 +2925,10 @@ bool Runtime::RunGC(int command, int budget)
     const auto start = Clock::now();
     m_ExplicitGC = true;
     const auto rejected = Usage(Resource::VMBytes).Rejections;
+    auto& p = m_GCPressure;
+    const bool adaptive = command == LUA_GCSTEP && p.Reason != GCReason::Fixed;
+    // Repeated LUA_GCSTEP calls adjust Luau's threshold repeatedly. Submit the
+    // selected amount once to avoid shifting marking into business execution.
     int arguments[] = {command, budget, 0};
     const auto status = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
         auto* options = static_cast<int*>(context);
@@ -2901,13 +2939,26 @@ bool Runtime::RunGC(int command, int budget)
     if (sample) sample(m_TraceFrame->GCEnd);
     m_ExplicitGC = false;
     m_Stats.GCNanoseconds += elapsed;
-    if (m_TraceFrame) m_TraceFrame->ExplicitGC += elapsed;
+    if (m_TraceFrame)
+    {
+        m_TraceFrame->ExplicitGC += elapsed;
+        m_TraceFrame->GCSegments = 1;
+        m_TraceFrame->GCWorkKB = static_cast<std::uint32_t>(budget);
+    }
     if (status == LUA_ERRMEM && m_RejectedVmBytes && Usage(Resource::VMBytes).Rejections != rejected)
         Fault("Luau GC exceeded VM memory limit", FaultKind::ResourceLimit, Resource::VMBytes);
     else if (status != LUA_OK)
         Fault("Luau GC operation failed");
-    else if (command == LUA_GCCOLLECT || (command == LUA_GCSTEP && arguments[2]))
+    else if (command == LUA_GCCOLLECT)
         ResetGCBaseline();
+    else if (adaptive)
+    {
+        p.Heap = lua_totalbytes(m_Lua, -1);
+        p.Allocated = m_Stats.AllocatedBytes;
+        p.Debt -= (std::min)(p.Debt, static_cast<std::uint64_t>(budget) * 1024);
+        if (arguments[2]) FinishGCCycle(p.Heap);
+        else if (p.CycleFrames < UINT32_MAX) ++p.CycleFrames;
+    }
     return status == LUA_OK;
 }
 
@@ -2937,7 +2988,15 @@ void Runtime::EndStep()
     if (m_State == RuntimeState::Running && m_Config.GCStepBudgetKB != 0)
     {
         const auto budget = SelectGCBudget();
-        if (m_TraceFrame) m_TraceFrame->GCBudgetKB = budget;
+        if (m_TraceFrame)
+        {
+            m_TraceFrame->GCBudgetKB = budget;
+            m_TraceFrame->GCSchedule = m_GCPressure.Reason;
+            m_TraceFrame->GCLiveHeap = m_GCPressure.LiveHeap;
+            m_TraceFrame->GCDebtBytes = m_GCPressure.Debt;
+            m_TraceFrame->GCCycleFrames = m_GCPressure.CycleFrames;
+            m_TraceFrame->GCGrowingCycles = m_GCPressure.GrowingCycles;
+        }
         if (budget) RunGC(LUA_GCSTEP, static_cast<int>(budget));
     }
     if (m_TraceFrame && m_Lua)

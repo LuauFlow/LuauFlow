@@ -77,11 +77,13 @@ local function readerFor(protocol: Schema.Protocol, name: string): Read
 end
 
 local function prepareMaps(list: { Entity.MapBinding })
+    if #list == 0 then return end
+    local compiler = require("@luauflow/mapping_compiler")
     local target = if reload then assert(reload.maps) else maps
     local compiled: { Mapping.Plan } = {}
     local programs: { any } = {}
     for i, item in ipairs(list) do
-        local plan = Mapping.compile(item.spec, item.event, target.catalog)
+        local plan = compiler.compile(item.spec, item.event, target.catalog)
         compiled[i] = plan
         if compileMap and plan.standard then
             programs[i] = compileMap(plan.input, plan.output, plan.ops)

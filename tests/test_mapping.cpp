@@ -100,6 +100,16 @@ void MessageMapReload()
     w.SetEntry(MapScript("'Name'"));
     REQUIRE(w.Vm.HotReload(changes, result) == HotReloadStatus::Failed);
     ExpectMap(w, h, 30);
+
+    World deferred;
+    deferred.SetEntry(std::string(MapImports) + "bind(function() end)");
+    deferred.Boot();
+    const auto actor = deferred.Spawn("Map");
+    deferred.Step();
+    deferred.SetEntry(MapScript());
+    REQUIRE(deferred.Vm.HotReload(changes, result) == HotReloadStatus::Ok);
+    ExpectMap(deferred, actor, 23);
+    REQUIRE(deferred.Vm.GetStats().NativeMappedRows == 1);
 }
 
 void MessageMapInvalidSchema()
@@ -210,7 +220,7 @@ local boot = require("@luauflow/boot")
 local op = HFSM.map(Core.Id.Perceived,P.Id.FlagOut,{Active="Gained",Source="Other"})
 HFSM.register(id, HFSM.define({name="Map",initial="A",states={A={on={Perceived=op}}}}))
 -- A wide generated writer expects one table and must not receive 65 positional arguments.
-local Mapping = require("@luauflow/mapping")
+local Mapping = require("@luauflow/mapping_compiler")
 local fields, desc = {}, {}
 for i=1,65 do
     local key = "Field" .. tostring(i)

@@ -104,6 +104,8 @@ struct GCTraceStamp
     int Processor = -1;
 };
 
+enum class GCReason : std::uint8_t { Idle, Maintenance, Continue, Allocation, CatchUp, MemoryLimit, Fixed };
+
 struct RuntimeFrameTrace
 {
     GCTraceStamp GCStart{}, GCEnd{};
@@ -115,7 +117,10 @@ struct RuntimeFrameTrace
     std::uint64_t Interrupts = 0, Safepoints = 0, ClockReads = 0;
     std::array<std::uint64_t, 5> GCPhase{}, AssistPhase{}; // Luau 0.750 pause, mark, remark, atomic, sweep
     std::uint64_t GCSteps = 0, Assists = 0, Cycles = 0;
-    std::uint32_t GCBudgetKB = 0; // actual explicit slice, zero when skipped
+    std::uint32_t GCBudgetKB = 0, GCWorkKB = 0, GCSegments = 0; // requested, submitted, calls
+    GCReason GCSchedule = GCReason::Idle;
+    std::uint64_t GCNewBytes = 0, GCLiveHeap = 0, GCDebtBytes = 0;
+    std::uint32_t GCCycleFrames = 0, GCGrowingCycles = 0;
     std::uint64_t HeapBytes = 0, VMBytes = 0, AllocatedBytes = 0, FreedBytes = 0;
 };
 
@@ -453,6 +458,7 @@ private:
     void FinishInboundFrame();
     void ResetGCBaseline();
     std::uint32_t SelectGCBudget();
+    void FinishGCCycle(std::uint64_t live);
     bool RunGC(int command, int budget);
     std::string NormalizeModule(std::string_view request, std::string_view importer) const;
     Module* FindModule(lua_State* caller, std::string_view request, std::string_view importer, bool entry = false);
@@ -526,7 +532,9 @@ private:
     struct GCPressure
     {
         std::uint64_t Heap = 0, Allocated = 0;
-        unsigned IdleFrames = 0, GrowthFrames = 0;
+        std::uint64_t LiveHeap = 0, Debt = 0;
+        unsigned IdleFrames = 0, CycleFrames = 0, GrowingCycles = 0;
+        GCReason Reason = GCReason::Idle;
     } m_GCPressure;
     static int TraceMarker(lua_State* state);
     void FinishTracePart(std::uint64_t RuntimeFrameTrace::* field);

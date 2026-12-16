@@ -266,6 +266,7 @@ void Runtime::Fault(const char* message, FaultKind kind, Resource limit)
         std::snprintf(info.Text, sizeof(info.Text), "%s", message);
     }
     ClearDebugPause();
+    m_GCPressure = {};
     m_State = RuntimeState::Faulted;
     Log(LogLevel::Error, message);
 }

@@ -1199,6 +1199,9 @@ local LF = require("@luauflow/core")
 local boot = require("@luauflow/boot")
 assert(boot.modules.Core and boot.modules.CoreDeterminism and boot.modules.CorePresentation)
 local name = LF.name("DeterministicFramework")
+-- This fixture validates every framework source, including the on-demand compiler.
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local echo = HFSM.map(Core.Id.Signal, Core.Id.EmitSignal, {Name="Name", Param="Param", Other="Other"})
 HFSM.register(name, HFSM.define({
     name = "DeterministicFramework",
     initial = "Root",
@@ -1209,7 +1212,7 @@ HFSM.register(name, HFSM.define({
             initial = "Idle", childNames = { "Idle" },
             children = {
                 Idle = {
-                    on = { Ready = "Done" }, eventNames = { "Ready" },
+                    on = { Ready = "Done", Signal = echo }, eventNames = { "Ready", "Signal" },
                     enter = function(ctx) HFSM.post(ctx, "Ready", { value = 1 }, { "value" }) end,
                 },
             },

@@ -54,3 +54,19 @@ def test_gc_reference_uses_the_same_configuration(tmp_path, monkeypatch):
     assert perf.main() == 0
     assert len(commands) == 2
     assert commands[0][6:12] == commands[1][6:12] == ["0", "50", "0", "0", "32", "0"]
+
+
+def test_multi_splits_per_world_and_rejects_missing_worlds(tmp_path):
+    import pytest
+
+    path = tmp_path / "multi.csv"
+    sample_world = "frame,wall,gc,core0,core1,vm,allocated,assists\n1,5,1,0,0,100,0,0\n"
+    path.write_text(sample_world * 4)
+    worlds = list(perf.split_worlds(path, 1))
+    assert [case[0] for _, case in worlds] == ["empty", "pressure", "pressure", "pressure"]
+    assert [case[3] for _, case in worlds[1:]] == [1024, 8192, 65536]
+    assert all(file.read_text() == sample_world for file, _ in worlds)
+    truncated = tmp_path / "truncated.csv"
+    truncated.write_text(sample_world * 3)
+    with pytest.raises(ValueError, match="Missing CSV header"):
+        list(perf.split_worlds(truncated, 1))

@@ -299,6 +299,7 @@ if(BUILD_TESTING)
         tests/test_debugger.cpp
         tests/test_hot_reload.cpp
         tests/test_mapping.cpp
+        tests/test_gc_controller.cpp
     )
     target_link_libraries(LuauFlowCoreAcceptanceTest PRIVATE LuauFlowCore)
     if(NOT BUILD_SHARED_LIBS)
@@ -360,6 +361,13 @@ if(BUILD_TESTING)
         Core.ModuleLoadTiming
         Core.TimerOrdering
         Core.AdaptiveGC
+        Core.GCAdaptiveLowPressure
+        Core.GCAdaptiveSustainedAllocation
+        Core.GCAdaptiveBurstRecovery
+        Core.GCAdaptiveMemoryLimit
+        Core.GCAdaptiveMultiRuntime
+        Core.GCAdaptiveLifecycle
+        Core.GCFixedDeterministicCompatibility
         Core.Soak10MinGC
     )
     foreach(test IN LISTS acceptance_tests)
