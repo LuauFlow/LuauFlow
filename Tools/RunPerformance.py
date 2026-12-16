@@ -21,7 +21,13 @@ CASES = {
     "Perf.GCPressure": [("pressure", 0, 0, k) for k in (1024, 8192, 65536)] +
                        [("burst", 0, 0, 65536), ("active", 0, 2000)],
     "Perf.GCLatency": [("sleep", 0, 100)],
-    "Perf.Paced": [("pace", 0, 100)],
+    "Perf.Paced": [("pace", 0, 100), ("pacealloc", 0, 0, 1024)],
+    "Perf.RowExecutionCosts": [("row-" + op, 0, 0) for op in
+                              ("header", "read", "guardclearread", "lookup", "call", "pcall", "protected", "routewrite")],
+    "Perf.PayloadCapacity": [("capacity", 10000, 1, n) for n in (0, 16, 256, 1024, 4096)],
+    "Perf.ConsumerSelection": [(s, 10000, 1) for s in ("unbound", "wait", "noop")],
+    "Perf.GCController": [("pressure", 0, 0, k) for k in (1024, 8192, 65536)],
+    "Perf.GCAttribution": [("pressure", 0, 0, 1024), ("active", 0, 2000)],
 }
 
 
@@ -32,6 +38,12 @@ def distribution(values):
     return dict(mean=statistics.mean(seq), median=statistics.median(seq),
                 p95=seq[math.ceil(len(seq)*0.95)-1], p99=seq[math.ceil(len(seq)*0.99)-1],
                 maximum=seq[-1], n=len(seq))
+
+
+def run_options(mode, native, watchdog, interval, fixed, detail):
+    wd = 50 if mode == "watchdog" else watchdog
+    return dict(codeGen=native, watchdogMs=wd, clockInterval=interval, fixed=fixed,
+                budgetKB=0 if mode.startswith("row-") else 64, diagnostic=detail)
 
 
 def summarize(path, case, frames, diagnostic):
@@ -49,21 +61,35 @@ def summarize(path, case, frames, diagnostic):
     data["assistWall"] = distribution(int(r["wall"]) for r in rows if int(r["assists"]) > 0)
     data["cpuMigrations"] = sum(r["core0"] != r["core1"] for r in rows)
     data["gcOver500us"] = sum(int(r["gc"]) >= 500000 for r in rows)
-    data["wallOverBudget"] = sum(int(r["wall"]) >= (1000000 if count else 30000) for r in rows)
+    if mode == "empty" or (count == 10000 and entities == 1 and mode in ("echo", "callback", "budget", "watchdog", "forward", "map")):
+        data["wallOverBudget"] = sum(int(r["wall"]) >= (1000000 if count else 30000) for r in rows)
     data["worstFrame"] = {key: int(max(rows, key=lambda r: int(r[key]))["frame"]) for key in ("wall", "gc")}
-    failures = []
+    # Detail-only fields read zero in ordinary builds. Never infer absence of Assist from those.
     if not diagnostic:
-        if count == 10000 and entities == 1 and mode in ("echo", "callback", "budget", "watchdog", "forward"):
-            if wall["mean"] >= 800000: failures.append("mean")
-            if wall["p95"] >= 1000000: failures.append("P95")
+        data["assistWall"] = None
+    over = [j for j, row in enumerate(rows) if int(row["gc"]) >= 500000]
+    if over:
+        indices = set()
+        for j in over:
+            indices.update(range(max(0, j - 120), min(len(rows), j + 121)))
+        with path.with_suffix(".window.csv").open("x", newline="", encoding="utf8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows[j] for j in sorted(indices))
+    failures, historical = [], []
+    if not diagnostic:
+        if count == 10000 and entities == 1 and mode in ("echo", "callback", "budget", "watchdog", "forward", "map"):
+            target = failures if mode in ("forward", "map") else historical
+            if wall["mean"] >= 800000: target.append("mean")
+            if wall["p95"] >= 1000000: target.append("P95")
         if mode == "empty":
             if wall["p95"] >= 20000: failures.append("P95")
             if wall["p99"] >= 30000: failures.append("P99")
-        if mode in ("pressure", "burst", "active"):
+        if mode in ("pressure", "burst", "active", "pacealloc"):
             windows = data["vmWindows"]
             if all(a < b for a, b in zip(windows, windows[1:])) and windows[-1] > windows[0] + 65536:
                 failures.append("sustained VM growth")
-        if mode in ("sleep", "pace", "empty", "active", "pressure", "burst"):
+        if mode in ("sleep", "pace", "pacealloc", "empty", "active", "pressure", "burst"):
             if gc["p95"] >= 100000: failures.append("GC P95")
             if gc["p99"] >= 150000: failures.append("GC P99")
             if gc["maximum"] >= 500000: failures.append("GC max")
@@ -71,9 +97,9 @@ def summarize(path, case, frames, diagnostic):
             else:
                 if data["activeGC"]["p95"] >= 100000: failures.append("active GC P95")
                 if data["activeGC"]["p99"] >= 150000: failures.append("active GC P99")
-        if mode not in ("pressure", "burst") and data["allocated"]["mean"] >= 1024:
+        if mode not in ("pressure", "burst", "pacealloc") and data["allocated"]["mean"] >= 1024:
             failures.append("allocation")
-    return dict(case=case, csv=path.name, diagnostic=diagnostic, data=data, failures=failures)
+    return dict(case=case, csv=path.name, diagnostic=diagnostic, data=data, failures=failures, historical=historical)
 
 
 def main():
@@ -87,12 +113,17 @@ def main():
     p.add_argument("--native", action="store_true")
     p.add_argument("--watchdog", type=int, default=0)
     p.add_argument("--fixed", action="store_true", help="force fixed GC on candidate")
+    p.add_argument("--reference-gc", choices=("same", "adaptive", "fixed"), default="same")
     p.add_argument("--interval", type=int, choices=(1, 8, 16, 32, 64), default=1)
     p.add_argument("--mode", help="restrict to one fixture")
     args = p.parse_args()
     if args.rounds < 1 or not 0 <= args.watchdog <= 0xffffffff:
         p.error("Invalid rounds or watchdog")
     cases = [c for c in CASES[args.suite] if not args.mode or c[0] == args.mode]
+    if args.suite == "Perf.GCAttribution":
+        args.detail = True
+    if args.reference and not (args.reference / "Scripts/LuauFlow/step.luau").is_file():
+        p.error("Reference requires its matching Scripts tree")
     if not cases:
         p.error("No matching cases")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -106,24 +137,37 @@ def main():
             mode, count, entities, *chunk = case
             for label, directory in (builds if k % 2 else builds[::-1]):
                 warm, n = (600, 300) if count else (1000 if mode == "empty" else 600, 36000)
-                wd = 50 if mode == "watchdog" else args.watchdog
+                if mode.startswith("row-"):
+                    warm, n = 30, 100
+                fixed = args.fixed
+                if label == "baseline" and args.reference_gc != "same":
+                    fixed = args.reference_gc == "fixed"
+                config = run_options(mode, args.native, args.watchdog, args.interval, fixed, args.detail)
                 path = args.out / ("-".join(map(str, [args.suite, *case, label, k])) + ".csv")
-                program = [directory / EXE, mode, count, entities, warm, n, int(args.native), wd,
-                           chunk[0] if chunk else 0, int(args.detail), args.interval if label == "current" else 0,
-                           int(args.fixed) if label == "current" else 1]
+                program = [directory / EXE, mode, count, entities, warm, n, int(args.native), config["watchdogMs"],
+                           chunk[0] if chunk else 0, int(args.detail), args.interval, int(fixed)]
                 if label == "baseline" or (directory / "Scripts").is_dir(): program.append(directory / "Scripts")
                 command = list(map(str, program))
                 with path.open("x", encoding="utf8") as stream:
-                    result = subprocess.run(command, stdout=stream, check=False)
-                record = dict(command=command, returncode=result.returncode)
-                if result.returncode:
-                    record["failures"] = ["execution"]
+                    result = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, check=False)
+                record = dict(command=command, returncode=result.returncode, config=config, warmup=warm, samples=n)
+                expected = "LF_PERF " + mode + " " + " ".join(str(int(v)) for v in config.values())
+                record["stderr"] = result.stderr
+                # The archived 7C harness predates the configuration echo and silently
+                # treats unknown message modes as echo. Only use its original cases.
+                legacy = (label == "baseline" and "LF_PERF " not in result.stderr and
+                          mode in {"echo", "noop", "unbound", "callback", "budget", "watchdog", "forward",
+                                   "view", "sleep", "empty", "active", "burst", "pressure", "pace"})
+                if result.returncode or (not legacy and expected not in result.stderr.splitlines()):
+                    record["failures"] = ["execution" if result.returncode else "configuration"]
+                    record["returncode"] = result.returncode or 1
+                    print(path.stem, record["failures"], expected, result.stderr, file=sys.stderr)
                 else:
                     record.update(summarize(path, case, n, args.detail))
                     print(path.stem, "wall", record["data"]["wall"], "GC", record["data"]["gc"],
                           "misses", record["failures"], flush=True)
                 path.with_suffix(".json").write_text(json.dumps(record, indent=2), encoding="utf8")
-                if record["failures"]: failures.append(record)
+                if record["returncode"] or (label == "current" and record["failures"]): failures.append(record)
     return 1 if any(r["returncode"] for r in failures) else 2 if failures else 0
 
 

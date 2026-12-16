@@ -98,8 +98,16 @@ using DeterministicScriptValidatorFn = bool (*)(void*, const char*, const char*,
 
 // Optional, owner-only diagnostics. Times are inclusive nanoseconds. Script
 // markers are installed by instrumented fixtures, never required by production.
+struct GCTraceStamp
+{
+    std::uint64_t Stamp = 0, Cpu = 0, ThreadId = 0;
+    int Processor = -1;
+};
+
 struct RuntimeFrameTrace
 {
+    GCTraceStamp GCStart{}, GCEnd{};
+    std::uint64_t HeapBeforeGC = 0;
     std::uint64_t RuntimeId = 0;
     std::uint32_t Frame = 0, ScriptMask = 0;
     std::uint64_t Staging = 0, Seal = 0, Resume = 0, Validate = 0, Tickets = 0, ExplicitGC = 0;
@@ -116,6 +124,7 @@ struct RuntimeTraceRing
     RuntimeFrameTrace* Frames = nullptr; // host-owned, exclusive until shutdown
     std::size_t Capacity = 0;
     std::size_t Written = 0;
+    void (*SampleGC)(GCTraceStamp&) noexcept = nullptr; // optional host timing, no VM calls
 };
 
 enum class GCMode : std::uint8_t { Adaptive, Fixed };

@@ -2565,6 +2565,9 @@ std::uint32_t Runtime::SelectGCBudget()
 
 bool Runtime::RunGC(int command, int budget)
 {
+    const auto sample = m_TraceFrame ? m_Config.Trace->SampleGC : nullptr;
+    if (m_TraceFrame) m_TraceFrame->HeapBeforeGC = lua_totalbytes(m_Lua, -1);
+    if (sample) sample(m_TraceFrame->GCStart);
     const auto start = Clock::now();
     m_ExplicitGC = true;
     const auto rejected = Usage(Resource::VMBytes).Rejections;
@@ -2575,6 +2578,7 @@ bool Runtime::RunGC(int command, int budget)
     }, arguments);
     const auto elapsed = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+    if (sample) sample(m_TraceFrame->GCEnd);
     m_ExplicitGC = false;
     m_Stats.GCNanoseconds += elapsed;
     if (m_TraceFrame) m_TraceFrame->ExplicitGC += elapsed;

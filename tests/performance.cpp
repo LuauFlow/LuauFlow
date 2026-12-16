@@ -10,6 +10,8 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <time.h>
 #endif
 
@@ -47,6 +49,18 @@ int Processor()
 #endif
 }
 
+void StampGC(lf::GCTraceStamp& out) noexcept
+{
+    out.Stamp = Ns({}, Clock::now());
+    out.Cpu = Cpu();
+    out.Processor = Processor();
+#if defined(_WIN32)
+    out.ThreadId = GetCurrentThreadId();
+#elif defined(__linux__)
+    out.ThreadId = static_cast<U64>(syscall(SYS_gettid));
+#endif
+}
+
 struct Sample
 {
     U64 Stamp, Wall, CpuDelta, Submit, Begin, VerifyEnd, GC, VM, Alloc;
@@ -77,6 +91,92 @@ void Instrument(World& w)
         "assert(reader.read(inbound, offset, size, payload, true), \"Invalid inbound payload\")", 6);
 }
 
+// Each fixture runs its own 10K loop. The timings overlap by design.
+std::string RowCost(std::string_view mode)
+{
+    std::string code = R"lua(
+local Step = require("@luauflow/step")
+local Wire = require("@luauflow/wire")
+local Schema = require("@luauflow/schema")
+local Entity = require("@luauflow/entity")
+local HFSM = require("@luauflow/hfsm")
+local Debug = require("@luauflow/debug")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local reads = Core.read_Signal
+local writes=Core.write_EmitSignal
+local x=buffer.create(280032)
+local y=buffer.create(280032)
+local w=Wire.newWriter(nil)
+local p={Name=75, Param=1, Other=16777218}
+local function f(c, v) c.bb.sum += v.Param end
+local m=HFSM.define({name='Test',initial='A',stateNames={'A'},states={A={eventNames={'Signal'},on={Signal=f}}}})
+local ctx=Entity.create(16777217,nil,1,1,m,0,1)
+HFSM.spawn(ctx)
+local meta=Core.Meta[Core.Id.Signal]
+for i=1,10000 do
+ local o=32+(i-1)*28
+ buffer.writeu16(x,o,Core.Id.Signal)
+ buffer.writeu16(x,o+2,16)
+ buffer.writeu32(x,o+4,ctx.id)
+ buffer.writeu32(x,o+12,75)
+ buffer.writei32(x,o+16,i)
+ buffer.writeu32(x,o+20,16777218)
+end
+Step.onPostStep(function()
+ Wire.bind(w,y,1,1,1,1)
+ ctx.bb.sum=0
+ local sum=0
+ for i=1,10000 do
+  local o=32+(i-1)*28
+)lua";
+    std::string_view work, expected;
+    if (mode == "row-header")
+    {
+        work = R"lua(sum += buffer.readu16(x,o)+buffer.readu16(x,o+2)+buffer.readu32(x,o+4)+buffer.readu16(x,o+8)*4294967296)lua";
+        expected = "assert(sum==10000*(Core.Id.Signal+16+16777217))";
+    }
+    if (mode == "row-read")
+    {
+        work = R"lua(assert(reads(x,o+12,16,p,true)) sum+=p.Param)lua";
+        expected = "assert(sum==50005000)";
+    }
+    if (mode == "row-guardclearread")
+    {
+        work = R"lua(assert(not table.isfrozen(p) and getmetatable(p)==nil) table.clear(p) assert(reads(x,o+12,16,p,true)) sum+=p.Param)lua";
+        expected = "assert(sum==50005000)";
+    }
+    if (mode == "row-lookup")
+    {
+        work = R"lua(local c=Entity.find(ctx.id) if c and not rawget(c,"_faulted") then sum+=i end)lua";
+        expected = "assert(sum==50005000)";
+    }
+    if (mode == "row-call")
+    {
+        work = R"lua(f(ctx,p))lua";
+        expected = "assert(ctx.bb.sum==10000)";
+    }
+    if (mode == "row-pcall")
+    {
+        work = R"lua(assert(pcall(f,ctx,p)))lua";
+        expected = "assert(ctx.bb.sum==10000)";
+    }
+    if (mode == "row-protected")
+    {
+        work = R"lua(assert(Debug.protect(HFSM.dispatch,ctx,"Signal",p,75,nil,meta,nil,nil)))lua";
+        expected = "assert(ctx.bb.sum==10000)";
+    }
+    if (mode == "row-routewrite")
+    {
+        work = R"lua(assert(Schema.core().write_EmitSignal(w,ctx.id,75,-i,p.Other)))lua";
+        expected = "assert(w.count==10000 and buffer.readi32(y,280020)==-10000)";
+    }
+    REQUIRE(!work.empty());
+    code += work;
+    code += "\n end\n ";
+    code += expected;
+    return code + "\nend)\n";
+}
+
 std::string Fixture(std::string_view mode, unsigned chunk, unsigned frames, unsigned count, unsigned entities)
 {
     std::string code = R"lua(
@@ -87,6 +187,9 @@ local Step = require("@luauflow/step")
 local ticks = 0
 local function echo(ctx,payload)
 )lua";
+    if (mode == "capacity")
+        code += "    if ticks == 0 then for i=1," + std::to_string(chunk) +
+            " do payload[i]=i end ticks=1 end\n";
     if (mode != "noop" && mode != "unbound")
         code += "    assert(LF.emitSignal(ctx, payload.Name, payload.Param, payload.Other))\n";
     else if (mode == "noop") code += "    ticks += 1\n";
@@ -129,6 +232,13 @@ local function consume(ctx, batch)
     }
     else if (mode == "sleep" || mode == "pace") code += "run = sleeper,";
     else if (mode == "active") code += "run = active,";
+    else if (mode == "wait") code += R"lua(run = function(ctx)
+        while true do
+            local p = Scheduler.waitEvent(ctx, "Signal")
+            assert(p and p.Param == 0)
+            ticks += 1
+        end
+    end,)lua";
     else if (mode != "unbound") code += "on = { Signal = echo }, eventNames = { \"Signal\" },";
     code += " } },\n}))\nLF.name(\"EchoSignal\")\n";
     if (mode == "sleep" || mode == "pace" || mode == "active" || mode == "noop")
@@ -141,7 +251,8 @@ local function consume(ctx, batch)
         code += "Step.onPostStep(function() if LF.frame() == " + std::to_string(frames+1) +
             " then assert(ticks == " + std::to_string(expected) + ", 'incomplete fixture') end end)\n";
     }
-    if (chunk)
+    if (mode == "wait") code += "Step.onPostStep(function() if LF.frame()>1 then assert(ticks==LF.frame()-1) end end)\n";
+    if (chunk && mode != "capacity")
     {
         code += "local ring = table.create(8)\nStep.onPostStep(function()\nlocal n = LF.frame()\n";
         if (mode == "burst") code += "if n%600 >= 60 then return end\n";
@@ -154,7 +265,8 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
 {
     std::puts("frame,stamp,wall,cpu,submit,begin,verifyEnd,gc,vm,allocated,core0,core1,staging,seal,resume,validate,tickets,"
         "preflight,dispatch,timer,scheduler,hfsm,post,decode,write,interrupts,safepoints,clocks,steps,assists,cycles,heap,freed,"
-        "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep,gcBudgetKB");
+        "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep,gcBudgetKB,"
+        "gcStart,gcEnd,gcCpu,gcTid,gcCore0,gcCore1,heapBeforeGC");
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const auto& s = rows[i];
@@ -175,6 +287,12 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
         for (auto v : t.GCPhase) emit(v);
         for (auto v : t.AssistPhase) emit(v);
         emit(t.GCBudgetKB);
+        emit(t.GCStart.Stamp);
+        emit(t.GCEnd.Stamp);
+        emit(t.GCEnd.Cpu - t.GCStart.Cpu);
+        emit(t.GCStart.ThreadId);
+        std::printf(",%d,%d", t.GCStart.Processor, t.GCEnd.Processor);
+        emit(t.HeapBeforeGC);
         std::puts("");
     }
 }
@@ -204,9 +322,10 @@ int main(int argc, char** argv)
                 w.Vfs.Scripts.emplace("@luauflow/" + file.path().filename().string(), ReadTextFile(file.path()));
         w.Vfs.Scripts["@luauflow-gen/Core.buffer.gen.luau"] = ReadTextFile(path / "Generated/Core.buffer.gen.luau");
     }
-    w.SetEntry(entities || arg(8) ? Fixture(mode,arg(8),warm+n,count,entities) : "");
+    w.SetEntry(mode.starts_with("row-") ? RowCost(mode) : entities || arg(8) ? Fixture(mode,arg(8),warm+n,count,entities) : "");
     if (detail)
     {
+        trace.SampleGC = StampGC;
         w.Config.Trace = &trace;
         Instrument(w);
     }
@@ -225,7 +344,11 @@ int main(int argc, char** argv)
     if (arg(10)) w.Config.PerformanceConfig.WatchdogClockInterval = arg(10);
     REQUIRE(arg(11) <= 1);
     if (arg(11)) w.Config.PerformanceConfig.GarbageCollection = GCMode::Fixed;
+    if (mode.starts_with("row-")) w.Config.GCStepBudgetKB = 0;
     w.Boot();
+    std::fprintf(stderr, "LF_PERF %s %u %u %u %u %u %u\n", argv[1], unsigned(w.Config.EnableNativeCodegen),
+        w.Config.WatchdogMs, w.Config.PerformanceConfig.WatchdogClockInterval,
+        unsigned(w.Config.PerformanceConfig.GarbageCollection == GCMode::Fixed), w.Config.GCStepBudgetKB, unsigned(detail));
     if (w.Config.EnableNativeCodegen)
     {
         // Generated Wire modules opt into CodeGen. Reject silent interpreter fallback
@@ -238,7 +361,7 @@ int main(int argc, char** argv)
     const Handle other = count ? w.Spawn("Echo") : Handle{};
     w.Step();
     const auto name = w.Vm.GetNameTable().Find("EchoSignal");
-    const bool reply = mode != "noop" && mode != "unbound";
+    const bool reply = mode != "noop" && mode != "unbound" && mode != "wait";
     U64 lastAlloc = 0, lastGC = 0;
     auto epoch = Clock::now();
     for (unsigned frame = 0; frame < n + warm; ++frame)
@@ -292,7 +415,7 @@ int main(int argc, char** argv)
                 stats.GCNanoseconds-lastGC,stats.VMBytes,stats.AllocatedBytes-lastAlloc,core,to};
             lastGC = stats.GCNanoseconds;
             lastAlloc = stats.AllocatedBytes;
-            if (mode == "pace")
+            if (mode == "pace" || mode == "pacealloc")
                 std::this_thread::sleep_until(epoch + std::chrono::nanoseconds(1000000000ULL*(frame-warm+1)/60));
         }
     }
