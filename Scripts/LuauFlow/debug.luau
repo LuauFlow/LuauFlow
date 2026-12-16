@@ -35,11 +35,21 @@ function Debug.log(target: number, level: number, text: number, value: number?):
     return false
 end
 
-function Debug.traceback(message: any, thread: thread?): string
+local function formatTrace(message: any, thread: thread?): string
+    local kind = type(message)
+    if kind ~= "string" and kind ~= "number" and kind ~= "boolean" and kind ~= "nil" then
+        -- Error objects can have failing user metamethods or VM-local addresses.
+        message = kind
+    end
     if thread then
         return debug.traceback(thread, tostring(message), 0)
     end
-    return debug.traceback(tostring(message), 2)
+    return debug.traceback(tostring(message), 3)
+end
+
+function Debug.traceback(message: any, thread: thread?): string
+    local ok, trace = pcall(formatTrace, message, thread)
+    return if ok then trace else "Entity failed (traceback unavailable)"
 end
 
 function Debug.assert(condition: any, message: string?): any

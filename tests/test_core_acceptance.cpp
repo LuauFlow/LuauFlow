@@ -284,11 +284,14 @@ void BufferRoundtrip10K()
     world.Step();
     const auto name = world.Vm.GetNameTable().Find("EchoSignal");
 
+    std::array<double, 3> phases{};
     const auto roundtrip = [&] {
         const auto start = Clock::now();
         for (std::uint32_t i = 0; i < count; ++i)
             world.Send(subject, Core::Signal{name, -static_cast<std::int32_t>(i), other});
+        const auto submitted = Clock::now();
         world.Begin(count);
+        const auto stepped = Clock::now();
         const auto input = RuntimeTestAccess::Inbound(world.Vm);
         const auto output = world.Vm.GetOutboundView();
         REQUIRE(input.Size == bytes && output.Size == bytes);
@@ -308,12 +311,18 @@ void BufferRoundtrip10K()
         incoming.ExpectEnd();
         outgoing.ExpectEnd();
         world.Vm.EndStep();
-        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        const auto finish = Clock::now();
+        using Ms = std::chrono::duration<double, std::milli>;
+        phases[0] += Ms(submitted - start).count();
+        phases[1] += Ms(stepped - submitted).count();
+        phases[2] += Ms(finish - stepped).count();
+        return Ms(finish - start).count();
     };
     roundtrip(); // Prime all buffers and the ticket table with the measured workload.
     while (world.Frame < 600)
         world.Step();
 
+    phases = {};
     std::array<double, 30> times{};
     double total = 0;
     for (auto& time : times)
@@ -325,6 +334,8 @@ void BufferRoundtrip10K()
     const auto p95 = times[(times.size() * 95 + 99) / 100 - 1];
     std::printf("Core.BufferRoundtrip10K: %u inbound + %u outbound, %zu samples, "
         "mean %.3f ms, P95 %.3f ms end-to-end\n", count, count, times.size(), total / times.size(), p95);
+    std::printf("Core.BufferRoundtrip10K phases: submit %.3f ms, BeginStep %.3f ms, verify/end %.3f ms\n",
+        phases[0] / times.size(), phases[1] / times.size(), phases[2] / times.size());
 }
 
 void GhostTokenAndConcurrentWait()
@@ -351,6 +362,56 @@ void GhostTokenAndConcurrentWait()
     REQUIRE(Payload<Core::EmitSignal>(FrameReader(world.Vm.GetOutboundView()).Next()).Param == 222);
     world.Vm.EndStep();
     world.Step();
+}
+
+void EntityErrorIsolation()
+{
+    for (bool deterministic : {false, true})
+    {
+        World world;
+        world.SetEntry(R"lua(
+local H = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Step = require("@luauflow/step")
+local marker = LF.name("StillRunning")
+local bad, handler, good, exits, formatted = nil, nil, nil, 0, false
+local failure = setmetatable({code=7}, {__tostring=function()
+    formatted = true
+    error("secondary error")
+end})
+local function run(ctx)
+    if ctx.spawnFlags == 1 then bad=ctx error(failure) end
+    if ctx.spawnFlags == 2 then handler=ctx return end
+    good=ctx
+end
+local function exit(ctx)
+    if ctx == bad then exits+=1 error("exit error") end
+end
+H.register(LF.name("Isolated"), H.define({name="I", initial="A", stateNames={"A"},
+    states={A={run=run, exit=exit, eventNames={"Signal"}, on={Signal=function() error(failure) end}}}}))
+Step.onPostStep(function()
+    assert(bad._faulted and not good._faulted and exits == 1 and not formatted)
+    assert(string.find(bad._error, "table", 1, true))
+    if LF.frame() >= 2 then assert(handler._faulted and string.find(handler._error, "table", 1, true)) end
+    assert(LF.emitSignal(good,marker,17))
+end)
+)lua");
+        if (deterministic) world.EnableDeterministicExecution();
+        world.Boot();
+        world.Spawn("Isolated", 1);
+        const auto handler = world.Spawn("Isolated", 2);
+        const auto good = world.Spawn("Isolated");
+        for (int i = 0; i < 3; ++i)
+        {
+            if (i == 1)
+                world.Send(handler, Core::Signal{world.Vm.GetNameTable().Find("StillRunning"), 0, {}},
+                    ProducerKey::Make(ProducerDomain::DeterministicSimEntity, handler.GetEntityId(), 1));
+            world.Begin(1);
+            const auto msg = FrameReader(world.Vm.GetOutboundView()).Next();
+            REQUIRE(msg.Target.GetEntityId() == good.GetEntityId() && Payload<Core::EmitSignal>(msg).Param == 17);
+            world.Vm.EndStep();
+        }
+    }
 }
 
 void WatchdogAndErrorIsolation()
@@ -801,6 +862,7 @@ int main(int argc, char** argv)
         {"Core.DebuggerPausedThreadStack", DebuggerPausedThreadStack},
         {"Core.HandleGenerationAndPayload", HandleGenerationAndPayload},
         {"Core.GhostTokenAndConcurrentWait", GhostTokenAndConcurrentWait},
+        {"Core.EntityErrorIsolation", EntityErrorIsolation},
         {"Core.WatchdogAndErrorIsolation", WatchdogAndErrorIsolation},
         {"Core.WatchdogPhaseBudgets", WatchdogPhaseBudgets},
         {"Core.WatchdogReloadRollback", WatchdogReloadRollback},

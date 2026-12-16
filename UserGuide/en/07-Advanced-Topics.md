@@ -266,3 +266,7 @@ Both verification commands should return zero. To inspect a divergence, add `--f
 ---
 
 [Previous · Unity Integration](06-Unity-Integration.md) · [Contents](../README.md)
+
+### Entry reloads and entity errors
+
+A project entry can return `require("@luauflow/boot")` directly. Read the current protocol view through `boot.modules` and look it up again after a protocol reload. This read-only property does not support `rawget`. Entry hashes must match every enabled module, just as at startup. Changing the `stepLoop` function requires a restart. Failed validation preserves the running world. The framework describes non-scalar errors by type and never calls a user-defined `__tostring` to format them.

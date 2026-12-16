@@ -266,3 +266,7 @@ cmp build/win64.txt build/linux.txt
 ---
 
 [上一章 · Unity 接入](06-Unity-Integration.md) · [目录](../README.md)
+
+### 入口重载与实体错误
+
+项目入口可以直接返回 `require("@luauflow/boot")`。通过 `boot.modules` 读取当前已启用协议的只读视图，协议重载后重新读取该属性，不使用 `rawget`。入口返回的哈希必须和冷启动时一样匹配全部启用模块。改变 `stepLoop` 函数需要重启，校验失败保留原世界。对非标量异常，框架只记录类型，不调用用户的 `__tostring`。

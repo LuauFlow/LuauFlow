@@ -31,4 +31,12 @@ end
 local registry = Schema.build(protocols)
 Step.configure(registry, if bindings then bindings.native.resolveHandleInfo else nil)
 
-return { stepLoop = Step.stepLoop, modules = registry.modules, schemaHashes = registry.modules }
+-- Entry modules may cache or re-export boot. Never expose the mutable registry,
+-- even through a cached alias. Generated module identities can change at commit,
+-- while their validated hashes remain fixed for the lifetime of this VM.
+local hashes = Schema.exportedModules()
+return table.freeze(setmetatable({ stepLoop = Step.stepLoop, schemaHashes = hashes }, table.freeze({
+    __index = function(_, key: string)
+        return if key == "modules" then Schema.exportedModules() else nil
+    end,
+})))

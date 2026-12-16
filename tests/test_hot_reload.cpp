@@ -284,15 +284,26 @@ HFSM.register(LF.name('Agent'), HFSM.define({name='Agent', initial='Idle',
 void HotReloadAtomicTransaction()
 {
     World world;
+    unsigned reloadEntries = 0;
+    RuntimePolicy policy;
+    policy.UserData = &reloadEntries;
+    policy.CheckModule = [](void* user, const ModuleAccessContext& ctx) -> std::int32_t {
+        if (std::string_view(ctx.RequestedModule) != "@acceptance/entry") return 1;
+        if (ctx.IsHotReload && ctx.IsEntryModule) ++*static_cast<unsigned*>(user);
+        return 1;
+    };
+    REQUIRE(world.Vm.SetPolicy(policy));
     auto& sources = world.Vfs.Scripts;
     world.SetEntry(R"lua(
 local HFSM = require('@luauflow/hfsm')
 local LF = require('@luauflow/core')
 local stable = require('./stable')
+local alias = require('./bootstrap')
 HFSM.register(LF.name('Reloadable'), require('./machine'))
 HFSM.register(LF.name('SameLeaf'), require('./sameLeaf'))
 HFSM.register(LF.name('Unaffected'), HFSM.define({name='Other', initial='Other', states={Other={run=stable.run}}}))
 )lua");
+    sources["@acceptance/bootstrap.luau"] = "return require('@luauflow/boot')";
     sources["@acceptance/stable.luau"] = R"lua(
 local Scheduler = require('@luauflow/scheduler')
 local Wire = require('@luauflow/wire')
@@ -355,6 +366,34 @@ end}}}})
         REQUIRE(snapshots[0].HostEpoch == 1 && snapshots[1].ActionToken == 1 && snapshots[2].ActionToken == 1);
         world.Vm.EndStep();
     };
+    auto& entryCode = sources.at(std::string(Entry));
+    const auto original = entryCode;
+    const auto prefix = original.substr(0, original.rfind("return boot")) + "LF.name('CandidateOnly')\n";
+    for (auto invalid : {"return 42", "return {}", "return {stepLoop=boot.stepLoop}",
+        "return {schemaHashes=boot.schemaHashes}",
+        "return {schemaHashes={Core={SchemaHashLo=0, SchemaHashHi=0}},stepLoop=boot.stepLoop}"})
+    {
+        entryCode = prefix + invalid;
+        REQUIRE(world.Vm.HotReload({&Entry, 1}, result) == HotReloadStatus::Failed);
+        REQUIRE(result.ReloadedModules.empty() && !result.MigratedEntities && !result.Diagnostics.empty());
+        REQUIRE(!world.Vm.GetNameTable().Find("CandidateOnly"));
+        expectOld(42, "Root.Old");
+    }
+    entryCode = prefix + "return {schemaHashes=boot.schemaHashes,stepLoop=function() error('unused') end}";
+    REQUIRE(world.Vm.HotReload(changed, result) == HotReloadStatus::RestartRequired);
+    REQUIRE(reloadEntries == 6 && result.ReloadedModules.empty() && !result.MigratedEntities);
+    REQUIRE(!world.Vm.GetNameTable().Find("CandidateOnly"));
+    expectOld(42, "Root.Old");
+    entryCode = prefix + "assert(boot.modules == boot.schemaHashes) boot.schemaHashes.Core=nil return boot";
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, result) == HotReloadStatus::Failed);
+    expectOld(42, "Root.Old");
+    entryCode = prefix + "alias.schemaHashes.Core = nil return alias";
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, result) == HotReloadStatus::Failed);
+    entryCode = prefix + "alias.modules.Core = nil return alias";
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, result) == HotReloadStatus::Failed);
+    entryCode = original;
+    REQUIRE(world.Vm.HotReload({&Entry, 1}, result) == HotReloadStatus::Ok);
+    expectOld(42, "Root.Old");
     sources["@acceptance/a.luau"] = "\nlocal =";
     REQUIRE(world.Vm.HotReload(changed, result) == HotReloadStatus::Failed);
     REQUIRE(result.ReloadedModules.empty() && result.Diagnostics.back().find(":2:") != std::string::npos);

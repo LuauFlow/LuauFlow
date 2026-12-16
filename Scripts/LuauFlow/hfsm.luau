@@ -205,7 +205,8 @@ end
 
 function HFSM.fault(ctx: Context, message: any)
     if not ctx._faulted then
-        ctx._faulted, ctx._error = true, message
+        ctx._faulted = true
+        ctx._error = if type(message) == "string" then message else Debug.traceback(message)
         pcall(leave, ctx, 0)
         Entity.queueFaultTerminal(ctx)
     end

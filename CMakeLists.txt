@@ -322,6 +322,7 @@ if(BUILD_TESTING)
         Core.DebuggerPausedThreadStack
         Core.HandleGenerationAndPayload
         Core.GhostTokenAndConcurrentWait
+        Core.EntityErrorIsolation
         Core.WatchdogAndErrorIsolation
         Core.WatchdogPhaseBudgets
         Core.WatchdogReloadRollback

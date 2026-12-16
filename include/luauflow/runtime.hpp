@@ -402,6 +402,7 @@ private:
     static void Interrupt(lua_State* state, int gc);
     static void SetupVm(lua_State* state, void* context);
     static void LoadEntry(lua_State* state, void* context);
+    void PushValidatedStepLoop(lua_State* state, const Module& module);
     static void CreateStepThread(lua_State* state, void* context);
     static void ExecuteModule(lua_State* state, void* context);
     static void CreateModuleThread(lua_State* state, void* context);

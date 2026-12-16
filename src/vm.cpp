@@ -1315,9 +1315,30 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     }
     for (const auto& path : changed)
         reload.Modules.try_emplace(path, Module{path});
+    const auto entry = NormalizeModule(m_EntryModule, {});
     for (const auto& path : changed)
         if (!reload.Failed)
-            reload.Failed = FindModule(m_Lua, path, {}) == nullptr || reload.Failed;
+            reload.Failed = FindModule(m_Lua, path, {}, path == entry) == nullptr || reload.Failed;
+
+    // Check the reverse closure too. Only the live thread can own the active loop.
+    struct EntryCheck { Runtime& Owner; const Module* Candidate; bool Changed; };
+    bool restart = false;
+    if (const auto candidate = reload.Modules.find(entry); !reload.Failed && candidate != reload.Modules.end())
+    {
+        EntryCheck validation{*this, &candidate->second, false};
+        reload.Failed = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
+            auto& args = *static_cast<EntryCheck*>(context);
+            args.Owner.PushValidatedStepLoop(state, *args.Candidate);
+            lua_getref(state, args.Owner.m_EntryRef);
+            args.Changed = !lua_rawequal(state, -1, -2);
+            lua_pop(state, 2);
+        }, &validation, &reload.Error) != LUA_OK;
+        if (!reload.Failed && validation.Changed)
+        {
+            restart = reload.Failed = true;
+            reload.Error = entry + ": changing stepLoop requires a restart";
+        }
+    }
 
     if (!reload.Failed && !reload.LoadOrder.empty())
     {
@@ -1390,6 +1411,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     }
     Usage(Resource::LoadedModules).Current = m_Modules.size() + (m_Config.EnableNumericEval ? m_NumericFormulaModules.size() : 0);
     Usage(Resource::Names).Current = m_Names->Count();
+    if (restart) return finish(HotReloadStatus::RestartRequired);
     return finish(reload.Failed ? HotReloadStatus::Failed : HotReloadStatus::Ok);
 }
 
@@ -1541,19 +1563,25 @@ void Runtime::LoadEntry(lua_State* state, void* context)
     auto* module = runtime.FindModule(state, runtime.m_EntryModule, {}, true);
     if (!module)
         luaL_error(state, "Cannot load entry module %s", runtime.m_EntryModule.c_str());
-    lua_getref(state, module->Reference);
+    runtime.PushValidatedStepLoop(state, *module);
+    runtime.m_EntryRef = lua_ref(state, -1);
+    lua_pop(state, 1);
+}
+
+void Runtime::PushValidatedStepLoop(lua_State* state, const Module& module)
+{
+    lua_getref(state, module.Reference);
     if (!lua_istable(state, -1))
         luaL_error(state, "Entry must return a table with stepLoop and schemaHashes");
     lua_pushliteral(state, "schemaHashes");
     lua_rawget(state, -2);
-    runtime.VerifyModuleHashes(state, -1);
+    VerifyModuleHashes(state, -1);
     lua_pop(state, 1);
     lua_pushliteral(state, "stepLoop");
     lua_rawget(state, -2);
     if (!lua_isfunction(state, -1))
         luaL_error(state, "Entry module must return a stepLoop function");
-    runtime.m_EntryRef = lua_ref(state, -1);
-    lua_pop(state, 2);
+    lua_remove(state, -2);
 }
 
 void Runtime::CreateStepThread(lua_State* state, void* context)
@@ -1572,7 +1600,7 @@ void Runtime::CreateStepThread(lua_State* state, void* context)
     }
     lua_settop(thread, 0);
     runtime.m_StepThread = thread;
-    runtime.m_EntryRef = lua_unref(state, runtime.m_EntryRef);
+    // The registry keeps the boot function alive for identity checks until lua_close.
 }
 
 struct Runtime::BuiltinBinding

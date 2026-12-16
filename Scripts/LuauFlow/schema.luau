@@ -59,8 +59,18 @@ function Schema.registered(name: string): Protocol?
     return registered[name]
 end
 
+local exported: { [string]: Protocol }? = nil
+
 function Schema.activate(registry: Registry?)
     active = registry
+    exported = nil
+end
+
+function Schema.exportedModules(): { [string]: Protocol }
+    if not exported then
+        exported = table.freeze(table.clone(assert(active).modules))
+    end
+    return exported :: { [string]: Protocol }
 end
 
 function Schema.protocol(name: string): Protocol?
@@ -86,6 +96,7 @@ function Schema.prepareReload(protocols: { Protocol }): { [string]: Protocol }
 end
 
 function Schema.commitReload(protocols: { Protocol })
+    if #protocols > 0 then exported = nil end
     local registry = active
     for _, protocol in ipairs(protocols) do
         local name = protocol.Module
