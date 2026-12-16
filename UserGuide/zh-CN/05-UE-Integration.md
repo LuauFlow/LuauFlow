@@ -465,6 +465,8 @@ bool StartSecondWorld(ULuauFlowSubsystem& Registry, const FLuauFlowWorldConfig& 
 
 在 **Tools → LuauFlow** 中执行下列操作。`LuauFlowEditor` 只随 Editor 目标加载。
 
+宿主子系统可在初始化时调用默认 LuauFlow 子系统的 `ObserveInstances`。它先订阅通知，再从键 0 开始按顺序回放已有实例。每个 Runtime 对象只绑定一次，宿主关闭时移除两个委托句柄。实例销毁后丢弃旧票据，同键重建会分配新的 RuntimeId。若日志提示错过 Boot 配置，在安全帧边界重启对应实例，补齐日志列出的宿主能力。
+
 在 PIE 控制台设置 `luauflow.PIEInstance 0` 和 `luauflow.RuntimeKey 7` 后再调试、导出或热重载。PIE 选择值 `-1` 允许所有符合条件的世界，DAP 只连接其中一个。多世界调试请显式指定 PIE 编号。
 
 | 菜单或入口 | 操作与验证 |

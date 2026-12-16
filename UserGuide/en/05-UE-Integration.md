@@ -465,6 +465,8 @@ In default replication a pure client is Passive. Projects can select `MassPhase`
 
 Use **Tools → LuauFlow** in the Editor. The `LuauFlowEditor` module loads only for Editor targets.
 
+A world subsystem can call `ObserveInstances` on the default LuauFlow subsystem during initialization. It subscribes first, then calls the add delegate for each existing key in order, starting at 0. Bind once per runtime object and release both delegate handles when the host shuts down. After a key is destroyed, discard its tickets. A replacement has a new RuntimeId. If the Output Log reports missed Boot configuration, restart that runtime at a safe frame boundary to register the missing host capabilities.
+
 In PIE, use `luauflow.PIEInstance 0` and `luauflow.RuntimeKey 7` before debugging, exporting types or reloading. PIE index `-1` considers all eligible worlds. DAP attaches to one of them, so select an explicit PIE index for multiple worlds.
 
 | Menu or entry | Procedure and expected result |
