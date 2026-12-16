@@ -1,0 +1,61 @@
+schema: 1
+module: BatchTypes
+id_range: [0x9100, 0x91FF]
+deterministic: true
+imports: [Core]
+targets: [cpp, luau]
+output:
+  cpp_dir: generated
+  luau_dir: generated
+
+structs:
+  Inner:
+    fields:
+      - { name: Amount, type: fixed }
+      - { name: Goal, type: handle }
+  Outer:
+    fields:
+      - { name: Key, type: u16 }
+      - { name: Detail, type: Inner }
+
+messages:
+  - name: RecordIn
+    id: 0x9101
+    dir: in
+    fields:
+      - { name: Record, type: Outer }
+  - name: RecordOut
+    id: 0x9181
+    dir: out
+    fields:
+      - { name: Copy, type: Outer }
+  - name: ReorderedOut
+    id: 0x9182
+    dir: out
+    fields:
+      - { name: Entity, type: handle }
+      - { name: Amount, type: fixed }
+      - { name: Key, type: u16 }
+  - name: RequiredOut
+    id: 0x9183
+    dir: out
+    fields:
+      - { name: Name, type: name }
+      - { name: Param, type: i32 }
+      - { name: Other, type: handle, required: true }
+  - name: AsyncOut
+    id: 0x9184
+    dir: out
+    dispatch: host_executor
+    async_token_field: Token
+    fields:
+      - { name: Token, type: u32 }
+      - { name: Param, type: i32 }
+      - { name: Other, type: handle }
+  - name: InvalidVisitorOut
+    id: 0x9185
+    dir: out
+    fields:
+      - { name: Name, type: name }
+      - { name: Param, type: i32 }
+      - { name: Other, type: handle }

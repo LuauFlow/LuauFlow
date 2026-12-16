@@ -18,6 +18,7 @@ namespace lf
 namespace
 {
 bool OwnsLiveFrameworkState(std::string_view path);
+constexpr int BatchTag = LUA_LUTAG_LIMIT - 1;
 
 bool ReadUInt(lua_State* state, int index, double limit, double& value)
 {
@@ -30,7 +31,7 @@ bool ReadUInt(lua_State* state, int index, double limit, double& value)
 std::uint64_t ReadEntityId(lua_State* state, int index)
 {
     if (lua_type(state, index) == LUA_TLIGHTUSERDATA)
-        return Handle{reinterpret_cast<std::uintptr_t>(lua_tolightuserdata(state, index))}.GetEntityId();
+        return Handle{reinterpret_cast<std::uintptr_t>(lua_tolightuserdatatagged(state, index, 0))}.GetEntityId();
     double id = 0;
     return ReadUInt(state, index, static_cast<double>(Handle::EntityIdMask), id)
         ? static_cast<std::uint64_t>(id) : 0;
@@ -1807,6 +1808,8 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
     {
         lua_pushcfunction(state, PreflightInbound, "preflightInbound");
         lua_setfield(state, -2, "preflightInbound");
+        lua_pushcfunction(state, BindBatchDriver, "bindBatchDriver");
+        lua_setfield(state, -2, "bindBatchDriver");
     }
     if (runtime.m_Config.Trace && !runtime.m_Config.DeterministicExecution)
     {
@@ -1864,7 +1867,7 @@ int Runtime::InvokeQuery(lua_State* state)
 
 int Runtime::PreflightInbound(lua_State* state)
 {
-    const auto& rt = FromVm(state);
+    auto& rt = FromVm(state);
     if (state != rt.m_StepThread || rt.m_Phase != FramePhase::Preparing || !rt.m_Inbound)
         return 0;
     const auto frame = rt.m_Inbound->Front();
@@ -1873,6 +1876,7 @@ int Runtime::PreflightInbound(lua_State* state)
     // A mock or a copied frame must always go through the full Luau validator.
     if (!data || data != frame.Data)
         return 0;
+    rt.m_InboundChecked = false;
     if (capacity < frame.Size || frame.Size < sizeof(FrameHeader))
         luaL_error(state, "Truncated inbound frame");
     const auto header = ReadUnaligned<FrameHeader>(frame.Data);
@@ -1898,6 +1902,243 @@ int Runtime::PreflightInbound(lua_State* state)
     }
     if (offset != frame.Size)
         luaL_error(state, "Trailing inbound frame bytes");
+    rt.m_InboundChecked = true;
+    lua_pushboolean(state, true);
+    return 1;
+}
+
+// Capture the dispatcher and its private row reader once. Scripts that import
+// the public host facade cannot mint views or point them at an arbitrary buffer.
+int Runtime::BindBatchDriver(lua_State* state)
+{
+    const auto& rt = FromVm(state);
+    if (!rt.m_ExecutingModule || rt.m_ExecutingModule->Path != "@luauflow/inbound" ||
+        rt.m_State != RuntimeState::Booting || !lua_isfunction(state, 1) || !lua_istable(state, 2))
+        return 0;
+    lua_newtable(state);
+    lua_pushvalue(state, 1);
+    lua_pushcclosure(state, BatchRead, "batch.read", 1);
+    lua_pushvalue(state, 2);
+    lua_pushcclosure(state, BatchForward, "batch.forward", 1);
+    lua_pushcclosure(state, BatchIndex, "batch.__index", 2);
+    lua_setfield(state, -2, "__index");
+    lua_pushboolean(state, false);
+    lua_setfield(state, -2, "__metatable");
+    lua_setreadonly(state, -1, true);
+    lua_pushcclosure(state, RunBatch, "dispatchBatch", 1);
+    return 1;
+}
+
+int Runtime::RunBatch(lua_State* state)
+{
+    auto& rt = FromVm(state);
+    if (!rt.m_InboundChecked || rt.m_Phase != FramePhase::Preparing || state != rt.m_StepThread ||
+        rt.m_State != RuntimeState::Running || rt.m_Batch.View || rt.m_DebuggerAttached)
+        return 0;
+    // Arguments: sealed frame, byte cursor, remaining messages, context,
+    // handler, current epoch, expected message id, expected entity id.
+    const auto frame = rt.m_Inbound->Front();
+    std::size_t capacity = 0;
+    double cursor = 0, remaining = 0, epoch = 0, messageId = 0;
+    if (lua_tobuffer(state, 1, &capacity) != frame.Data || capacity < frame.Size ||
+        !ReadUInt(state, 2, UINT32_MAX, cursor) || cursor < sizeof(FrameHeader) ||
+        cursor + sizeof(MessageHeader) > frame.Size || !ReadUInt(state, 3, UINT32_MAX, remaining) ||
+        remaining < 2 || !lua_istable(state, 4) || !lua_isfunction(state, 5) ||
+        !ReadUInt(state, 6, UINT16_MAX, epoch) || !ReadUInt(state, 7, UINT16_MAX, messageId))
+        return 0;
+    const auto first = static_cast<std::uint32_t>(cursor);
+    const auto header = ReadUnaligned<MessageHeader>(frame.Data + first);
+    const auto* meta = rt.m_Schema.FindMessageMeta(header.MessageId);
+    if (!meta || meta->Dir != BufferDir::Inbound || meta->BatchLayout.empty() || meta->HasAsyncToken ||
+        header.MessageId != messageId || header.PayloadSize != meta->PrefixSize ||
+        header.GetTarget().GetEntityId() != ReadEntityId(state, 8))
+        return 0;
+    const auto subject = rt.m_Handles.ResolveById(header.GetTarget().GetEntityId());
+    if (subject.Handle.IsZero() || subject.HostEpoch != epoch ||
+        (header.GetTarget().Raw > Handle::EntityIdMask && subject.Handle != header.GetTarget()))
+        return 0;
+    const auto stride = sizeof(MessageHeader) + header.PayloadSize;
+    const auto limit = (std::min)(static_cast<std::uint32_t>(remaining), 256u);
+    std::uint32_t count = 0;
+    auto pos = static_cast<std::size_t>(first);
+    while (count < limit && stride <= frame.Size - pos)
+    {
+        const auto next = ReadUnaligned<MessageHeader>(frame.Data + pos);
+        if (next.MessageId != header.MessageId || next.PayloadSize != header.PayloadSize ||
+            next.GetTarget() != header.GetTarget())
+            break;
+        pos += stride;
+        ++count;
+    }
+    if (count < 2) return 0;
+
+    // A value token is unique in this VM and never reused. A table or a
+    // userdata per callback would keep allocating GC pages at high throughput.
+    // Luau shares the lightuserdata metatable, so borrow it only for the
+    // non-yieldable call. Respect any existing host metatable by falling back.
+    if (rt.m_BatchSequence == UINTPTR_MAX) return 0;
+    auto* view = reinterpret_cast<void*>(static_cast<std::uintptr_t>(++rt.m_BatchSequence));
+    lua_pushlightuserdatatagged(state, view, BatchTag);
+    const int borrow = lua_gettop(state);
+    if (lua_getmetatable(state, borrow)) return 0;
+    lua_pushvalue(state, 5);
+    lua_pushvalue(state, 4);
+    lua_pushvalue(state, borrow);
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_setmetatable(state, borrow);
+    const auto rejected = rt.Usage(Resource::VMBytes).Rejections;
+    rt.m_Batch = {view, meta, rt.m_RuntimeId, rt.m_FrameIndex, first, count, subject.Handle};
+    const int status = lua_pcall(state, 2, 1, 0);
+    rt.m_Batch = {};
+    lua_pushnil(state);
+    lua_setmetatable(state, borrow);
+    if (status == LUA_ERRMEM)
+    {
+        if (rt.m_RejectedVmBytes && rt.Usage(Resource::VMBytes).Rejections != rejected)
+        {
+            rt.RecordVmLimit();
+            rt.Fault("Batch callback exceeded VM memory limit", FaultKind::ResourceLimit, Resource::VMBytes);
+        }
+        else
+            rt.Fault("Out of memory in batch callback");
+        lua_error(state);
+    }
+    lua_pushnumber(state, count);
+    lua_pushboolean(state, status == LUA_OK);
+    lua_pushvalue(state, -3);
+    return 3;
+}
+
+Runtime& Runtime::RequireBatch(lua_State* state)
+{
+    auto& rt = FromVm(state);
+    const auto& batch = rt.m_Batch;
+    if (!batch.View || rt.m_StepThread != state || rt.m_Phase != FramePhase::Preparing ||
+        rt.m_State != RuntimeState::Running || batch.RuntimeId != rt.m_RuntimeId ||
+        batch.Frame != rt.m_FrameIndex || lua_tolightuserdatatagged(state, 1, BatchTag) != batch.View ||
+        reinterpret_cast<std::uintptr_t>(batch.View) != rt.m_BatchSequence)
+        luaL_error(state, "Expired or foreign LuauFlow batch");
+    return rt;
+}
+
+int Runtime::BatchIndex(lua_State* state)
+{
+    const auto& batch = RequireBatch(state).m_Batch;
+    std::size_t size = 0;
+    const auto* value = luaL_checklstring(state, 2, &size);
+    const std::string_view key(value, size);
+    if (key == "count") lua_pushnumber(state, batch.Count);
+    else if (key == "read") lua_pushvalue(state, lua_upvalueindex(1));
+    else if (key == "forward") lua_pushvalue(state, lua_upvalueindex(2));
+    else return 0;
+    return 1;
+}
+
+int Runtime::BatchRead(lua_State* state)
+{
+    auto& rt = RequireBatch(state);
+    const auto& batch = rt.m_Batch;
+    double row = 0;
+    if (!ReadUInt(state, 2, batch.Count, row) || !row || !lua_istable(state, 3) ||
+        lua_getreadonly(state, 3) || lua_getmetatable(state, 3))
+        luaL_error(state, "Invalid batch row or payload storage");
+    const auto stride = sizeof(MessageHeader) + batch.Meta->PrefixSize;
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_pushnumber(state, batch.Meta->MessageId);
+    if (!rt.m_Inbound->FrontStorage().PushLuauBuffer(state))
+        luaL_error(state, "Unavailable batch frame");
+    lua_pushnumber(state, static_cast<double>(batch.First + sizeof(MessageHeader) +
+        (static_cast<std::size_t>(row) - 1) * stride));
+    lua_pushnumber(state, batch.Meta->PrefixSize);
+    lua_pushvalue(state, 3);
+    lua_call(state, 5, 1);
+    return 1;
+}
+
+int Runtime::BatchForward(lua_State* state)
+{
+    auto& rt = RequireBatch(state);
+    const auto& batch = rt.m_Batch;
+    const auto fail = [](lua_State* s) { lua_pushboolean(s, false); return 1; };
+    double id = 0;
+    if (!ReadUInt(state, 2, UINT16_MAX, id)) return fail(state);
+    const auto* out = rt.m_Schema.FindMessageMeta(static_cast<std::uint16_t>(id));
+    if (!out || out->Dir != BufferDir::Outbound || out->HasAsyncToken ||
+        out->PrefixSize != batch.Meta->PrefixSize || out->BatchLayout != batch.Meta->BatchLayout ||
+        out->MessageId == gen::Core::CancelAction::MessageId || out->MessageId == gen::Core::RequestDespawn::MessageId ||
+        out->MessageId == gen::Core::DebugStateChanged::MessageId || out->MessageId == gen::Core::DebugLog::MessageId)
+        return fail(state);
+
+    constexpr int writer = lua_upvalueindex(1);
+    auto& storage = rt.m_Outbound->Storage();
+    if (lua_getreadonly(state, writer)) return fail(state);
+    lua_rawgetfield(state, writer, "buf");
+    lua_rawgetfield(state, writer, "cursor");
+    lua_rawgetfield(state, writer, "count");
+    lua_rawgetfield(state, writer, "cap");
+    std::size_t capacity = 0;
+    double cursor = 0, existing = 0, declared = 0;
+    if (lua_tobuffer(state, -4, &capacity) != storage.Data() || capacity != storage.Capacity() ||
+        !ReadUInt(state, -3, UINT32_MAX, cursor) || cursor < sizeof(FrameHeader) || cursor > capacity ||
+        !ReadUInt(state, -2, UINT32_MAX - batch.Count, existing) ||
+        existing * sizeof(MessageHeader) > cursor - sizeof(FrameHeader) ||
+        !ReadUInt(state, -1, UINT32_MAX, declared) || declared != capacity)
+        return fail(state);
+    lua_pop(state, 4);
+    const auto nextCount = static_cast<std::uint32_t>(existing) + batch.Count;
+    const auto quota = rt.m_Policy.Limits.MaxOutboundMessagesPerStep;
+    if (quota && nextCount > quota)
+    {
+        rt.Account(Resource::Outbound, nextCount, quota);
+        return fail(state);
+    }
+    const auto offset = static_cast<std::size_t>(cursor);
+    const auto stride = sizeof(MessageHeader) + out->PrefixSize;
+    const auto bytes = stride * batch.Count;
+    if (offset > storage.MaxBufferBytes() || bytes > storage.MaxBufferBytes() - offset)
+    {
+        ++rt.m_Stats.OverflowCount;
+        return fail(state);
+    }
+    const auto required = offset + bytes;
+    if (required > capacity)
+    {
+        const auto status = storage.GrowWithLuau(state, offset, required, true);
+        if (status != BufferStatus::Ok)
+        {
+            if (status == BufferStatus::Overflow) ++rt.m_Stats.OverflowCount;
+            return fail(state);
+        }
+        // The four writer keys were interned and verified before the reserve.
+        lua_rawsetfield(state, writer, "buf");
+        lua_pushnumber(state, static_cast<double>(storage.Capacity()));
+        lua_rawsetfield(state, writer, "cap");
+    }
+    const auto* src = rt.m_Inbound->Front().Data + batch.First;
+    auto* dst = storage.Data() + offset;
+    const auto target = batch.Target.GetEntityId();
+    const MessageHeader header{out->MessageId, out->PrefixSize,
+        static_cast<std::uint32_t>(target), static_cast<std::uint32_t>(target >> 32)};
+    for (std::uint32_t i = 0; i < batch.Count; ++i, src += stride, dst += stride)
+    {
+        std::memcpy(dst, &header, sizeof(header));
+        auto* payload = dst + sizeof(header);
+        std::memcpy(payload, src + sizeof(header), out->PrefixSize);
+        struct Destination { std::uint8_t* Data; std::uint16_t Size; } destination{payload, out->PrefixSize};
+        if (out->VisitHandles && !out->VisitHandles(payload, out->PrefixSize,
+            [](std::uint16_t at, Handle wire, bool requiredHandle, void* context) noexcept {
+                const auto& output = *static_cast<Destination*>(context);
+                if (std::size_t{at} + sizeof(wire) > output.Size) return false;
+                const auto entity = wire.GetEntityId();
+                std::memcpy(output.Data + at, &entity, sizeof(entity));
+                return !requiredHandle || entity != 0;
+            }, &destination))
+            return fail(state);
+    }
+    lua_pushnumber(state, static_cast<double>(required));
+    lua_rawsetfield(state, writer, "cursor");
+    lua_pushnumber(state, nextCount);
+    lua_rawsetfield(state, writer, "count");
     lua_pushboolean(state, true);
     return 1;
 }
@@ -2247,6 +2488,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     // Staging may return Busy without consuming the frame. From here on, even a
     // failed Luau front-buffer allocation belongs to this step.
     m_FrameIndex = frameIndex;
+    m_InboundChecked = false;
     status = m_Inbound->FlushToFront(frameIndex);
     if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Seal);
     if (status != BufferStatus::Ok)

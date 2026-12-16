@@ -205,9 +205,22 @@ def test_extended_schema_and_three_backend_goldens():
     fixture_output = EXTENDED_FIXTURE.parent / "generated"
     outputs = {file: text for file, text in gen.render_outputs(modules, gen.TARGETS).items()
                if file.parent == fixture_output}
-    assert len(outputs) == 4
+    assert {file.name for file in outputs} == {
+        "ExtendedTypes.buffer.gen.hpp", "ExtendedTypes.buffer.gen.luau", "ExtendedTypes.buffer.gen.cs",
+        "BatchTypes.buffer.gen.hpp", "BatchTypes.buffer.gen.luau", "_manifest.gen.luau",
+    }
     for file, generated in outputs.items():
         assert file.read_bytes() == generated.encode("utf-8")
+
+
+def test_batch_layout_uses_exact_structure_and_constraints():
+    modules = gen.load_protocols([CORE, EXTENDED_FIXTURE])
+    batch = {m.name: gen.batch_layout(m) for m in modules["BatchTypes"].messages}
+    core = {m.name: gen.batch_layout(m) for m in modules["Core"].messages}
+    assert batch["RecordIn"] == batch["RecordOut"] != batch["ReorderedOut"]
+    assert core["Signal"] == core["EmitSignal"] != batch["RequiredOut"]
+    assert batch["AsyncOut"] == ""
+    assert gen.batch_layout(modules["ExtendedTypes"].messages[0]) == ""
 
 
 def test_array_branch_width_and_fixed_pod_validators():

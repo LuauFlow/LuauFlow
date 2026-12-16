@@ -105,6 +105,8 @@ struct MessageMeta
     PayloadValidatorFn ValidatePayload = nullptr;
     VisitHandlesFn VisitHandles = nullptr;
     bool HasRequiredHandles = false;
+    // Exact generated fixed-layout descriptor. Empty means row dispatch only.
+    std::string_view BatchLayout{};
 
     bool AcceptsPayload(const std::uint8_t* payload, std::size_t size) const noexcept
     {

@@ -133,9 +133,9 @@ inline bool VisitMoveToEntityHandles(const std::uint8_t* payload, std::uint16_t 
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 6> Messages{{
-    {Damaged::MessageId, Damaged::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
-    {InputCommand::MessageId, InputCommand::Dir, 17, 17, 17, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
-    {MovementEvent::MessageId, MovementEvent::Dir, 5, 5, 5, false, 0, lf::DispatchMode::None, nullptr, nullptr, false},
+    {Damaged::MessageId, Damaged::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:handle:8,8:f32:4,12:name:4"},
+    {InputCommand::MessageId, InputCommand::Dir, 17, 17, 17, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:vec3:12,16:bool:1"},
+    {MovementEvent::MessageId, MovementEvent::Dir, 5, 5, 5, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:u8:1,1:f32:4"},
     {MoveTo::MessageId, MoveTo::Dir, 21, 21, 21, true, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
     {MoveToEntity::MessageId, MoveToEntity::Dir, 17, 17, 17, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToEntityPayload, VisitMoveToEntityHandles, true},
     {StopMove::MessageId, StopMove::Dir, 0, 0, 0, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},

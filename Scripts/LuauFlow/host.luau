@@ -23,6 +23,7 @@ export type Bindings = {
     native: {
         growOutbound: Grow,
         preflightInbound: ((buffer) -> boolean?)?,
+        bindBatchDriver: ((any, any) -> any)?,
         internName: (string) -> number,
         moduleScope: () -> (string?, boolean),
         isDenseArray: ((any) -> boolean)?,

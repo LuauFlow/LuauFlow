@@ -38,6 +38,8 @@ SchemaStatus SchemaRegistry::Register(std::string_view name, std::uint64_t hash,
             message.PrefixSize > message.MinWireSize || message.MinWireSize > message.MaxWireSize ||
             (!message.ValidatePayload && (message.PrefixSize != message.MinWireSize ||
                 message.MinWireSize != message.MaxWireSize)) ||
+            (!message.BatchLayout.empty() && (message.HasAsyncToken || !message.PrefixSize ||
+                message.MinWireSize != message.PrefixSize || message.MaxWireSize != message.PrefixSize)) ||
             (message.HasRequiredHandles && !message.ValidatePayload && !message.VisitHandles) ||
             (message.HasAsyncToken && (message.Dir != BufferDir::Outbound ||
                 std::size_t{message.TokenOffset} + sizeof(std::uint32_t) > message.PrefixSize)))
@@ -56,18 +58,23 @@ SchemaStatus SchemaRegistry::Register(std::string_view name, std::uint64_t hash,
         localMask |= extension.Mask;
     }
 
-    Module module{std::string(name), hash, bDeterministic, {}};
+    Module module{std::string(name), hash, bDeterministic, {}, {}};
     module.Imports.reserve(imports.size());
     for (const std::string_view dependency : imports)
         module.Imports.emplace_back(dependency);
     m_Modules.push_back(std::move(module));
+    auto& layouts = m_Modules.back().Layouts;
+    layouts.reserve(messages.size()); // short strings must not move as this page fills
 
     for (const MessageMeta& message : messages)
     {
         auto& page = m_MessagePages[message.MessageId >> 8];
         if (!page)
             page = std::make_unique<MessagePage>();
-        (*page)[message.MessageId & 0xFFu] = message;
+        auto& entry = (*page)[message.MessageId & 0xFFu];
+        entry = message;
+        if (!message.BatchLayout.empty())
+            entry->BatchLayout = layouts.emplace_back(message.BatchLayout);
         if (message.Dir == BufferDir::Outbound && message.VisitHandles)
             m_MaxHandlePayloadSize = (std::max)(m_MaxHandlePayloadSize, message.MaxWireSize);
     }

@@ -467,6 +467,12 @@ private:
     static int ModuleScope(lua_State* state);
     static int Require(lua_State* state);
     static int PreflightInbound(lua_State* state);
+    static int BindBatchDriver(lua_State* state);
+    static int RunBatch(lua_State* state);
+    static Runtime& RequireBatch(lua_State* state);
+    static int BatchIndex(lua_State* state);
+    static int BatchRead(lua_State* state);
+    static int BatchForward(lua_State* state);
     static int GrowOutbound(lua_State* state);
     static int InternNameNative(lua_State* state);
     static int ResolveHandleInfo(lua_State* state);
@@ -577,6 +583,17 @@ private:
     std::map<std::string, std::vector<DebugBreakpoint>, std::less<>> m_DebugBreakpoints;
     std::vector<int> m_DebugValueRefs;
     bool m_DebugOutputEnabled = false;
+    // Non-owning, valid only on the Step coroutine during a non-yieldable callback.
+    struct BatchBorrow
+    {
+        const void* View = nullptr;
+        const MessageMeta* Meta = nullptr;
+        std::uint64_t RuntimeId = 0;
+        std::uint32_t Frame = 0, First = 0, Count = 0;
+        Handle Target{};
+    } m_Batch;
+    std::uint64_t m_BatchSequence = 0;
+    bool m_InboundChecked = false;
     Watchdog m_Watchdog;
     bool m_FirstStepPending = true;
     ModuleLoadTimings m_BootTimings, m_HotReloadTimings;

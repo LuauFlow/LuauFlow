@@ -100,7 +100,7 @@ inline bool VisitSetSyncedStateHandles(const std::uint8_t* payload, std::uint16_
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 2> Messages{{
-    {SetSyncedState::MessageId, SetSyncedState::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitSetSyncedStateHandles, false},
+    {SetSyncedState::MessageId, SetSyncedState::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitSetSyncedStateHandles, false, "v1/0:CorePresentation.StateFlags/u32:4,4:u8:1,5:u8:1,6:u8:1,7:u8:1,8:handle:8"},
     {PlayAction::MessageId, PlayAction::Dir, 10, 10, 10, true, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};

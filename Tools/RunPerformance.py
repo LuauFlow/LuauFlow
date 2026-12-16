@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXE = "LuauFlowPerf" + (".exe" if sys.platform == "win32" else "")
 CASES = {
+    "Perf.MessageBatch": [(s, 10000, 1) for s in ("echo", "view", "forward")],
     "Perf.MessagePipeline": [("echo", 10000, 1), ("noop", 10000, 1), ("unbound", 10000, 1)],
     "Perf.MessageScaling": [("echo", k, e) for k in (100, 1000, 5000, 10000) for e in (1, 100)],
     "Perf.WatchdogOverhead": [(s, 10000, 1) for s in ("echo", "callback", "budget", "watchdog")],
@@ -52,7 +53,7 @@ def summarize(path, case, frames, diagnostic):
     data["worstFrame"] = {key: int(max(rows, key=lambda r: int(r[key]))["frame"]) for key in ("wall", "gc")}
     failures = []
     if not diagnostic:
-        if count == 10000 and entities == 1 and mode in ("echo", "callback", "budget", "watchdog"):
+        if count == 10000 and entities == 1 and mode in ("echo", "callback", "budget", "watchdog", "forward"):
             if wall["mean"] >= 800000: failures.append("mean")
             if wall["p95"] >= 1000000: failures.append("P95")
         if mode == "empty":

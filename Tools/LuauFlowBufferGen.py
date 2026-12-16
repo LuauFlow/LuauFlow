@@ -1352,6 +1352,25 @@ def cpp_extended(msg):
     return lines + ["};", ""]
 
 
+def batch_layout(message):
+    """Unambiguous structural equality, independent of message and field names."""
+    if message.extended or message.async_token != "-" or not message.fields:
+        return ""
+
+    def field_layout(member):
+        if isinstance(member.definition, StructDef):
+            kind = "{" + ",".join(map(field_layout, member.definition.fields)) + "}"
+        elif isinstance(member.definition, TypeDef):
+            kind = member.definition.qualified + "/" + member.definition.underlying
+        else:
+            kind = member.primitive
+        count = f"[{member.count}]" if member.count is not None else ""
+        required = "!" if member.required else ""
+        return f"{member.offset}:{kind}{count}{required}:{member.size}"
+
+    return "v1/" + ",".join(map(field_layout, message.fields))
+
+
 def render_cpp(protocol, modules):
     lines = [
         f"// {COPYRIGHT}",
@@ -1420,8 +1439,10 @@ def render_cpp(protocol, modules):
         validator = f"Validate{msg.name}Payload" if msg.validates_payload else "nullptr"
         visitor = f"Visit{msg.name}Handles" if msg.visits_handles else "nullptr"
         required = str(msg.has_required_handles).lower()
+        layout = batch_layout(msg)
+        suffix = f', "{layout}"' if layout else ""
         lines.append(f"    {{{name}::MessageId, {name}::Dir, {msg.prefix_size}, {msg.min_size}, {msg.max_size}, "
-                     f"{async_literal}, {msg.token_offset}, lf::DispatchMode::{dispatch}, {validator}, {visitor}, {required}}},")
+                     f"{async_literal}, {msg.token_offset}, lf::DispatchMode::{dispatch}, {validator}, {visitor}, {required}{suffix}}},")
     lines += ["}};"]
     if protocol.extends_flags is None:
         lines.append("inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};")

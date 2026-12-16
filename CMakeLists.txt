@@ -292,6 +292,7 @@ if(BUILD_TESTING)
 
     add_executable(LuauFlowCoreAcceptanceTest
         tests/test_extended_types.cpp
+        tests/test_batches.cpp
         tests/test_core_acceptance.cpp
         tests/test_actions.cpp
         tests/test_protocol.cpp
@@ -325,6 +326,12 @@ if(BUILD_TESTING)
         Core.OomProtectedBoundary
         Core.NativeFramePreflight
         Core.BufferRoundtrip10K
+        Core.BufferBatchView10K
+        Core.BufferBatchForward10K
+        Core.MixedBatchDispatch
+        Core.BatchLifetime
+        Core.BatchOverflow
+        Core.BatchFixedLayouts
         Core.SchemaHashPolicies
         Core.HotReloadAtomicTransaction
         Core.DebuggerPausedThreadStack

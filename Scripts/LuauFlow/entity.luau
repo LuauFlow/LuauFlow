@@ -27,6 +27,12 @@ type TerminalSlot = {
     delivered: boolean,
 }
 export type EventHandler = (EntityContext, Payload) -> string?
+export type Batch = {
+    count: number,
+    read: (Batch, number, Payload) -> boolean,
+    forward: (Batch, number) -> boolean,
+}
+export type BatchHandler = (EntityContext, Batch) -> string?
 export type StateNode = {
     nameId: number,
     path: string,
@@ -38,6 +44,7 @@ export type StateNode = {
     run: ((EntityContext) -> string?)?,
     on: { [string]: string | EventHandler }?,
     resolved: { [string]: string | EventHandler }?,
+    batches: { [string]: BatchHandler }?,
 }
 export type Machine = {
     name: string,

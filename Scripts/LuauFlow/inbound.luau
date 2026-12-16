@@ -175,9 +175,40 @@ local function migrate(ctx: Context, reader: Reader, payload: Payload)
     Entity.migrated(ctx)
 end
 
+local function readRow(id: number, inbound: buffer, offset: number, size: number, dst: Payload): boolean
+    local reader = readers[id]
+    if not reader.handlerSlot then table.clear(dst) end
+    return reader.read(inbound, offset, size, dst, true)
+end
+
+local bindBatch = if Host.bindings then Host.bindings.native.bindBatchDriver else nil
+local runBatch = if bindBatch then bindBatch(readRow, Wire.out) else nil
+
+local function tryBatch(inbound: buffer, cursor: number, remaining: number, id: number, target: number, reader: Reader): number
+    if id == Core.Id.EntitySpawned or id == Core.Id.EntityDespawned or id == Core.Id.ActionDone or
+        id == Core.Id.HostMigrated or terminalFallbacks.byId[id] then return 0 end
+    local ctx = Entity.find(target)
+    if not ctx or ctx._faulted or ctx._dead or ctx._despawning or ctx.machine.onDespawn then return 0 end
+    local node = ctx.active[#ctx.active]
+    local handler = if node and node.batches then node.batches[reader.name] else nil
+    if not handler or not node.resolved or type(node.resolved[reader.name]) ~= "function" then return 0 end
+    local wait = rawget(ctx, "_wait")
+    local terminal = rawget(ctx, "_pendingTerminal")
+    local action = rawget(ctx, "_pendingAction")
+    if (wait and wait.state == "Event") or (terminal and (terminal.fallback or terminal.writer or terminal.delivered))
+        or (action and action.onDone) or type(rawget(ctx, "_resumeKind")) == "function" then return 0 end
+
+    HFSM.beginBatch(ctx)
+    local consumed, ok, result = runBatch(inbound, cursor, remaining, ctx, handler, ctx.hostEpoch, id, target)
+    HFSM.endBatch(ctx, ok, result)
+    return consumed or 0
+end
+
 function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
     local cursor = Wire.FrameSize
-    for _ = 1, count do
+    local batches = count > 1 and runBatch and HFSM.batchesEnabled()
+    local remaining = count
+    while remaining > 0 do
         -- Schema.assertFrame has checked every boundary before the first handler.
         local id = buffer.readu16(inbound, cursor)
         local size = buffer.readu16(inbound, cursor + 2)
@@ -186,6 +217,15 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
         assert(offset <= stop and size <= stop - offset, "Truncated inbound payload")
         local reader = readers[id]
         assert(reader, "No reader for inbound message")
+        if batches and remaining > 1 then
+            local consumed = tryBatch(inbound, cursor, remaining, id, target, reader)
+            if consumed > 0 then
+                cursor += consumed * (Wire.MessageSize + size)
+                remaining -= consumed
+                continue
+            end
+        end
+        remaining -= 1
         -- Flat messages reuse a cleared root. Nested decoder tables stay private.
         local payload = reader.payload
         if not reader.handlerSlot then

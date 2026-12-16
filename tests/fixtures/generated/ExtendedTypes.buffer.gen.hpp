@@ -1016,8 +1016,8 @@ inline constexpr std::array<lf::MessageMeta, 6> Messages{{
     {ExtendedContainersView::MessageId, ExtendedContainersView::Dir, 9, 15, 65, false, 0, lf::DispatchMode::None, ValidateExtendedContainersPayload, nullptr, true},
     {LargeEventView::MessageId, LargeEventView::Dir, 0, 2, 22530, false, 0, lf::DispatchMode::None, ValidateLargeEventPayload, nullptr, false},
     {ExtendedIntentView::MessageId, ExtendedIntentView::Dir, 13, 17, 63, true, 0, lf::DispatchMode::HostExecutor, ValidateExtendedIntentPayload, VisitExtendedIntentHandles, true},
-    {FixedArrayIntent::MessageId, FixedArrayIntent::Dir, 36, 36, 36, false, 0, lf::DispatchMode::Range, ValidateFixedArrayIntentPayload, VisitFixedArrayIntentHandles, false},
-    {StructArrayIntent::MessageId, StructArrayIntent::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, ValidateStructArrayIntentPayload, nullptr, false},
+    {FixedArrayIntent::MessageId, FixedArrayIntent::Dir, 36, 36, 36, false, 0, lf::DispatchMode::Range, ValidateFixedArrayIntentPayload, VisitFixedArrayIntentHandles, false, "v1/0:fixed[2]:16,16:handle[2]:16,32:u16[2]:4"},
+    {StructArrayIntent::MessageId, StructArrayIntent::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, ValidateStructArrayIntentPayload, nullptr, false, "v1/0:{0:fixed:8}[2]:16"},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

@@ -180,6 +180,12 @@ inline void ExpectInbound(World& world, std::initializer_list<std::uint16_t> ids
     reader.ExpectEnd();
 }
 
+void BufferBatchView10K();
+void BufferBatchForward10K();
+void MixedBatchDispatch();
+void BatchLifetime();
+void BatchOverflow();
+void BatchFixedLayouts();
 void FullCoreSchema();
 void CrossLangBinaryFixture();
 void ExtendedTypesAndStrictReject();

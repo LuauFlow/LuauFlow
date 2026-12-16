@@ -15,6 +15,8 @@ type Context = Entity.EntityContext
 export type Machine = Entity.Machine
 export type StateNode = Entity.StateNode
 export type Handlers = { [string]: string | Entity.EventHandler }
+export type Batch = Entity.Batch
+export type BatchHandlers = { [string]: Entity.BatchHandler }
 export type State = {
     initial: string?,
     children: { [string]: State }?,
@@ -23,6 +25,7 @@ export type State = {
     exit: ((Context) -> ())?,
     run: ((Context) -> string?)?,
     on: Handlers?,
+    onBatch: BatchHandlers?,
     eventNames: { string }?,
 }
 export type Definition = {
@@ -40,7 +43,11 @@ type Work = { id: number, target: string?, event: string?, snapshot: Entity.Payl
 local exitHooks: { ExitHook } = {}
 type Registration = { machine: Machine, owner: string? }
 type Migration = { ctx: Context, machine: Machine }
-type Reload = { registrations: { [number]: Registration }, prepared: { [number]: Registration }?, migrations: { Migration }? }
+local batchEnabled = false
+local batchOwner: Context? = nil
+local batchTarget: string? = nil
+local batchEvent: number? = nil
+type Reload = { batchEnabled: boolean?, registrations: { [number]: Registration }, prepared: { [number]: Registration }?, migrations: { Migration }? }
 local machines: { [number]: Registration } = {}
 local reload: Reload? = nil
 local pendingMigrations: { Migration }? = nil
@@ -76,6 +83,7 @@ local function compileStates(
         -- A leaf's immutable lookup follows the active path, including after remap.
         local resolved: Handlers = if parent and parent.resolved then table.clone(parent.resolved) else {}
         local handlers: Handlers? = nil
+        local batches: BatchHandlers? = if parent and parent.batches then table.clone(parent.batches) else nil
         if state.on then
             local indexed: Handlers = {}
             for _, event in ipairs(Ordered.keys(state.on, state.eventNames)) do
@@ -83,6 +91,16 @@ local function compileStates(
                 assert(handler, "Missing event handler: " .. event)
                 indexed[event] = handler
                 resolved[event] = handler
+                -- Overriding a row handler must also shadow any inherited batch.
+                local batch = if state.onBatch then state.onBatch[event] else nil
+                if batch and type(handler) == "function" then
+                    assert(type(batch) == "function", "Invalid batch handler")
+                    local selected: BatchHandlers = batches or {}
+                    selected[event] = batch
+                    batches = selected
+                elseif batches then
+                    batches[event] = nil
+                end
                 if type(handler) == "string" then
                     table.insert(transitionTargets, handler)
                 end
@@ -94,6 +112,7 @@ local function compileStates(
             depth = if parent then parent.depth + 1 else 1,
             enter = state.enter, exit = state.exit, run = state.run,
             on = handlers, resolved = table.freeze(resolved),
+            batches = if batches then table.freeze(batches) else nil,
         }
         paths[path] = node
         if state.children then
@@ -138,11 +157,24 @@ function HFSM.define(definition: Definition): Machine
     })
 end
 
+local function hasBatch(machine: Machine): boolean
+    if not Host.bindings or not Host.bindings.native.bindBatchDriver then return false end
+    for _, path in ipairs(Ordered.keys(machine.states)) do
+        if machine.states[path].batches then return true end
+    end
+    return false
+end
+
+function HFSM.batchesEnabled(): boolean
+    return batchEnabled
+end
+
 function HFSM.register(script: number, machine: Machine)
     local owner, candidate = Host.moduleScope()
     local target = if candidate then assert(reload, "No reload transaction").registrations else machines
     assert(script ~= 0 and target[script] == nil, "Invalid or duplicate script registration")
     target[script] = { machine = machine, owner = owner }
+    if not candidate and not batchEnabled then batchEnabled = hasBatch(machine) end
 end
 
 function HFSM.machine(script: number): Machine?
@@ -251,6 +283,11 @@ function HFSM.despawn(ctx: Context)
 end
 
 function HFSM.transition(ctx: Context, path: string, eventId: number?)
+    if batchOwner then
+        assert(type(path) == "string" and rawequal(batchOwner, ctx) and not batchTarget, "Invalid batch transition")
+        batchTarget, batchEvent = path, eventId
+        return
+    end
     local target = ctx.machine.states[path]
     assert(target, "Unknown transition target")
     local nextLeaf = leaf(target)
@@ -275,8 +312,32 @@ function HFSM.transition(ctx: Context, path: string, eventId: number?)
     Debug.stateChanged(ctx.id, if current then current.nameId else 0, nextLeaf.nameId, eventId or 0)
 end
 
+function HFSM.beginBatch(ctx: Context)
+    assert(not batchOwner, "Nested batch callback")
+    batchOwner = ctx
+end
+
+function HFSM.endBatch(ctx: Context, ok: boolean?, result: any)
+    local target, event = batchTarget, batchEvent
+    batchOwner, batchTarget, batchEvent = nil, nil, nil
+    if ok == nil then return end -- no contiguous run
+    if not ok then
+        HFSM.fault(ctx, result)
+    elseif result ~= nil and type(result) ~= "string" then
+        HFSM.fault(ctx, "Invalid batch transition result")
+    elseif not ctx._faulted and (target or result) then
+        if target and result and target ~= result then
+            HFSM.fault(ctx, "Conflicting batch transition")
+            return
+        end
+        local applied, err = Debug.protect(HFSM.transition, ctx, target or result, event)
+        if not applied then HFSM.fault(ctx, err) end
+    end
+end
+
 function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, eventId: number?,
     fields: { string }?, wireMeta: any?, captured: Entity.PayloadCopy?, handlerSlot: Entity.WireSlot?)
+    if batchOwner then assert(rawequal(batchOwner, ctx), "Foreign entity dispatch during batch") end
     local wait = rawget(ctx, "_wait")
     if wait and wait.state == "Event" then
         Scheduler.event(ctx, name, payload, eventId, fields, wireMeta, captured)
@@ -417,6 +478,12 @@ function HFSM.prepareReload(reloaded: { [string]: boolean }, replacements: { [Ma
             table.insert(migrations, { ctx = ctx, machine = replacement })
         end
     end
+    for _, script in ipairs(Ordered.keys(nextMachines)) do
+        if hasBatch(nextMachines[script].machine) then
+            candidate.batchEnabled = true
+            break
+        end
+    end
     candidate.prepared, candidate.migrations = nextMachines, migrations
     return #migrations
 end
@@ -424,6 +491,7 @@ end
 function HFSM.commitReload()
     local candidate = assert(reload)
     machines = assert(candidate.prepared)
+    batchEnabled = candidate.batchEnabled == true
     pendingMigrations = candidate.migrations
     reload = nil
 end

@@ -142,8 +142,8 @@ inline bool VisitMoveToEntityFixedHandles(const std::uint8_t* payload, std::uint
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 5> Messages{{
-    {DamagedFixed::MessageId, DamagedFixed::Dir, 20, 20, 20, false, 0, lf::DispatchMode::None, ValidateDamagedFixedPayload, nullptr, false},
-    {InputCommandFixed::MessageId, InputCommandFixed::Dir, 29, 29, 29, false, 0, lf::DispatchMode::None, ValidateInputCommandFixedPayload, nullptr, false},
+    {DamagedFixed::MessageId, DamagedFixed::Dir, 20, 20, 20, false, 0, lf::DispatchMode::None, ValidateDamagedFixedPayload, nullptr, false, "v1/0:handle:8,8:fixed:8,16:name:4"},
+    {InputCommandFixed::MessageId, InputCommandFixed::Dir, 29, 29, 29, false, 0, lf::DispatchMode::None, ValidateInputCommandFixedPayload, nullptr, false, "v1/0:name:4,4:fvec3:24,28:bool:1"},
     {MoveToFixed::MessageId, MoveToFixed::Dir, 37, 37, 37, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToFixedPayload, nullptr, false},
     {MoveToEntityFixed::MessageId, MoveToEntityFixed::Dir, 21, 21, 21, true, 0, lf::DispatchMode::HostExecutor, ValidateMoveToEntityFixedPayload, VisitMoveToEntityFixedHandles, true},
     {StopMoveFixed::MessageId, StopMoveFixed::Dir, 0, 0, 0, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false},

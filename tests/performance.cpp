@@ -102,7 +102,32 @@ HFSM.register(LF.name("Echo"), HFSM.define({
     name = "Echo", initial = "Active", stateNames = { "Active" },
     states = { Active = {
 )lua";
-    if (mode == "sleep" || mode == "pace") code += "run = sleeper,";
+    if (mode == "view" || mode == "forward")
+    {
+        const auto off = code.find("HFSM.register(");
+        std::string batch = R"lua(
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local scratch = {}
+local function consume(ctx, batch)
+    ticks += batch.count
+)lua";
+        if (mode == "view")
+            batch += R"lua(
+    local sum = 0
+    for i = 1, batch.count do
+        assert(batch:read(i, scratch))
+        sum += scratch.Param
+        echo(ctx, scratch)
+    end
+    assert(sum == batch.count * (scratch.Param + (batch.count-1) / 2))
+)lua";
+        else
+            batch += "    assert(batch:forward(Core.Id.EmitSignal))\n";
+        batch += "end\nStep.onPostStep(function() if LF.frame() > 1 then assert(ticks == 10000) end ticks = 0 end)\n";
+        code.insert(off, batch);
+        code += "on = { Signal = echo }, eventNames = { \"Signal\" }, onBatch = { Signal = consume },";
+    }
+    else if (mode == "sleep" || mode == "pace") code += "run = sleeper,";
     else if (mode == "active") code += "run = active,";
     else if (mode != "unbound") code += "on = { Signal = echo }, eventNames = { \"Signal\" },";
     code += " } },\n}))\nLF.name(\"EchoSignal\")\n";
