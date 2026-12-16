@@ -137,7 +137,14 @@ end
 
 function M.read_EntitySpawned(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.EntitySpawned], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.EntitySpawned], b, o, payload)
+        else
+            payload["Script"] = buffer.readu32(b, o)
+            payload["SpawnFlags"] = buffer.readu32(b, o + 4)
+            payload["Seed"] = buffer.readu32(b, o + 8)
+            payload["HostEpoch"] = buffer.readu16(b, o + 12)
+        end
         return true
     end
     return M.open_EntitySpawned(b, o, payloadSize, payload)
@@ -163,7 +170,11 @@ end
 
 function M.read_EntityDespawned(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.EntityDespawned], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.EntityDespawned], b, o, payload)
+        else
+            payload["Reason"] = buffer.readu8(b, o)
+        end
         return true
     end
     return M.open_EntityDespawned(b, o, payloadSize, payload)
@@ -189,7 +200,16 @@ end
 
 function M.read_HostMigrated(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.HostMigrated], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.HostMigrated], b, o, payload)
+        else
+            payload["PrevHost"] = buffer.readu8(b, o)
+            payload["NewHost"] = buffer.readu8(b, o + 1)
+            payload["PrevEpoch"] = buffer.readu16(b, o + 2)
+            payload["NewEpoch"] = buffer.readu16(b, o + 4)
+            payload["ActiveToken"] = buffer.readu32(b, o + 6)
+            payload["HandoffPolicy"] = buffer.readu8(b, o + 10)
+        end
         return true
     end
     return M.open_HostMigrated(b, o, payloadSize, payload)
@@ -215,7 +235,13 @@ end
 
 function M.read_ActionDone(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.ActionDone], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.ActionDone], b, o, payload)
+        else
+            payload["Token"] = buffer.readu32(b, o)
+            payload["HostEpoch"] = buffer.readu16(b, o + 4)
+            payload["Result"] = buffer.readu8(b, o + 6)
+        end
         return true
     end
     return M.open_ActionDone(b, o, payloadSize, payload)
@@ -241,7 +267,13 @@ end
 
 function M.read_Perceived(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.Perceived], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.Perceived], b, o, payload)
+        else
+            payload["Other"] = buffer.readu32(b, o) + buffer.readu16(b, o + 4) * 4294967296
+            payload["Sense"] = buffer.readu8(b, o + 8)
+            payload["Gained"] = buffer.readu8(b, o + 9) ~= 0
+        end
         return true
     end
     return M.open_Perceived(b, o, payloadSize, payload)
@@ -267,7 +299,13 @@ end
 
 function M.read_Signal(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.Signal], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.Signal], b, o, payload)
+        else
+            payload["Name"] = buffer.readu32(b, o)
+            payload["Param"] = buffer.readi32(b, o + 4)
+            payload["Other"] = buffer.readu32(b, o + 8) + buffer.readu16(b, o + 12) * 4294967296
+        end
         return true
     end
     return M.open_Signal(b, o, payloadSize, payload)
@@ -280,10 +318,25 @@ function M.validate_CancelAction(b: buffer, o: number, payloadSize: number): boo
 end
 
 function M.write_CancelAction(w: Wire.Writer, target: number, token: number): boolean
-    local b, o = Wire.reserve(w, M.Id.CancelAction, 4, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 4 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.CancelAction, 4, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 262277)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, token)
-    Wire.commit(w, 4)
+    w.cursor = o + 4
+    w.count += 1
     return true
 end
 
@@ -292,10 +345,25 @@ function M.validate_RequestDespawn(b: buffer, o: number, payloadSize: number): b
 end
 
 function M.write_RequestDespawn(w: Wire.Writer, target: number, reason: number): boolean
-    local b, o = Wire.reserve(w, M.Id.RequestDespawn, 1, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 1 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.RequestDespawn, 1, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 65670)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu8(b, o, reason)
-    Wire.commit(w, 1)
+    w.cursor = o + 1
+    w.count += 1
     return true
 end
 
@@ -304,13 +372,33 @@ function M.validate_EmitSignal(b: buffer, o: number, payloadSize: number): boole
 end
 
 function M.write_EmitSignal(w: Wire.Writer, target: number, name: number, param: number, other: number): boolean
-    if not Wire.validHandle(other) then return false end
-    local b, o = Wire.reserve(w, M.Id.EmitSignal, 16, target)
-    if not b then return false end
+    if type(other) ~= "number" or other < 0 or other > 281474976710655 or other ~= math.floor(other) then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 16 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.EmitSignal, 16, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 1048711)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, name)
     buffer.writei32(b, o + 4, param)
-    Wire.writeHandle(b, o + 8, other)
-    Wire.commit(w, 16)
+    if other < 4294967296 then
+        buffer.writeu32(b, o + 8, other)
+        buffer.writeu32(b, o + 8 + 4, 0)
+    else
+        Wire.writeValidatedHandle(b, o + 8, other)
+    end
+    w.cursor = o + 16
+    w.count += 1
     return true
 end
 
@@ -319,12 +407,27 @@ function M.validate_DebugStateChanged(b: buffer, o: number, payloadSize: number)
 end
 
 function M.write_DebugStateChanged(w: Wire.Writer, target: number, from: number, to: number, event: number): boolean
-    local b, o = Wire.reserve(w, M.Id.DebugStateChanged, 12, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 12 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.DebugStateChanged, 12, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 786672)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, from)
     buffer.writeu32(b, o + 4, to)
     buffer.writeu32(b, o + 8, event)
-    Wire.commit(w, 12)
+    w.cursor = o + 12
+    w.count += 1
     return true
 end
 
@@ -334,12 +437,27 @@ end
 
 function M.write_DebugLog(w: Wire.Writer, target: number, level: number, text: number, value: number): boolean
     if not Wire.validFixed(value) then return false end
-    local b, o = Wire.reserve(w, M.Id.DebugLog, 13, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 13 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.DebugLog, 13, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 852209)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu8(b, o, level)
     buffer.writeu32(b, o + 1, text)
     Wire.writeFixed(b, o + 5, value)
-    Wire.commit(w, 13)
+    w.cursor = o + 13
+    w.count += 1
     return true
 end
 

@@ -391,7 +391,7 @@ private:
     BufferStatus SubmitActionDone(const ActionTicket& ticket, gen::Core::ActionResult result, ProducerKey producer);
     void BuildTickets(std::uint32_t messageCount);
     void AdvanceDeterministicSim();
-    bool ResolvePayload(const MessageView& message, std::uint8_t* destination) const;
+    bool ResolvePayload(const MessageView& message, std::uint8_t* destination, const MessageMeta* meta = nullptr) const;
     void MarkCancelDelivered(TicketEntry& entry);
     void DispatchMessage(MessageView message, TicketEntry& entry);
     std::unique_ptr<NameTable> CopyNamesForBoot() const;
@@ -446,6 +446,7 @@ private:
     static void ReadDebugSnapshots(lua_State* state, void* context);
     static int ModuleScope(lua_State* state);
     static int Require(lua_State* state);
+    static int PreflightInbound(lua_State* state);
     static int GrowOutbound(lua_State* state);
     static int InternNameNative(lua_State* state);
     static int ResolveHandleInfo(lua_State* state);

@@ -84,7 +84,13 @@ end
 
 function M.read_Damaged(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.Damaged], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.Damaged], b, o, payload)
+        else
+            payload["Instigator"] = buffer.readu32(b, o) + buffer.readu16(b, o + 4) * 4294967296
+            payload["Amount"] = buffer.readf32(b, o + 8)
+            payload["DamageType"] = buffer.readu32(b, o + 12)
+        end
         return true
     end
     return M.open_Damaged(b, o, payloadSize, payload)
@@ -110,7 +116,13 @@ end
 
 function M.read_InputCommand(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.InputCommand], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.InputCommand], b, o, payload)
+        else
+            payload["Command"] = buffer.readu32(b, o)
+            payload["Axis"] = vector.create(buffer.readf32(b, o + 4), buffer.readf32(b, o + 4 + 4), buffer.readf32(b, o + 4 + 8))
+            payload["Pressed"] = buffer.readu8(b, o + 16) ~= 0
+        end
         return true
     end
     return M.open_InputCommand(b, o, payloadSize, payload)
@@ -136,7 +148,12 @@ end
 
 function M.read_MovementEvent(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean
     if prevalidated then
-        Shape.readValidated(M.Meta[M.Id.MovementEvent], b, o, payload)
+        if Wire.deterministic then
+            Shape.readValidated(M.Meta[M.Id.MovementEvent], b, o, payload)
+        else
+            payload["Kind"] = buffer.readu8(b, o)
+            payload["Speed"] = buffer.readf32(b, o + 1)
+        end
         return true
     end
     return M.open_MovementEvent(b, o, payloadSize, payload)
@@ -149,15 +166,30 @@ function M.validate_MoveTo(b: buffer, o: number, payloadSize: number): boolean
 end
 
 function M.write_MoveTo(w: Wire.Writer, target: number, token: number, goal: vector, acceptRadius: number, speedMode: number): boolean
-    local b, o = Wire.reserve(w, M.Id.MoveTo, 21, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 21 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.MoveTo, 21, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 1376641)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, token)
     buffer.writef32(b, o + 4, goal.x)
     buffer.writef32(b, o + 4 + 4, goal.y)
     buffer.writef32(b, o + 4 + 8, goal.z)
     buffer.writef32(b, o + 16, acceptRadius)
     buffer.writeu8(b, o + 20, speedMode)
-    Wire.commit(w, 21)
+    w.cursor = o + 21
+    w.count += 1
     return true
 end
 
@@ -166,14 +198,34 @@ function M.validate_MoveToEntity(b: buffer, o: number, payloadSize: number): boo
 end
 
 function M.write_MoveToEntity(w: Wire.Writer, target: number, token: number, goalEntity: number, acceptRadius: number, speedMode: number): boolean
-    if not Wire.validHandle(goalEntity) or goalEntity == 0 then return false end
-    local b, o = Wire.reserve(w, M.Id.MoveToEntity, 17, target)
-    if not b then return false end
+    if type(goalEntity) ~= "number" or goalEntity < 0 or goalEntity > 281474976710655 or goalEntity ~= math.floor(goalEntity) or goalEntity == 0 then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 17 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.MoveToEntity, 17, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 1114498)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, token)
-    Wire.writeHandle(b, o + 4, goalEntity)
+    if goalEntity < 4294967296 then
+        buffer.writeu32(b, o + 4, goalEntity)
+        buffer.writeu32(b, o + 4 + 4, 0)
+    else
+        Wire.writeValidatedHandle(b, o + 4, goalEntity)
+    end
     buffer.writef32(b, o + 12, acceptRadius)
     buffer.writeu8(b, o + 16, speedMode)
-    Wire.commit(w, 17)
+    w.cursor = o + 17
+    w.count += 1
     return true
 end
 

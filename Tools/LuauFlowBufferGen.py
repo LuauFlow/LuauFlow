@@ -1477,7 +1477,7 @@ def luau_descriptor(member, name=None, delta=0, primitive=None):
 def luau_argument(name):
     candidate = name[0].lower() + name[1:]
     reserved = LUAU_KEYWORDS | {"w", "b", "o", "target", "payload", "buffer", "index", "fieldOffset",
-                                "vector", "continue"}
+                                "vector", "continue", "Wire", "grown", "offset", "math", "type"}
     return f"_arg{name}" if candidate in reserved else candidate
 
 
@@ -1512,6 +1512,40 @@ def luau_write(primitive, location, value):
     return [f"buffer.write{wire_type}(b, {location}, {value})"]
 
 
+def luau_prevalidated(msg, metadata):
+    """Specialize fixed offsets only. Keep nested containers on the shape reader."""
+    fallback = f"        Shape.readValidated({metadata}, b, o, payload)"
+
+    def simple(fields):
+        return all(f.count is None and (not isinstance(f.definition, StructDef)
+                   or simple(f.definition.fields)) for f in fields)
+
+    if msg.extended or not simple(msg.fields):
+        return [fallback]
+
+    def emit(fields, target, base, indent):
+        for member in fields:
+            offset = base + member.offset
+            if isinstance(member.definition, StructDef):
+                nested = f'{target}["{member.name}"]'
+                yield f"{indent}if not {nested} then {nested} = {{}} end"
+                yield from emit(member.definition.fields, nested, offset, indent)
+            else:
+                for name, primitive, delta in luau_components(member):
+                    if isinstance(member.definition, TypeDef) and member.definition.is_flags:
+                        primitive = "u" + primitive[1:]
+                    location = luau_location("o", offset + delta)
+                    if primitive == "handle":
+                        high = luau_location("o", offset + delta + 4)
+                        value = f"buffer.readu32(b, {location}) + buffer.readu16(b, {high}) * 4294967296"
+                    else:
+                        value = luau_read(primitive, location)
+                    yield f'{indent}{target}["{name}"] = {value}'
+
+    return ["        if Wire.deterministic then", "    " + fallback, "        else",
+            *emit(msg.fields, "payload", 0, "            "), "        end"]
+
+
 def render_luau_message(msg):
     components = [(member, name, primitive, offset) for member in msg.fields
                   for name, primitive, offset in luau_components(member)]
@@ -1532,7 +1566,7 @@ def render_luau_message(msg):
                   f"    return Shape.open({metadata}, b, o, payloadSize, payload)", "end", "",
                   f"function M.read_{msg.name}(b: buffer, o: number, payloadSize: number, payload: Shape.Payload, prevalidated: boolean?): boolean",
                   "    if prevalidated then",
-                  f"        Shape.readValidated({metadata}, b, o, payload)",
+                  *luau_prevalidated(msg, metadata),
                   "        return true",
                   "    end",
                   f"    return M.open_{msg.name}(b, o, payloadSize, payload)", "end", ""]
@@ -1571,9 +1605,33 @@ def render_luau_message(msg):
         elif member.required or primitive in ("fixed", "handle"):
             valid = "validHandle" if primitive == "handle" else "validFixed"
             required = f" or {value} == 0" if member.required else ""
-            lines.append(f"    if not Wire.{valid}({value}){required} then return false end")
-    lines += [f"    local {result} = Wire.reserve(w, M.Id.{msg.name}, {msg.wire_size}, target)",
-              "    if not b then return false end"]
+            if primitive == "handle" and not use_payload:
+                lines.append(f'    if type({value}) ~= "number" or {value} < 0 or {value} > 281474976710655'
+                             f' or {value} ~= math.floor({value}){required} then return false end')
+            else:
+                lines.append(f"    if not Wire.{valid}({value}){required} then return false end")
+    inline = bool(components) and not use_payload and not any(f.count for f in msg.fields)
+    if inline:
+        lines += ["    local o = w.cursor + 12",
+                  "    local b = w.buf",
+                  f"    if o + {msg.wire_size} > w.cap then",
+                  f"        local grown, offset = Wire.reserve(w, M.Id.{msg.name}, {msg.wire_size}, target)",
+                  "        if not grown then return false end",
+                  "        b, o = grown, offset",
+                  "    else",
+                  '        if type(target) ~= "number" or target < 0 or target > 281474976710655'
+                  ' or target ~= math.floor(target) then return false end',
+                  f"        buffer.writeu32(b, o - 12, {msg.id + msg.wire_size * 65536})",
+                  "        if target < 4294967296 then",
+                  "            buffer.writeu32(b, o - 8, target)",
+                  "            buffer.writeu32(b, o - 4, 0)",
+                  "        else",
+                  "            Wire.writeValidatedHandle(b, o - 8, target)",
+                  "        end",
+                  "    end"]
+    else:
+        lines += [f"    local {result} = Wire.reserve(w, M.Id.{msg.name}, {msg.wire_size}, target)",
+                  "    if not b then return false end"]
     for member in msg.fields:
         array = member.count is not None
         stride = PRIMITIVES[member.primitive].size
@@ -1589,10 +1647,22 @@ def render_luau_message(msg):
                 value = f"rawget({value}, index)"
             if member.definition is not None and member.definition.is_flags:
                 primitive = "u" + primitive[1:]
-            lines.extend(indent + line for line in luau_write(primitive, loc, value))
+            if primitive == "handle" and not array and not use_payload:
+                # Only immutable scalar arguments remain valid across a potential grow callback.
+                lines += [f"    if {value} < 4294967296 then",
+                          f"        buffer.writeu32(b, {loc}, {value})",
+                          f"        buffer.writeu32(b, {loc} + 4, 0)",
+                          "    else",
+                          f"        Wire.writeValidatedHandle(b, {loc}, {value})",
+                          "    end"]
+            else:
+                lines.extend(indent + line for line in luau_write(primitive, loc, value))
         if array:
             lines.append("    end")
-    lines.append(f"    Wire.commit(w, {msg.wire_size})")
+    if inline:
+        lines += [f"    w.cursor = o + {msg.wire_size}", "    w.count += 1"]
+    else:
+        lines.append(f"    Wire.commit(w, {msg.wire_size})")
     return lines + ["    return true", "end", ""]
 
 
@@ -1602,7 +1672,7 @@ def luau_imports(protocol):
 
 def render_luau(protocol):
     lines = ["--!strict", f"-- {COPYRIGHT}", "--!native", generated_header(protocol, "--")]
-    if any(msg.direction == "out" for msg in protocol.messages):
+    if protocol.messages:
         lines.append('local Wire = require("@luauflow/wire")')
     lines += ['local Shape = require("@luauflow/wire_shape")', ""]
     lines += ["local M = {}", f'M.Module = "{protocol.name}"',

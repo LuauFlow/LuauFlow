@@ -29,6 +29,7 @@ end
 
 local bindings = Host.bindings
 Wire.out = Wire.newWriter(if bindings then bindings.native.growOutbound else nil)
+Wire.deterministic = bindings ~= nil and bindings.det ~= nil
 Wire.FrameSize = FRAME_SIZE
 Wire.MessageSize = MESSAGE_SIZE
 
@@ -45,13 +46,23 @@ function Wire.readHandle(b: buffer, o: number): number
 end
 
 function Wire.validHandle(id: any): boolean
-    return type(id) == "number" and id >= 0 and id <= HANDLE_LIMIT and id % 1 == 0
+    return type(id) == "number" and id >= 0 and id <= HANDLE_LIMIT and id == math.floor(id)
+end
+
+-- Internal writer for immutable scalar arguments checked before reserve.
+function Wire.writeValidatedHandle(b: buffer, o: number, id: number)
+    if id < U32 then
+        buffer.writeu32(b, o, id)
+        buffer.writeu32(b, o + 4, 0)
+    else
+        buffer.writeu32(b, o, id % U32)
+        buffer.writeu32(b, o + 4, math.floor(id / U32))
+    end
 end
 
 function Wire.writeHandle(b: buffer, o: number, id: number)
     assert(Wire.validHandle(id), "Invalid EntityId")
-    buffer.writeu32(b, o, id % U32)
-    buffer.writeu32(b, o + 4, math.floor(id / U32))
+    Wire.writeValidatedHandle(b, o, id)
 end
 
 function Wire.validFixed(value: any): boolean
@@ -167,7 +178,7 @@ function Wire.reserve(w: Writer, msgId: number, payloadSize: number, target: num
     local b = w.buf
     buffer.writeu16(b, cursor, msgId)
     buffer.writeu16(b, cursor + 2, payloadSize)
-    Wire.writeHandle(b, cursor + 4, target)
+    Wire.writeValidatedHandle(b, cursor + 4, target)
     return b, offset
 end
 

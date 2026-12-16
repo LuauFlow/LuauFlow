@@ -439,8 +439,12 @@ def test_control_messages_and_wire_helpers():
     lua = gen.render_luau(modules["CoreRealtime"])
     assert "read_InputCommand(b: buffer, o: number, payloadSize: number," in lua
     assert 'Name = "Axis", Kind = "vec3", Offset = 4, Width = 12' in lua
+    assert 'payload["Pressed"] = buffer.readu8(b, o + 16) ~= 0' in lua
+    assert 'Shape.readValidated(M.Meta[M.Id.InputCommand], b, o, payload)' in lua
+    signal = gen.render_luau(modules["Core"])
+    assert 'payload["Other"] = buffer.readu32(b, o + 8) + buffer.readu16(b, o + 12) * 4294967296' in signal
     assert "buffer.writef32(b, o + 4, goal.x)" in lua
-    assert "Wire.writeHandle(b, o + 4, goalEntity)" in lua
+    assert "Wire.writeValidatedHandle(b, o + 4, goalEntity)" in lua
     assert 'Name = "Instigator", Kind = "handle", Offset = 0, Width = 8' in lua
     lua = gen.render_luau(modules["CoreDeterminism"])
     assert 'Name = "AxisY", Kind = "fixed", Offset = 12, Width = 8' in lua

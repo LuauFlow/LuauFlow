@@ -7,6 +7,7 @@ local Ordered = require("@luauflow/ordered")
 local Host = require("@luauflow/host")
 
 local Schema = {}
+local preflight = if Host.bindings then Host.bindings.native.preflightInbound else nil
 local U32 = 4294967296
 
 export type MessageMeta = Shape.Meta
@@ -69,7 +70,7 @@ function Schema.protocol(name: string): Protocol?
 end
 
 function Schema.core(): typeof(Core)
-    return (Schema.protocol("Core") :: any) or Core
+    return if active then (active.modules.Core :: any) else Core
 end
 
 function Schema.prepareReload(protocols: { Protocol }): { [string]: Protocol }
@@ -147,6 +148,7 @@ function Schema.assertFrame(inbound: buffer, expectedFrame: number?): (number, n
     local count, stop, lo, hi, frame = Wire.readFrame(inbound, 0)
     assert(lo == registry.lo and hi == registry.hi, "Inbound SchemaHash mismatch")
     assert(expectedFrame == nil or frame == expectedFrame, "Inbound frame index mismatch")
+    if preflight and preflight(inbound) then return count, stop end
     local cursor = Wire.FrameSize
     for _ = 1, count do
         local id, size, _, _, offset = Wire.readMessage(inbound, cursor, stop)

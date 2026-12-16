@@ -37,6 +37,7 @@ export type StateNode = {
     exit: ((EntityContext) -> ())?,
     run: ((EntityContext) -> string?)?,
     on: { [string]: string | EventHandler }?,
+    resolved: { [string]: string | EventHandler }?,
 }
 export type Machine = {
     name: string,

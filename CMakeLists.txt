@@ -323,6 +323,7 @@ if(BUILD_TESTING)
         Core.SyncFailureReceiptInDispatch
         Core.CAbiSmoke
         Core.OomProtectedBoundary
+        Core.NativeFramePreflight
         Core.BufferRoundtrip10K
         Core.SchemaHashPolicies
         Core.HotReloadAtomicTransaction

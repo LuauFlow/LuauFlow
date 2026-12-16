@@ -22,6 +22,7 @@ export type Deterministic = {
 export type Bindings = {
     native: {
         growOutbound: Grow,
+        preflightInbound: ((buffer) -> boolean?)?,
         internName: (string) -> number,
         moduleScope: () -> (string?, boolean),
         isDenseArray: ((any) -> boolean)?,

@@ -73,6 +73,8 @@ local function compileStates(
         visiting[state] = true
         local path = if parent then parent.path .. "." .. name else name
         assert(not paths[path], "Duplicate state name: " .. path)
+        -- A leaf's immutable lookup follows the active path, including after remap.
+        local resolved: Handlers = if parent and parent.resolved then table.clone(parent.resolved) else {}
         local handlers: Handlers? = nil
         if state.on then
             local indexed: Handlers = {}
@@ -80,6 +82,7 @@ local function compileStates(
                 local handler = state.on[event]
                 assert(handler, "Missing event handler: " .. event)
                 indexed[event] = handler
+                resolved[event] = handler
                 if type(handler) == "string" then
                     table.insert(transitionTargets, handler)
                 end
@@ -90,7 +93,7 @@ local function compileStates(
             nameId = LF.name(path), path = path, parent = parent, initial = nil,
             depth = if parent then parent.depth + 1 else 1,
             enter = state.enter, exit = state.exit, run = state.run,
-            on = handlers,
+            on = handlers, resolved = table.freeze(resolved),
         }
         paths[path] = node
         if state.children then
@@ -274,21 +277,32 @@ end
 
 function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, eventId: number?,
     fields: { string }?, wireMeta: any?, captured: Entity.PayloadCopy?, handlerSlot: Entity.WireSlot?)
-    Scheduler.event(ctx, name, payload, eventId, fields, wireMeta, captured)
-    for i = #ctx.active, 1, -1 do
-        local handlers = ctx.active[i].on
-        local handler = if handlers then handlers[name] else nil
-        if handler then
-            if handlerSlot and wireMeta and type(handler) ~= "string" then
-                payload = Snapshot.wire(handlerSlot, wireMeta, payload)
+    local wait = rawget(ctx, "_wait")
+    if wait and wait.state == "Event" then
+        Scheduler.event(ctx, name, payload, eventId, fields, wireMeta, captured)
+    end
+    local active = ctx.active
+    local node = active[#active]
+    if not node then return end
+    local handler: (string | Entity.EventHandler)? = nil
+    if node.resolved then
+        handler = node.resolved[name]
+    else
+        -- Preserve states supplied directly by external machines.
+        for i = #active, 1, -1 do
+            local handlers = active[i].on
+            if handlers and handlers[name] then
+                handler = handlers[name]
+                break
             end
-            local target = if type(handler) == "string" then handler else handler(ctx, payload)
-            if target then
-                HFSM.transition(ctx, target, eventId)
-            end
-            return
         end
     end
+    if not handler then return end
+    if handlerSlot and wireMeta and type(handler) ~= "string" then
+        payload = Snapshot.wire(handlerSlot, wireMeta, payload)
+    end
+    local target = if type(handler) == "string" then handler else handler(ctx, payload)
+    if target then HFSM.transition(ctx, target, eventId) end
 end
 
 local function transitionLater(ctx: Context, path: string)

@@ -269,6 +269,68 @@ end)
     }
 }
 
+void NativeFramePreflight()
+{
+    World w;
+    w.Vfs.Scripts[std::string(Entry)] = R"lua(
+local boot = require("@luauflow/boot")
+local Step = require("@luauflow/step")
+local Schema = require("@luauflow/schema")
+local HFSM = require("@luauflow/hfsm")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local LF = require("@luauflow/core")
+local checkFrame = assert(_G.LF.native.preflightInbound)
+local seen = 0
+local function parent(ctx, payload)
+    assert(payload.Param == 11)
+    seen += 1
+    table.freeze(payload)
+    return "Root.Second"
+end
+local function second(ctx, payload)
+    assert(payload.Param == 12)
+    seen += 1
+end
+HFSM.register(LF.name("Check"), HFSM.define({
+    name = "Check", initial = "Root", stateNames = {"Root"},
+    states = {Root = {initial = "First", childNames = {"First","Second"},
+        on = {Signal = parent}, eventNames = {"Signal"},
+        children = {First = {}, Second = {on = {Signal = second}, eventNames = {"Signal"}}}
+    }}
+}))
+LF.name("Test")
+local function run()
+    local b, out, dt, frame = coroutine.yield()
+    while true do
+        assert(checkFrame(b))
+        if frame == 2 then
+            local copy = buffer.create(buffer.len(b))
+            buffer.copy(copy,0,b)
+            assert(not checkFrame(copy))
+            for _, candidate in ipairs({copy,b}) do
+                buffer.writeu16(candidate,60,Core.Id.EmitSignal)
+                assert(not pcall(Step.stepOnce,candidate,out,dt,frame) and seen==0)
+                buffer.writeu16(candidate,60,Core.Id.Signal)
+                buffer.writeu16(candidate,62,65535)
+                assert(not pcall(Schema.assertFrame,candidate,frame))
+                buffer.writeu16(candidate,62,16)
+            end
+        end
+        local n,count = Step.stepOnce(b,out,dt,frame)
+        assert(frame ~= 2 or seen == 2)
+        b,out,dt,frame = coroutine.yield(n,count)
+    end
+end
+return {stepLoop=run,schemaHashes=boot.schemaHashes}
+)lua";
+    w.Boot();
+    const auto actor = w.Spawn("Check");
+    w.Step();
+    w.Signal(actor, "Test", 11);
+    w.Signal(actor, "Test", 12);
+    w.Step();
+}
+
 void BufferRoundtrip10K()
 {
     using Clock = std::chrono::steady_clock;
@@ -911,6 +973,7 @@ int main(int argc, char** argv)
         {"Core.SyncFailureReceiptInDispatch", SyncFailureReceiptInDispatch},
         {"Core.CAbiSmoke", CAbiSmoke},
         {"Core.OomProtectedBoundary", OomProtectedBoundary},
+        {"Core.NativeFramePreflight", NativeFramePreflight},
         {"Core.BufferRoundtrip10K", BufferRoundtrip10K},
         {"Core.SchemaHashPolicies", SchemaHashPolicies},
         {"Core.HotReloadAtomicTransaction", HotReloadAtomicTransaction},

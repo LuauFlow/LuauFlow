@@ -175,31 +175,30 @@ local function migrate(ctx: Context, reader: Reader, payload: Payload)
     Entity.migrated(ctx)
 end
 
-local function dispatch(ctx: Context, id: number, reader: Reader, payload: Payload)
-    if id == Core.Id.HostMigrated then
-        migrate(ctx, reader, payload)
-    elseif not ctx._faulted then
-        if id == Core.Id.ActionDone then
-            Scheduler.actionDone(ctx, payload.Token, payload.HostEpoch, payload.Result)
-        else
-            local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
-            HFSM.dispatch(ctx, reader.name, payload, eventId, nil, reader.meta, nil, reader.handlerSlot)
-        end
-    end
-end
-
 function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
     local cursor = Wire.FrameSize
     for _ = 1, count do
-        local id, size, target, host, offset = Wire.readMessage(inbound, cursor, stop)
+        -- Schema.assertFrame has checked every boundary before the first handler.
+        local id = buffer.readu16(inbound, cursor)
+        local size = buffer.readu16(inbound, cursor + 2)
+        local target = buffer.readu32(inbound, cursor + 4) + buffer.readu16(inbound, cursor + 8) * 4294967296
+        local offset = cursor + Wire.MessageSize
+        assert(offset <= stop and size <= stop - offset, "Truncated inbound payload")
         local reader = readers[id]
         assert(reader, "No reader for inbound message")
         -- Flat messages reuse a cleared root. Nested decoder tables stay private.
-        if not reader.handlerSlot then reader.payload = Entity.resetPayload(reader.payload) end
         local payload = reader.payload
+        if not reader.handlerSlot then
+            if table.isfrozen(payload) or getmetatable(payload :: any) ~= nil then
+                payload = {}
+                reader.payload = payload
+            else
+                table.clear(payload)
+            end
+        end
         assert(reader.read(inbound, offset, size, payload, true), "Invalid inbound payload")
         if id == Core.Id.EntitySpawned then
-            spawn(target, host, payload)
+            spawn(target, buffer.readu8(inbound, cursor + 11), payload)
         else
             local ctx = Entity.find(target)
             if ctx then
@@ -210,10 +209,18 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
                     if fallback then
                         Entity.setTerminalFallback(ctx, fallback.writer, fallback.result)
                     end
-                    local ok, message = Debug.protect(dispatch, ctx, id, reader, payload)
-                    if not ok then
-                        HFSM.fault(ctx, message)
+                    local ok, message = true, nil :: any
+                    if id == Core.Id.HostMigrated then
+                        ok, message = Debug.protect(migrate, ctx, reader, payload)
+                    elseif not rawget(ctx, "_faulted") then
+                        if id == Core.Id.ActionDone then
+                            ok, message = (pcall :: any)(Scheduler.actionDone, ctx, payload.Token, payload.HostEpoch, payload.Result)
+                        else
+                            local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
+                            ok, message = Debug.protect(HFSM.dispatch, ctx, reader.name, payload, eventId, nil, reader.meta, nil, reader.handlerSlot)
+                        end
                     end
+                    if not ok then HFSM.fault(ctx, message) end
                 end
             end
         end

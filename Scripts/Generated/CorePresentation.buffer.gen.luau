@@ -46,16 +46,36 @@ function M.validate_SetSyncedState(b: buffer, o: number, payloadSize: number): b
 end
 
 function M.write_SetSyncedState(w: Wire.Writer, target: number, stateFlags: number, stance: number, actionId: number, actionCounter: number, reserved: number, lookAt: number): boolean
-    if not Wire.validHandle(lookAt) then return false end
-    local b, o = Wire.reserve(w, M.Id.SetSyncedState, 16, target)
-    if not b then return false end
+    if type(lookAt) ~= "number" or lookAt < 0 or lookAt > 281474976710655 or lookAt ~= math.floor(lookAt) then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 16 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.SetSyncedState, 16, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 1049216)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, stateFlags)
     buffer.writeu8(b, o + 4, stance)
     buffer.writeu8(b, o + 5, actionId)
     buffer.writeu8(b, o + 6, actionCounter)
     buffer.writeu8(b, o + 7, reserved)
-    Wire.writeHandle(b, o + 8, lookAt)
-    Wire.commit(w, 16)
+    if lookAt < 4294967296 then
+        buffer.writeu32(b, o + 8, lookAt)
+        buffer.writeu32(b, o + 8 + 4, 0)
+    else
+        Wire.writeValidatedHandle(b, o + 8, lookAt)
+    end
+    w.cursor = o + 16
+    w.count += 1
     return true
 end
 
@@ -64,12 +84,27 @@ function M.validate_PlayAction(b: buffer, o: number, payloadSize: number): boole
 end
 
 function M.write_PlayAction(w: Wire.Writer, target: number, token: number, action: number, playRateMilli: number): boolean
-    local b, o = Wire.reserve(w, M.Id.PlayAction, 10, target)
-    if not b then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 10 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.PlayAction, 10, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 656004)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
     buffer.writeu32(b, o, token)
     buffer.writeu32(b, o + 4, action)
     buffer.writeu16(b, o + 8, playRateMilli)
-    Wire.commit(w, 10)
+    w.cursor = o + 10
+    w.count += 1
     return true
 end
 

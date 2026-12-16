@@ -775,9 +775,9 @@ BufferStatus Runtime::DrainStaging()
         }, remaining);
 }
 
-bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destination) const
+bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destination, const MessageMeta* meta) const
 {
-    const auto* meta = m_Schema.FindMessageMeta(message.MessageId);
+    if (!meta) meta = m_Schema.FindMessageMeta(message.MessageId);
     if (!meta->VisitHandles)
         return true;
     if (destination)
@@ -851,7 +851,7 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
                     slot->bCancelledByScript || slot->bCompleted)
                     continue;
             }
-            if (ResolvePayload(message, nullptr))
+            if (ResolvePayload(message, nullptr, meta))
             {
                 if (filter && !PermitIntent(message, entry.Target, false))
                 {
@@ -904,7 +904,7 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         slot = {token, entry.Target, subject.HostEpoch, subject.HostEpoch, false, false};
         entry.Ticket = {m_RuntimeId, entry.Target, token, subject.HostEpoch, 0};
         m_Inbound->AlignPendingMigration(entry.Target);
-        if (ResolvePayload(message, nullptr))
+        if (ResolvePayload(message, nullptr, meta))
         {
             entry.Status = LF_TICKET_OK;
             if (filter && !PermitIntent(message, entry.Target, true))
@@ -1092,7 +1092,7 @@ void Runtime::DispatchMessage(MessageView message, TicketEntry& entry)
     ActionTicket rejectionTicket = ticket ? *ticket : ActionTicket{};
     if (dispatcher && meta->VisitHandles)
     {
-        if (ResolvePayload(message, m_DispatchPayload.get()))
+        if (ResolvePayload(message, m_DispatchPayload.get(), meta))
             message.Payload = m_DispatchPayload.get();
         else
         {

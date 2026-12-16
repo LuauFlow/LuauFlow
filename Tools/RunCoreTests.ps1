@@ -236,6 +236,7 @@ try {
             $smokeTest
             'Core.OomProtectedBoundary'
             'Core.NumericFormulaEvalAndSandbox'
+            'Core.NativeFramePreflight'
             'Core.BufferRoundtrip10K'
             'Core.PerformanceTrace'
             'Core.SchemaHashPolicies'

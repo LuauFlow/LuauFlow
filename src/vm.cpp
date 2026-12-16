@@ -1791,6 +1791,11 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
     install(BuiltinFnGroup::Global);
     lua_newtable(state);
     install(BuiltinFnGroup::Native);
+    if (!runtime.m_Config.DeterministicExecution)
+    {
+        lua_pushcfunction(state, PreflightInbound, "preflightInbound");
+        lua_setfield(state, -2, "preflightInbound");
+    }
     if (runtime.m_Config.Trace && !runtime.m_Config.DeterministicExecution)
     {
         lua_pushcfunction(state, TraceMarker, "traceMarker");
@@ -1843,6 +1848,46 @@ int Runtime::InvokeQuery(lua_State* state)
             runtime.m_Policy.Limits.MaxQueriesPerStep))
         luaL_error(state, "Query budget exceeded");
     return query->Function(state, runtime, query->UserData);
+}
+
+int Runtime::PreflightInbound(lua_State* state)
+{
+    const auto& rt = FromVm(state);
+    if (state != rt.m_StepThread || rt.m_Phase != FramePhase::Preparing || !rt.m_Inbound)
+        return 0;
+    const auto frame = rt.m_Inbound->Front();
+    std::size_t capacity = 0;
+    const auto* data = lua_tobuffer(state, 1, &capacity);
+    // A mock or a copied frame must always go through the full Luau validator.
+    if (!data || data != frame.Data)
+        return 0;
+    if (capacity < frame.Size || frame.Size < sizeof(FrameHeader))
+        luaL_error(state, "Truncated inbound frame");
+    const auto header = ReadUnaligned<FrameHeader>(frame.Data);
+    const auto hash = rt.m_Schema.GetCombinedHash();
+    if (header.Magic != FrameHeader::ExpectedMagic || header.WireVersion != FrameHeader::ExpectedWireVersion ||
+        (header.Flags & FrameHeader::DirectionFlag) != 0 || header.Reserved ||
+        header.SchemaHashLo != static_cast<std::uint32_t>(hash) || header.SchemaHashHi != (hash >> 32) ||
+        header.FrameIndex != rt.m_FrameIndex || header.PayloadBytes != frame.Size - sizeof(FrameHeader) ||
+        header.MessageCount > header.PayloadBytes / sizeof(MessageHeader))
+        luaL_error(state, "Invalid inbound frame");
+    std::size_t offset = sizeof(FrameHeader);
+    for (std::uint32_t i = 0; i < header.MessageCount; ++i)
+    {
+        if (frame.Size - offset < sizeof(MessageHeader))
+            luaL_error(state, "Truncated inbound message");
+        const auto message = ReadUnaligned<MessageHeader>(frame.Data + offset);
+        offset += sizeof(MessageHeader);
+        const auto* meta = rt.m_Schema.FindMessageMeta(message.MessageId);
+        if (message.PayloadSize > frame.Size - offset || !meta || meta->Dir != BufferDir::Inbound ||
+            !meta->AcceptsPayload(frame.Data + offset, message.PayloadSize))
+            luaL_error(state, "Invalid inbound payload");
+        offset += message.PayloadSize;
+    }
+    if (offset != frame.Size)
+        luaL_error(state, "Trailing inbound frame bytes");
+    lua_pushboolean(state, true);
+    return 1;
 }
 
 int Runtime::GrowOutbound(lua_State* state)
