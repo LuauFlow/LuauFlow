@@ -340,6 +340,7 @@ if(BUILD_TESTING)
         Core.MessageMapPartialFailure
         Core.MessageMapPolicy
         Core.MessageMapIsolation
+        Core.FrameworkDriverCompatibility
         Core.BufferRoundtrip10K
         Core.BufferBatchView10K
         Core.BufferBatchForward10K

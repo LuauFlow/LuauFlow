@@ -21,6 +21,7 @@ namespace
 {
 bool OwnsLiveFrameworkState(std::string_view path);
 constexpr int BatchTag = LUA_LUTAG_LIMIT - 1;
+constexpr unsigned DriverVersion = 704;
 
 bool ReadUInt(lua_State* state, int index, double limit, double& value)
 {
@@ -1191,6 +1192,17 @@ void Runtime::ExecuteModule(lua_State* state, void* context)
         luaL_error(state, "LuauFlow Watchdog exceeded the execution budget");
     if (lua_isnil(state, -1))
         luaL_error(state, "Module must return a non-nil value");
+    // The framework driver and its wire reader share a private calling convention.
+    // Custom entry points that never load this module retain the original C ABI.
+    if (load.Script.Path == "@luauflow/inbound")
+    {
+        if (!lua_istable(state, -1)) luaL_error(state, "Invalid LuauFlow inbound module");
+        lua_rawgetfield(state, -1, "driverVersion");
+        double version = 0;
+        if (!ReadUInt(state, -1, UINT32_MAX, version) || version != DriverVersion)
+            luaL_error(state, "LuauFlow framework driver mismatch. Synchronize scripts and native library together.");
+        lua_pop(state, 1);
+    }
     if (load.Owner.m_Reload && load.Script.Path.ends_with(".buffer.gen"))
     {
         auto& schema = load.Owner.m_Schema;
@@ -1827,6 +1839,8 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
     install(BuiltinFnGroup::Global);
     lua_newtable(state);
     install(BuiltinFnGroup::Native);
+    lua_pushinteger(state, DriverVersion);
+    lua_setfield(state, -2, "driverVersion");
     if (!runtime.m_Config.DeterministicExecution)
     {
         lua_pushcfunction(state, ResetFlatPayload, "resetFlatPayload");
@@ -1915,13 +1929,15 @@ int Runtime::PreflightInbound(lua_State* state)
         header.MessageCount > header.PayloadBytes / sizeof(MessageHeader))
         luaL_error(state, "Invalid inbound frame");
     std::size_t offset = sizeof(FrameHeader);
+    const MessageMeta* meta = nullptr;
     for (std::uint32_t i = 0; i < header.MessageCount; ++i)
     {
         if (frame.Size - offset < sizeof(MessageHeader))
             luaL_error(state, "Truncated inbound message");
         const auto message = ReadUnaligned<MessageHeader>(frame.Data + offset);
         offset += sizeof(MessageHeader);
-        const auto* meta = rt.m_Schema.FindMessageMeta(message.MessageId);
+        if (!meta || meta->MessageId != message.MessageId)
+            meta = rt.m_Schema.FindMessageMeta(message.MessageId);
         if (message.PayloadSize > frame.Size - offset || !meta || meta->Dir != BufferDir::Inbound ||
             !meta->AcceptsPayload(frame.Data + offset, message.PayloadSize))
             luaL_error(state, "Invalid inbound payload");
@@ -2439,11 +2455,14 @@ int Runtime::BatchForward(lua_State* state)
     const auto target = batch.Target.GetEntityId();
     const MessageHeader header{out->MessageId, out->PrefixSize,
         static_cast<std::uint32_t>(target), static_cast<std::uint32_t>(target >> 32)};
-    for (std::uint32_t i = 0; i < batch.Count; ++i, src += stride, dst += stride)
+    // The lease covers contiguous rows with the same stride. Inbound and
+    // outbound have distinct storage. Publish only after rewriting all headers
+    // and normalizing every handle in the reserved destination.
+    std::memcpy(dst, src, bytes);
+    for (std::uint32_t i = 0; i < batch.Count; ++i, dst += stride)
     {
         std::memcpy(dst, &header, sizeof(header));
         auto* payload = dst + sizeof(header);
-        std::memcpy(payload, src + sizeof(header), out->PrefixSize);
         struct Destination { std::uint8_t* Data; std::uint16_t Size; } destination{payload, out->PrefixSize};
         if (out->VisitHandles && !out->VisitHandles(payload, out->PrefixSize,
             [](std::uint16_t at, Handle wire, bool requiredHandle, void* context) noexcept {
@@ -2929,11 +2948,19 @@ bool Runtime::RunGC(int command, int budget)
     const bool adaptive = command == LUA_GCSTEP && p.Reason != GCReason::Fixed;
     // Repeated LUA_GCSTEP calls adjust Luau's threshold repeatedly. Submit the
     // selected amount once to avoid shifting marking into business execution.
+    // Preserve Luau's allocation credit for the next frame. Reducing the
+    // requested KiB here instead would move collection into automatic assists.
+    // Adjust work and threshold conversion only during ordinary allocation.
+    const bool easeWork = adaptive && p.Reason == GCReason::Allocation &&
+        budget >= 32 && p.CycleFrames < 4 && !p.GrowingCycles;
+    const int previousMultiplier = easeWork ? lua_gc(m_Lua, LUA_GCSETSTEPMUL, 140) : 0;
     int arguments[] = {command, budget, 0};
     const auto status = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
         auto* options = static_cast<int*>(context);
         options[2] = lua_gc(state, options[0], options[1]);
     }, arguments);
+    // The protected call can return an OOM. Restore before any fault handling.
+    if (easeWork) lua_gc(m_Lua, LUA_GCSETSTEPMUL, previousMultiplier);
     const auto elapsed = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
     if (sample) sample(m_TraceFrame->GCEnd);

@@ -1286,6 +1286,7 @@ int main(int argc, char** argv)
         {"Core.MessageMapPartialFailure", MessageMapPartialFailure},
         {"Core.MessageMapPolicy", MessageMapPolicy},
         {"Core.MessageMapIsolation", MessageMapIsolation},
+        {"Core.FrameworkDriverCompatibility", FrameworkDriverCompatibility},
         {"Core.BufferRoundtrip10K", BufferRoundtrip10K},
         {"Core.BufferBatchView10K", BufferBatchView10K},
         {"Core.BufferBatchForward10K", BufferBatchForward10K},

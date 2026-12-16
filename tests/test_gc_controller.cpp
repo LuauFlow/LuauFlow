@@ -1,5 +1,6 @@
 // Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 #include "core_acceptance.hpp"
+#include "lua.h"
 
 namespace acceptance
 {
@@ -55,12 +56,24 @@ void GCAdaptiveSustainedAllocation()
     {
         GCWorld gc;
         gc.Start(bytes);
+        auto* const state = RuntimeTestAccess::VmState(gc.W.Vm);
+        // Deliberately choose a non-default value. A protected explicit step must
+        // leave the multiplier used by the VM's automatic collector intact.
+        lua_gc(state, LUA_GCSETSTEPMUL, 203);
         std::uint64_t midpoint = 0;
+        std::uint64_t assists = 0, cycles = 0;
         for (int i=0; i<3600; ++i)
         {
             gc.Step();
+            REQUIRE(lua_gc(state, LUA_GCSETSTEPMUL, 203) == 203);
             if (i == 1800) midpoint = gc.Row.VMBytes;
+            if (i >= 600)
+            {
+                cycles += gc.Row.Cycles;
+                assists += gc.Row.Assists;
+            }
         }
+        REQUIRE(cycles > 0 && assists == 0);
         REQUIRE(gc.Row.VMBytes <= midpoint + 8 * bytes);
         REQUIRE(gc.W.Vm.CollectGarbage() && gc.W.Vm.GetStats().VMBytes <= midpoint + 8 * bytes);
     }

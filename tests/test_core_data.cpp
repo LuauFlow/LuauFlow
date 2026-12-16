@@ -273,6 +273,31 @@ void TestInboundFifoBacklog()
     SchemaRegistry schema;
     RegisterCore(schema);
     HandleRegistry handles;
+    // Two controls leave room for exactly one event. The next frame fits all
+    // three live events while the arena still contains the consumed prefix.
+    constexpr auto capacity = sizeof(FrameHeader) + 3 * (sizeof(MessageHeader) + Core::Signal::WireSize);
+    InboundBuffer exact(schema, handles, RuntimeId, capacity, 2);
+    const auto a = handles.Allocate(HostType::Virtual);
+    const auto b = handles.Allocate(HostType::Virtual);
+    REQUIRE(exact.QueueSpawn(a, {1, 0, 0, 1}) == Ok);
+    REQUIRE(exact.QueueSpawn(b, {2, 0, 0, 1}) == Ok);
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(exact.Write(a, Core::Signal{7, i, b}) == Ok);
+    REQUIRE(exact.FlushToFront(1) == Ok);
+    InboundReader first(exact.Front());
+    REQUIRE(first.Header.MessageCount == 3);
+    REQUIRE(first.Read<Core::EntitySpawned>().Script == 1);
+    REQUIRE(first.Read<Core::EntitySpawned>().Script == 2);
+    REQUIRE(first.Read<Core::Signal>().Param == 0 && first.Offset == first.Bytes.Size);
+    exact.EndFrame();
+    REQUIRE(exact.FlushToFront(2) == Ok);
+    InboundReader rest(exact.Front());
+    REQUIRE(rest.Header.MessageCount == 3 && rest.Bytes.Size == capacity);
+    for (int i = 1; i < 4; ++i)
+        REQUIRE(rest.Read<Core::Signal>().Param == i);
+    REQUIRE(rest.Offset == rest.Bytes.Size);
+    exact.EndFrame();
+
     InboundBuffer buffer(schema, handles, RuntimeId, 70, 0);
     constexpr std::int32_t initialCount = 17;
     constexpr std::int32_t appendedCount = 20;

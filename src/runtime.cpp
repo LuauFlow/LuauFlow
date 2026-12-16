@@ -692,7 +692,10 @@ BufferStatus Runtime::WriteInboundRaw(std::uint16_t msgId, Handle target, const 
     }
     const auto status = m_Inbound->WriteRaw(msgId, target, {static_cast<const std::uint8_t*>(payload), size}, producer);
     if (status == BufferStatus::Ok)
+    {
         Account(Resource::Inbound, ++m_NextInboundCount, 0);
+        return status;
+    }
     const bool fatal = m_Config.DeterministicExecution &&
         (status == BufferStatus::Overflow || status == BufferStatus::OutOfMemory);
     RecordBufferFailure(status, "Deterministic inbound event exceeds input capacity", fatal);
@@ -836,15 +839,28 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
     bool rejected = false;
     m_TicketCount = messageCount;
     std::size_t offset = sizeof(FrameHeader);
-    MessageView message;
+    // Validate already checked every header, payload and the final cursor.
+    // This synchronous walk cannot grow or replace the sealed frame.
+    const auto* data = m_Outbound->View().Data;
+    const MessageMeta* meta = nullptr;
+    ResolvedHandle subject{};
+    bool issued = false;
     for (std::uint32_t i = 0; i < m_TicketCount; ++i)
     {
         auto& entry = m_Tickets[i];
         entry = {};
         entry.MessageOffset = static_cast<std::uint32_t>(offset);
-        m_Outbound->ReadNext(offset, message);
-        const auto* meta = m_Schema.FindMessageMeta(message.MessageId);
-        const auto subject = m_Handles.ResolveById(message.Target.GetEntityId());
+        const auto head = ReadUnaligned<MessageHeader>(data + offset);
+        offset += sizeof(head);
+        const MessageView message{head.MessageId, head.PayloadSize, head.GetTarget(), data + offset};
+        offset += head.PayloadSize;
+        if (!meta || meta->MessageId != message.MessageId)
+            meta = m_Schema.FindMessageMeta(message.MessageId);
+        // Only reuse a live subject within an unfiltered synchronous run.
+        // Payload handles are visited for every row, independently of the subject.
+        if (filter || meta->HasAsyncToken || subject.Handle.IsZero() ||
+            subject.Handle.GetEntityId() != message.Target.GetEntityId())
+            subject = m_Handles.ResolveById(message.Target.GetEntityId());
         entry.Target = subject.Handle;
         const bool allowsZeroTarget = !meta->HasAsyncToken &&
             (meta->Dispatch == DispatchMode::Range || IsDebugMessage(message.MessageId));
@@ -915,6 +931,7 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
         }
         slot = {token, entry.Target, subject.HostEpoch, subject.HostEpoch, false, false};
         entry.Ticket = {m_RuntimeId, entry.Target, token, subject.HostEpoch, 0};
+        issued = true;
         m_Inbound->AlignPendingMigration(entry.Target);
         if (ResolvePayload(message, nullptr, meta))
         {
@@ -942,7 +959,7 @@ void Runtime::BuildTickets(std::uint32_t messageCount)
     }
 
     // Only the final token for an entity owns its in-flight slot when the frame opens.
-    for (std::uint32_t i = 0; i < m_TicketCount; ++i)
+    for (std::uint32_t i = 0; issued && i < m_TicketCount; ++i)
     {
         auto& entry = m_Tickets[i];
         if (entry.Status != LF_TICKET_OK)

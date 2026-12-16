@@ -140,13 +140,27 @@ BufferSlice AsBytes(const T& value)
     return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(T)};
 }
 
+// Keep common scalar payloads inline, including unaligned sources and destinations.
+void CopyPayload(std::uint8_t* dst, const std::uint8_t* src, std::size_t size)
+{
+    switch (size)
+    {
+    case 0: return;
+    case 4: std::memcpy(dst, src, 4); return;
+    case 8: std::memcpy(dst, src, 8); return;
+    case 12: std::memcpy(dst, src, 12); return;
+    case 16: std::memcpy(dst, src, 16); return;
+    default: std::memcpy(dst, src, size); return;
+    }
+}
+
 void WriteMessage(std::uint8_t*& cursor, MessageHeader header, const std::uint8_t* payload)
 {
     std::memcpy(cursor, &header, sizeof(header));
     cursor += sizeof(header);
     if (header.PayloadSize != 0)
     {
-        std::memcpy(cursor, payload, header.PayloadSize);
+        CopyPayload(cursor, payload, header.PayloadSize);
         cursor += header.PayloadSize;
     }
 }
@@ -352,7 +366,7 @@ BufferStatus InboundBuffer::WriteRaw(std::uint16_t messageId, Handle target, Buf
         return BufferStatus::OutOfMemory;
 
     if (payload.Size != 0)
-        std::memcpy(m_NextPayload.get() + m_PayloadSize, payload.Data, payload.Size);
+        CopyPayload(m_NextPayload.get() + m_PayloadSize, payload.Data, payload.Size);
     m_NextEvents[m_EventEnd++] = {
         MakeMessageHeader(messageId, target, static_cast<std::uint16_t>(payload.Size)), producer, m_PayloadSize};
     m_PayloadSize = nextPayloadSize;
@@ -639,14 +653,27 @@ BufferStatus InboundBuffer::FlushFifo(std::uint32_t frameIndex)
             break;
         size += wireSize;
     }
-    if (controls == m_ControlCount)
+    if (controls == m_ControlCount && m_EventHead != m_EventEnd)
     {
-        for (; events < m_EventEnd - m_EventHead; ++events)
+        // The arena stores event payloads without gaps. The first live offset
+        // excludes a consumed prefix even when compaction was deferred.
+        const auto pending = m_EventEnd - m_EventHead;
+        const auto payloadBytes = m_PayloadSize - m_NextEvents[m_EventHead].Offset;
+        if (pending <= (limit - size) / sizeof(MessageHeader) &&
+            payloadBytes <= limit - size - pending * sizeof(MessageHeader))
         {
-            const auto wireSize = sizeof(MessageHeader) + m_NextEvents[m_EventHead + events].Header.PayloadSize;
-            if (wireSize > limit - size)
-                break;
-            size += wireSize;
+            size += pending * sizeof(MessageHeader) + payloadBytes;
+            events = pending;
+        }
+        else
+        {
+            for (; events < pending; ++events)
+            {
+                const auto wireSize = sizeof(MessageHeader) + m_NextEvents[m_EventHead + events].Header.PayloadSize;
+                if (wireSize > limit - size)
+                    break;
+                size += wireSize;
+            }
         }
     }
 
@@ -794,12 +821,14 @@ BufferStatus OutboundBuffer::Validate(std::size_t bytesWritten, std::uint32_t yi
 
     const BufferSlice bytes{m_Storage.Data(), bytesWritten};
     std::size_t cursor = sizeof(header);
+    const MessageMeta* meta = nullptr;
     for (std::uint32_t i = 0; i < header.MessageCount; ++i)
     {
         MessageView message;
         if (!ReadMessage(bytes, cursor, message))
             return BufferStatus::InvalidFrame;
-        const auto* meta = schema.FindMessageMeta(message.MessageId);
+        if (!meta || meta->MessageId != message.MessageId)
+            meta = schema.FindMessageMeta(message.MessageId);
         if (!meta || meta->Dir != BufferDir::Outbound || !meta->AcceptsPayload(message.Payload, message.PayloadSize))
             return BufferStatus::InvalidFrame;
     }

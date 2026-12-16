@@ -299,6 +299,36 @@ cmp build/win64.txt build/linux.txt
 
 ## 消息吞吐与帧预算
 
+### 使用 HFSM.map 迁移逐条回显
+
+如果每条输入只向当前实体写回一条输出，并且所有结果都能从当前行和常量算出，可以把函数替换为映射。原来在 `on.Signal` 中调用 `LF.emitSignal(ctx, p.Name, p.Param, p.Other)` 的处理器可以写成下面这样。
+
+```luau
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+
+local echo = HFSM.map(Core.Id.Signal, Core.Id.EmitSignal, {
+    Name = "Name",
+    Param = "Param",
+    Other = "Other",
+})
+HFSM.register(LF.name("Echo"), HFSM.define({
+    name = "Echo", initial = "Active", stateNames = { "Active" },
+    states = { Active = { on = { Signal = echo }, eventNames = { "Signal" } } },
+}))
+```
+
+左侧写出站字段，右侧的字符串引用入站字段。改成 `Param = HFSM.addI32("Param", 1)` 即可逐条加一，也可使用 `HFSM.subI32("Param", 1)`。常量直接写数值或布尔值。字段允许改名和重排，输入输出长度可以不同。名字需传 NameId，Handle 只写实体低 48 位。必填 Handle 需要必填来源或非零常量，派发时还会重新解析有效性。类型必须匹配，不隐式窄化。仅支持生成器标明可映射的标量消息。
+
+连续区间逐行提交，每次最多处理 256 行，单行也能执行。单行溢出或写入失败会保留之前的成功行，隔离当前实体。整帧协议损坏和运行时资源故障仍会中止帧。等待、调试、确定性、非标准读写器和内部 post 使用同一声明的参考实现。跨实体轮换或周期性混入其他消息会缩短连续区间，吞吐量需按真实输入顺序测量。
+
+需要查黑板、调用查询、转换状态、发起动作、处理变长容器或产生其他副作用时保留普通 `on`。需要按批处理或整批提交时使用下面的 `onBatch`。同一状态的同一事件不能同时声明映射与批处理。升级时将原生库、框架和 BufferGen 产物一起同步，旧原生库缺少驱动时只能走脚本回退。新原生库拒绝私有分派约定版本错误的 Inbound 模块。
+
+升级时请用同一版头文件重新编译 C++ 调用方。`MessageMeta`、`RuntimeStats` 和帧诊断结构增加了字段。原有 C ABI 1 结构体布局保持不变。
+
+### 显式批处理
+
 普通事件仍按顺序进入活动状态的 `on`。逐条副作用、事件等待和状态转换敏感的逻辑适合该路径。仅对可按连续区间处理的工作同时提供 `onBatch` 和 `on`。孤立消息、等待事件、终态、迁移、生命周期、异步动作、确定性 VM 或旧原生库均可能只调用逐条函数。
 
 ```luau
@@ -342,6 +372,16 @@ options.PerformanceConfig = new LfRuntimePerformanceConfig
 默认非确定性 VM 使用 Adaptive，64 KiB 是显式 GC 的默认上限。堆稳定且 GC 暂停时可跳过显式工作，压力上升时追赶。Fixed 用于复现旧策略。零预算仍有 VM 自动回收。默认每个安全点检查墙钟。仅非确定性普通 Step 可选择 8、16、32 或 64，成功结束前补查一次。间隔无法限制阻塞原生调用的时长。首帧、启动、热重载和超时恢复仍严格检查，资源、确定性和公式预算逐点计费。
 
 UE 在 `BootWithConfig` 前设置 `FLuauFlowWorldConfig.PerformanceConfig`。C# 在 `LuauFlowRuntime.Create` 时复制选项，Unity 在 `LuauFlowWorld.Start` 前设置。Godot 在 `_EnterTree` 中启动运行时，请在节点加入场景树前设置 `PerformanceConfig`。旧 ABI 1 上将可选对象留空，显式请求缺失的功能会在启动前报错。C 调用方先检查 `LF_FEATURE_PERFORMANCE_CONFIG`，再用 Size、Version 1 调用 `lf_runtime_set_performance_config`。确定性 VM 始终固定 GC，忽略墙钟采样。性能策略不进入策略指纹。
+
+### 选择 GC 策略与复测方式
+
+Adaptive 对照上一帧回收后的堆、分配量和跨周期存活堆。空闲暂停时跳过显式回收，每 120 帧至多发起一次 1 KiB 维护。已开始的周期在无新增压力时仍向前推进。新增量在 8 KiB 以内时请求 8 KiB，超过后按需求分配并使用 24 KiB 起始预算。分配器开销计入新增量。周期落后或多轮存活堆增长会逐档追赶，达到 VM 上限的 80% 时使用完整预算。所有工作量都受配置上限约束。默认上限为 64 KiB。保持一次显式调用可以避免频繁修改 Luau 回收阈值。工作量不能保证墙钟上限。
+
+普通分配阶段的请求达到 32 KiB 且未观察到跨周期存活增长时，Adaptive 在一个周期的前四次显式回收中临时使用 140 的工作倍率。调用结束后恢复原值。该倍率影响 Luau 内部工作量和阈值换算，允许回收分散到更多帧，因此要同时检查峰值占用。追赶、紧急回收、Fixed、手动完整回收和确定性执行均保留原倍率。
+
+低频 Object 世界可以关闭 Worker Staging，保留足够的生命周期控制消息容量。高频混合世界优先保留 64 KiB GC 上限，再按峰值和自动 Assist 选择容量。若项目需要每帧固定工作量，可在 Boot 前选择 Fixed。零预算只关闭显式回收。确定性世界使用固定策略和脚本参考实现。
+
+用 Release 构建运行 `python Tools/RunPerformance.py Perf.MapExecution --out build/map-trial`。给目标目录取新名字，避免覆盖历史数据。使用 `--mode map --watchdog 50` 单独验证生产配置。运行 `python Tools/RunGCMatrix.py --out build/gc-trial` 做完整单平台墙钟复测，其中包含两个真实的十分钟节拍组。另用 `Perf.GCAttribution` 和 `Perf.GCPressure --detail` 记录阶段与 Assist，诊断结果单独分析。对照高水位时注意 `peakVM` 包含启动与预热，`vm` 只在帧尾采样。
 
 ---
 

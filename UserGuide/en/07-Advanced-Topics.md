@@ -299,6 +299,36 @@ Both verification commands should return zero. To inspect a divergence, add `--f
 
 ## Message throughput and frame budgets
 
+### Migrating a row handler to HFSM.map
+
+Use a mapping when each input emits one result to the same entity and every result depends only on fields in that row and constants. A handler that calls `LF.emitSignal(ctx, p.Name, p.Param, p.Other)` can use this declaration.
+
+```luau
+local HFSM = require("@luauflow/hfsm")
+local LF = require("@luauflow/core")
+local Core = require("@luauflow-gen/Core.buffer.gen")
+
+local echo = HFSM.map(Core.Id.Signal, Core.Id.EmitSignal, {
+    Name = "Name",
+    Param = "Param",
+    Other = "Other",
+})
+HFSM.register(LF.name("Echo"), HFSM.define({
+    name = "Echo", initial = "Active", stateNames = { "Active" },
+    states = { Active = { on = { Signal = echo }, eventNames = { "Signal" } } },
+}))
+```
+
+The keys name output fields. A string on the right names an input field. Use `Param = HFSM.addI32("Param", 1)` to increment each value, or `HFSM.subI32("Param", 1)` to subtract one. Numbers and booleans are constants. You can rename and reorder fields or change the total payload size. Types must match. Use NameId for names. Writers use the low 48 bits of a handle. A required handle needs a required source or a nonzero constant, and dispatch resolves it again. Only eligible generated scalar layouts support mapping.
+
+The driver commits one row at a time and processes up to 256 consecutive rows per call, including isolated rows. If an arithmetic operation overflows or a write fails, earlier rows remain committed and the entity faults. Frame corruption and runtime resource faults still abort the frame. Waits, debugging, deterministic execution, custom readers or writers and internal posts use the reference implementation. Alternating entities and interleaving other message types shorten runs. Benchmark with the actual input order.
+
+Keep a function in `on` for blackboard access, queries, transitions, actions, variable-length containers and other side effects. Choose `onBatch` for batch work or all-or-nothing forwarding. A state cannot declare a mapping and a batch handler for the same event. Deploy the native library, framework and generated protocols together. Older libraries without the driver can only use the script fallback. A new library rejects an Inbound module with a mismatched private driver version.
+
+Rebuild C++ clients with the matching headers when upgrading. `MessageMeta`, `RuntimeStats` and frame tracing structures gained fields. Existing C ABI 1 structures retain their binary layouts.
+
+### Explicit batches
+
 Keep ordinary state handlers in `on` for work that depends on per-event transitions, waiting or side effects. For contiguous runs that a single callback can consume, provide both `on` and `onBatch`. Singletons, event waits, terminal callbacks, migration, lifecycle, async completions, deterministic worlds and older runtimes can all use the row handler.
 
 ```luau
@@ -342,6 +372,16 @@ options.PerformanceConfig = new LfRuntimePerformanceConfig
 Non-deterministic worlds default to Adaptive with a 64 KiB explicit GC ceiling. The runtime skips unnecessary work while the collector is paused and increases work under pressure. Use Fixed to restore the earlier behavior. A zero budget leaves automatic VM collection enabled. The watchdog checks every safepoint by default. Ordinary non-deterministic steps can opt into 8, 16, 32 or 64 with a final deadline check. No interval bounds the duration of a blocking native call. Boot, reload, first step and timeout recovery retain strict checks. Resource, deterministic and formula budgets still count each safepoint.
 
 In UE, set `FLuauFlowWorldConfig.PerformanceConfig` before `BootWithConfig`. C# copies options when you call `LuauFlowRuntime.Create`. In Unity, set them before `LuauFlowWorld.Start`. In Godot, set the node's `PerformanceConfig` before adding it to the scene tree. The runtime starts in `_EnterTree`. Leave the optional managed configuration null for earlier ABI 1 libraries. Explicit unsupported requests fail before Boot. C callers check `LF_FEATURE_PERFORMANCE_CONFIG`, then use `lf_runtime_set_performance_config` with Size and Version 1. Deterministic worlds always use fixed GC and ignore wall-clock sampling. Performance settings do not change the policy fingerprint.
+
+### Choosing a collector policy and measuring it
+
+Adaptive measures new allocations and growth relative to the previous post-collection heap. It compares retained bytes across completed cycles. A paused, idle collector skips work except for a 1 KiB maintenance request every 120 frames. A running cycle still makes progress with no new pressure. Up to 8 KiB of new demand requests 8 KiB of work. Above that, ordinary requests start at 24 KiB. Allocation overhead counts toward demand. Slow cycles and successive increases in retained bytes raise the budget in stages. At 80% of the VM limit, Adaptive requests the full configured ceiling. The default ceiling is 64 KiB. One explicit call avoids repeatedly changing Luau's threshold. A work budget cannot guarantee a wall-clock limit.
+
+For ordinary allocation requests of 32 KiB or more, the collector can spread work across more frames. During the first four steps of a cycle with no retained growth, Adaptive temporarily uses a multiplier of 140 for the explicit call. It restores the previous value before returning to script execution. This changes Luau's work and threshold calculations, so track peak memory as well as latency. Catch-up, emergency collection, Fixed, manual collection and deterministic execution keep the original multiplier.
+
+For small Object worlds, disable worker staging if unused and leave enough control capacity for lifecycle bursts. For busy mixed worlds, start with the 64 KiB ceiling and measure peak usage and automatic assists before reducing it. Select Fixed before Boot for a constant request per frame. Zero disables explicit steps only. Deterministic worlds use fixed work and execute mappings through the reference implementation.
+
+Run `python Tools/RunPerformance.py Perf.MapExecution --out build/map-trial` against a Release build. Use fresh output directories. Add `--mode map --watchdog 50` to check production defaults separately. Run `python Tools/RunGCMatrix.py --out build/gc-trial` for one platform's complete wall-clock matrix, including two ten-minute paced runs. Use `Perf.GCAttribution` and `Perf.GCPressure --detail` separately for phase and assist data. The `peakVM` high-water mark includes Boot and warmup. The `vm` column samples only the end of each frame.
 
 ---
 

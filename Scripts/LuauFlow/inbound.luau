@@ -12,7 +12,11 @@ local Schema = require("@luauflow/schema")
 local Shape = require("@luauflow/wire_shape")
 local Wire = require("@luauflow/wire")
 
-local Inbound = {}
+local Inbound = { driverVersion = 704 }
+if Host.bindings and Host.bindings.native.driverVersion ~= nil then
+    assert(Host.bindings.native.driverVersion == Inbound.driverVersion,
+        "LuauFlow framework driver mismatch. Synchronize scripts and native library together.")
+end
 type Context = Entity.EntityContext
 type Payload = Entity.Payload
 type Read = (buffer, number, number, Payload, boolean?) -> boolean

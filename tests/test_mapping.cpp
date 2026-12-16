@@ -38,6 +38,24 @@ void ExpectMap(World& w, Handle h, int expected)
 }
 }
 
+void FrameworkDriverCompatibility()
+{
+    for (const char* replacement : {"driverVersion = 703", "previous = 1", "return {}", "return {driverVersion = 703}"})
+    {
+        World w;
+        auto& source = w.Vfs.Scripts.at("@luauflow/inbound.luau");
+        constexpr std::string_view original = "driverVersion = 704";
+        if (std::string_view(replacement).starts_with("return"))
+            source = replacement; // An older module has no script-side version guard.
+        else
+            source.replace(source.find(original), original.size(), replacement);
+        w.SetEntry(MapScript());
+        REQUIRE(!w.Vm.Boot(w.Config));
+        REQUIRE(w.Vm.GetState() == RuntimeState::Faulted);
+        REQUIRE(w.Vfs.Log.find("framework driver mismatch") != std::string::npos);
+    }
+}
+
 void MessageMapDefinition()
 {
     World w;

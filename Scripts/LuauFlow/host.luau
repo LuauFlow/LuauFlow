@@ -21,6 +21,7 @@ export type Deterministic = {
 }
 export type Bindings = {
     native: {
+        driverVersion: number?,
         growOutbound: Grow,
         preflightInbound: ((buffer) -> boolean?)?,
         resetFlatPayload: (({ [any]: any }, number) -> { [any]: any })?,

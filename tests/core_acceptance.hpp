@@ -199,6 +199,7 @@ void GCAdaptiveMemoryLimit();
 void GCAdaptiveMultiRuntime();
 void GCAdaptiveLifecycle();
 void GCFixedDeterministicCompatibility();
+void FrameworkDriverCompatibility();
 void BufferBatchView10K();
 void BufferBatchForward10K();
 void MixedBatchDispatch();
