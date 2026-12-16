@@ -181,8 +181,7 @@ local function readRow(id: number, inbound: buffer, offset: number, size: number
     return reader.read(inbound, offset, size, dst, true)
 end
 
-local bindBatch = if Host.bindings then Host.bindings.native.bindBatchDriver else nil
-local runBatch = if bindBatch then bindBatch(readRow, Wire.out) else nil
+local runBatch = HFSM.bindBatchDriver(readRow, Wire.out)
 
 local function tryBatch(inbound: buffer, cursor: number, remaining: number, id: number, target: number, reader: Reader): number
     if id == Core.Id.EntitySpawned or id == Core.Id.EntityDespawned or id == Core.Id.ActionDone or
@@ -198,10 +197,7 @@ local function tryBatch(inbound: buffer, cursor: number, remaining: number, id: 
     if (wait and wait.state == "Event") or (terminal and (terminal.fallback or terminal.writer or terminal.delivered))
         or (action and action.onDone) or type(rawget(ctx, "_resumeKind")) == "function" then return 0 end
 
-    HFSM.beginBatch(ctx)
-    local consumed, ok, result = runBatch(inbound, cursor, remaining, ctx, handler, ctx.hostEpoch, id, target)
-    HFSM.endBatch(ctx, ok, result)
-    return consumed or 0
+    return runBatch(inbound, cursor, remaining, ctx, handler, ctx.hostEpoch, id, target)
 end
 
 function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)

@@ -142,6 +142,8 @@ namespace LuauFlow.Runtime
         public LfRuntimePolicy? Policy;
         // Null preserves ABI 1 compatibility without requesting the queue extension.
         public LfRuntimeQueueConfig? QueueConfig;
+        // Leave null to use the linked runtime's defaults, including earlier ABI 1 builds.
+        public LfRuntimePerformanceConfig? PerformanceConfig;
         public Action<byte,string>? Log;
         public readonly List<(string Name, byte Id, uint DurationMs)> Actions = new();
         public readonly List<ILuauFlowQueryProvider> Queries = new();
@@ -150,6 +152,7 @@ namespace LuauFlow.Runtime
             var value = new LuauFlowOptions(Source, EntryModule)
             {
                 QueueConfig = QueueConfig?.Snapshot(),
+                PerformanceConfig = PerformanceConfig?.Snapshot(),
                 Policy = Policy?.Snapshot(), MaxVMMemoryMB = MaxVMMemoryMB, MaxBufferBytes = MaxBufferBytes,
                 Schemas = Schemas, Driver = Driver, SpawnPolicy = SpawnPolicy, Authority = Authority,
                 Deterministic = Deterministic, MatchSeed = MatchSeed, MaxInstructions = MaxInstructions,

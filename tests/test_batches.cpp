@@ -204,6 +204,9 @@ register(function(ctx, view)
     assert(not pcall(view.read, view, view.count+1, dst))
     assert(not pcall(view.read, view, 1, table.freeze({})))
     assert(not coroutine.resume(coroutine.create(function() return view.count end)))
+    assert(not pcall(HFSM.endBatch, ctx, nil, nil), "scripts must not release the batch owner")
+    assert(not pcall(HFSM.beginBatch, ctx), "scripts must not acquire the batch owner")
+    assert(not HFSM.bindBatchDriver(function() coroutine.yield() end, {}))
     if foreign and not rawequal(foreign, ctx) then
         local oldA, oldB = getmetatable(foreign), getmetatable(ctx)
         local mt = table.clone(oldB)
@@ -234,6 +237,8 @@ register(function(ctx, view)
 end)
 Step.onPostStep(function()
     if last then
+        assert(HFSM.beginBatch == nil and HFSM.endBatch == nil)
+        assert(not HFSM.bindBatchDriver(function() return true end, {}))
         assert(getmetatable(last) == nil)
         assert(not pcall(function() return last.count end))
     end

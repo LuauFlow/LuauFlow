@@ -312,12 +312,7 @@ function HFSM.transition(ctx: Context, path: string, eventId: number?)
     Debug.stateChanged(ctx.id, if current then current.nameId else 0, nextLeaf.nameId, eventId or 0)
 end
 
-function HFSM.beginBatch(ctx: Context)
-    assert(not batchOwner, "Nested batch callback")
-    batchOwner = ctx
-end
-
-function HFSM.endBatch(ctx: Context, ok: boolean?, result: any)
+local function finishBatch(ctx: Context, ok: boolean?, result: any)
     local target, event = batchTarget, batchEvent
     batchOwner, batchTarget, batchEvent = nil, nil, nil
     if ok == nil then return end -- no contiguous run
@@ -332,6 +327,27 @@ function HFSM.endBatch(ctx: Context, ok: boolean?, result: any)
         end
         local applied, err = Debug.protect(HFSM.transition, ctx, target or result, event)
         if not applied then HFSM.fault(ctx, err) end
+    end
+end
+
+-- The native binder only succeeds while @luauflow/inbound is loading.
+-- No script gets an independent acquire/release operation or a callable driver.
+local bindDriver = if Host.bindings then Host.bindings.native.bindBatchDriver else nil
+function HFSM.bindBatchDriver(readRow: any, writer: any): any
+    local driver = if bindDriver then bindDriver(readRow, writer) else nil
+    if not driver then return nil end
+    return function(inbound: buffer, cursor: number, remaining: number, ctx: Context,
+        handler: Entity.BatchHandler, epoch: number, id: number, target: number): number
+        assert(not batchOwner, "Nested batch callback")
+        batchOwner = ctx
+        local ran, consumed, ok, result = (pcall :: any)(driver, inbound, cursor, remaining,
+            ctx, handler, epoch, id, target)
+        if not ran then
+            batchOwner, batchTarget, batchEvent = nil, nil, nil
+            error(consumed, 0)
+        end
+        finishBatch(ctx, ok, result)
+        return consumed or 0
     end
 end
 

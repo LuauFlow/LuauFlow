@@ -7,7 +7,16 @@ using LuauFlow.Protocol;
 namespace LuauFlow.Runtime
 {
     [Flags] public enum LfRuntimeFeatures : ulong { Policy = 1, ResourceStats = 2, TypedVfs = 4, MultiRuntime = 8,
-        QueueConfig = 16, NativeMemoryStats = 32 }
+        QueueConfig = 16, NativeMemoryStats = 32, PerformanceConfig = 64 }
+
+    public enum LfGCMode : uint { Adaptive = 0, Fixed = 1 }
+
+    public sealed class LfRuntimePerformanceConfig
+    {
+        public LfGCMode GarbageCollection = LfGCMode.Adaptive;
+        public uint WatchdogClockInterval = 1;
+        internal LfRuntimePerformanceConfig Snapshot() => (LfRuntimePerformanceConfig)MemberwiseClone();
+    }
 
     public sealed class LfRuntimeQueueConfig
     {

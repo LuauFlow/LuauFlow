@@ -226,6 +226,13 @@ int main(int argc, char** argv)
     REQUIRE(arg(11) <= 1);
     if (arg(11)) w.Config.PerformanceConfig.GarbageCollection = GCMode::Fixed;
     w.Boot();
+    if (w.Config.EnableNativeCodegen)
+    {
+        // Generated Wire modules opt into CodeGen. Reject silent interpreter fallback
+        // before warmup so an unsupported host cannot publish a native measurement.
+        REQUIRE(w.Vm.GetBootTimings().CodegenMs > 0);
+        REQUIRE(w.Vfs.Log.find("Luau CodeGen compilation failed") == std::string::npos);
+    }
     std::vector<Handle> ids;
     for (unsigned i = 0; i < entities; ++i) ids.push_back(w.Spawn("Echo",i%100));
     const Handle other = count ? w.Spawn("Echo") : Handle{};

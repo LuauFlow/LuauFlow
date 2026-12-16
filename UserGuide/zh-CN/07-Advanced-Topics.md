@@ -295,6 +295,54 @@ cmp build/win64.txt build/linux.txt
 
 两条校验命令均应返回 0。若发现分叉，给 `--verify` 增加 `--from-checkpoint 5000 --through-frame 5500 --desync-dump build/desync.txt`，按实际检查点和分叉区间调整帧号。
 
+<a id="performance"></a>
+
+## 消息吞吐与帧预算
+
+普通事件仍按顺序进入活动状态的 `on`。逐条副作用、事件等待和状态转换敏感的逻辑适合该路径。仅对可按连续区间处理的工作同时提供 `onBatch` 和 `on`。孤立消息、等待事件、终态、迁移、生命周期、异步动作、确定性 VM 或旧原生库均可能只调用逐条函数。
+
+```luau
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local LF = require("@luauflow/core")
+
+local function row(ctx, p)
+    assert(LF.emitSignal(ctx, p.Name, p.Param, p.Other))
+end
+
+local function group(ctx, batch)
+    if not batch:forward(Core.Id.EmitSignal) then
+        -- 整批没有提交。项目可记录背压或选择稍后重试。
+        ctx.bb.overflow = true
+    end
+end
+
+local active = {
+    eventNames = { "Signal" },
+    on = { Signal = row },
+    onBatch = { Signal = group },
+}
+```
+
+如需计算，可在回调内按 1 至 `batch.count` 循环，用 `batch:read(i, ctx.bb.signalScratch)` 填充预先分配的可写普通表。复用前先消费需要的字段。每批至多 256 条，按原有顺序覆盖同一实体的同一种消息。只允许当前回调访问视图，不保存、不让出执行权。状态转换在批末执行。回调失败会使当前实体故障，已写入的命令不会自动撤销或再次执行。转发检查定长布局、字段类型与句柄约束，不自动执行逐条业务。容量或消息配额不足时返回 false，出站仍经授权和句柄校验。
+
+```cpp
+lf::RuntimeConfig config;
+config.PerformanceConfig.GarbageCollection = lf::GCMode::Fixed;
+config.PerformanceConfig.WatchdogClockInterval = 16;
+```
+
+```csharp
+options.PerformanceConfig = new LfRuntimePerformanceConfig
+{
+    GarbageCollection = LfGCMode.Adaptive,
+    WatchdogClockInterval = 16
+};
+```
+
+默认非确定性 VM 使用 Adaptive，64 KiB 是显式 GC 的默认上限。堆稳定且 GC 暂停时可跳过显式工作，压力上升时追赶。Fixed 用于复现旧策略。零预算仍有 VM 自动回收。默认每个安全点检查墙钟。仅非确定性普通 Step 可选择 8、16、32 或 64，成功结束前补查一次。间隔无法限制阻塞原生调用的时长。首帧、启动、热重载和超时恢复仍严格检查，资源、确定性和公式预算逐点计费。
+
+UE 在 `BootWithConfig` 前设置 `FLuauFlowWorldConfig.PerformanceConfig`。C# 在 `LuauFlowRuntime.Create` 时复制选项，Unity 在 `LuauFlowWorld.Start` 前设置。Godot 在 `_EnterTree` 中启动运行时，请在节点加入场景树前设置 `PerformanceConfig`。旧 ABI 1 上将可选对象留空，显式请求缺失的功能会在启动前报错。C 调用方先检查 `LF_FEATURE_PERFORMANCE_CONFIG`，再用 Size、Version 1 调用 `lf_runtime_set_performance_config`。确定性 VM 始终固定 GC，忽略墙钟采样。性能策略不进入策略指纹。
+
 ---
 
 [上一章 · Unity 接入](06-Unity-Integration.md) · [目录](../README.md)

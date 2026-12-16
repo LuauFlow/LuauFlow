@@ -70,6 +70,7 @@ struct LfRuntime
     std::deque<Query> Queries; // Stable addresses until after native teardown.
     lf::RuntimePolicy Policy;
     lf::RuntimeQueueConfig Queues;
+    lf::RuntimePerformanceConfig Performance;
     std::vector<std::string> ModuleRules, QueryRules;
     std::vector<uint16_t> IntentRules;
     LfModulePolicyFn ModuleFn = nullptr;
@@ -228,6 +229,7 @@ int32_t lf_runtime_boot(LfRuntime* rt)
     config.UserData = rt;
     config.EntryModule = c.EntryModule;
     config.QueueConfig = rt->Queues;
+    config.PerformanceConfig = rt->Performance;
     config.InitialInboundBytes = c.InitialInboundBytes;
     config.InitialOutboundBytes = c.InitialOutboundBytes;
     config.MaxBufferBytes = c.MaxBufferBytes;
@@ -817,7 +819,17 @@ int32_t lf_runtime_get_position_fixed(const LfRuntime* rt, LfHandle h, int64_t* 
 uint64_t lf_get_runtime_features(void)
 {
     return LF_FEATURE_POLICY | LF_FEATURE_RESOURCE_STATS | LF_FEATURE_TYPED_VFS | LF_FEATURE_MULTI_RUNTIME |
-        LF_FEATURE_QUEUE_CONFIG | LF_FEATURE_NATIVE_MEMORY_STATS;
+        LF_FEATURE_QUEUE_CONFIG | LF_FEATURE_NATIVE_MEMORY_STATS | LF_FEATURE_PERFORMANCE_CONFIG;
+}
+
+int32_t lf_runtime_set_performance_config(LfRuntime* rt, const LfRuntimePerformanceConfigC* v)
+{
+    if (!BeforeBoot(rt) || !v || v->Size < sizeof(*v) || v->Version != 1 || v->GarbageCollection > LF_GC_FIXED)
+        return -1;
+    const lf::RuntimePerformanceConfig policy{static_cast<lf::GCMode>(v->GarbageCollection), v->WatchdogClockInterval};
+    if (!policy.IsValid()) return -1;
+    rt->Performance = policy;
+    return 0;
 }
 
 int32_t lf_runtime_set_queue_config(LfRuntime* rt, const LfRuntimeQueueConfigC* v)

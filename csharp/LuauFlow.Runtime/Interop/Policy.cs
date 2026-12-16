@@ -12,6 +12,11 @@ namespace LuauFlow.Runtime.Interop
         [StructLayout(LayoutKind.Sequential)]
         internal struct LimitsC { internal uint Size, Version; internal LfRuntimeLimits Value; }
         [StructLayout(LayoutKind.Sequential)]
+        internal struct PerformanceC
+        {
+            internal uint Size, Version, GarbageCollection, WatchdogClockInterval;
+        }
+        [StructLayout(LayoutKind.Sequential)]
         internal struct QueuesC
         {
             internal uint Size, Version, ControlCapacity, StagingShardCount, StagingRecordsPerShard, EnableWorkerStaging;
@@ -19,6 +24,8 @@ namespace LuauFlow.Runtime.Interop
         [StructLayout(LayoutKind.Sequential)]
         private struct MemoryC { internal uint Size, Version; internal LfRuntimeNativeMemoryStats Value; }
 
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lf_runtime_set_performance_config(IntPtr rt, in PerformanceC performance);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int lf_runtime_set_queue_config(IntPtr rt, in QueuesC queues);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -172,6 +179,17 @@ namespace LuauFlow.Runtime
         {
             try { Features = (LfRuntimeFeatures)lf_get_runtime_features(); }
             catch (EntryPointNotFoundException) { Features = 0; }
+            if (_options.PerformanceConfig is LfRuntimePerformanceConfig performance)
+            {
+                if ((Features & LfRuntimeFeatures.PerformanceConfig) == 0)
+                    throw new NotSupportedException("Native library does not support runtime performance configuration");
+                var native = new PerformanceC
+                {
+                    Size = (uint)sizeof(PerformanceC), Version = 1, GarbageCollection = (uint)performance.GarbageCollection,
+                    WatchdogClockInterval = performance.WatchdogClockInterval
+                };
+                Check(lf_runtime_set_performance_config(_rt, in native), "runtime performance configuration");
+            }
             if (_options.QueueConfig is LfRuntimeQueueConfig queues)
             {
                 if ((Features & LfRuntimeFeatures.QueueConfig) == 0)

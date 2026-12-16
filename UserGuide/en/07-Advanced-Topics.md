@@ -295,6 +295,54 @@ cmp build/win64.txt build/linux.txt
 
 Both verification commands should return zero. To inspect a divergence, add `--from-checkpoint 5000 --through-frame 5500 --desync-dump build/desync.txt` to the verification command, choosing a recorded checkpoint and the relevant frame range.
 
+<a id="performance"></a>
+
+## Message throughput and frame budgets
+
+Keep ordinary state handlers in `on` for work that depends on per-event transitions, waiting or side effects. For contiguous runs that a single callback can consume, provide both `on` and `onBatch`. Singletons, event waits, terminal callbacks, migration, lifecycle, async completions, deterministic worlds and older runtimes can all use the row handler.
+
+```luau
+local Core = require("@luauflow-gen/Core.buffer.gen")
+local LF = require("@luauflow/core")
+
+local function row(ctx, p)
+    assert(LF.emitSignal(ctx, p.Name, p.Param, p.Other))
+end
+
+local function group(ctx, batch)
+    if not batch:forward(Core.Id.EmitSignal) then
+        -- No part of this batch was committed. The project decides how to retry.
+        ctx.bb.overflow = true
+    end
+end
+
+local active = {
+    eventNames = { "Signal" },
+    on = { Signal = row },
+    onBatch = { Signal = group },
+}
+```
+
+For computation, loop from 1 to `batch.count` and use `batch:read(i, ctx.bb.signalScratch)` with a preallocated writable plain table. Consume fields before reusing that table. A view covers at most 256 consecutive messages of the same type for one entity. Access it only inside the current callback and never yield. Transitions take effect at the end of the batch. Callback failure faults the entity without retrying or undoing commands already emitted. Forwarding checks fixed layouts, types and handle constraints. It skips the row callback and returns false on capacity or count rejection. Normal outbound authorization and handle resolution still apply.
+
+```cpp
+lf::RuntimeConfig config;
+config.PerformanceConfig.GarbageCollection = lf::GCMode::Fixed;
+config.PerformanceConfig.WatchdogClockInterval = 16;
+```
+
+```csharp
+options.PerformanceConfig = new LfRuntimePerformanceConfig
+{
+    GarbageCollection = LfGCMode.Adaptive,
+    WatchdogClockInterval = 16
+};
+```
+
+Non-deterministic worlds default to Adaptive with a 64 KiB explicit GC ceiling. The runtime skips unnecessary work while the collector is paused and increases work under pressure. Use Fixed to restore the earlier behavior. A zero budget leaves automatic VM collection enabled. The watchdog checks every safepoint by default. Ordinary non-deterministic steps can opt into 8, 16, 32 or 64 with a final deadline check. No interval bounds the duration of a blocking native call. Boot, reload, first step and timeout recovery retain strict checks. Resource, deterministic and formula budgets still count each safepoint.
+
+In UE, set `FLuauFlowWorldConfig.PerformanceConfig` before `BootWithConfig`. C# copies options when you call `LuauFlowRuntime.Create`. In Unity, set them before `LuauFlowWorld.Start`. In Godot, set the node's `PerformanceConfig` before adding it to the scene tree. The runtime starts in `_EnterTree`. Leave the optional managed configuration null for earlier ABI 1 libraries. Explicit unsupported requests fail before Boot. C callers check `LF_FEATURE_PERFORMANCE_CONFIG`, then use `lf_runtime_set_performance_config` with Size and Version 1. Deterministic worlds always use fixed GC and ignore wall-clock sampling. Performance settings do not change the policy fingerprint.
+
 ---
 
 [Previous · Unity Integration](06-Unity-Integration.md) · [Contents](../README.md)

@@ -28,6 +28,23 @@ public sealed class RuntimeTests
             runtime.WriteInbound(Signal.MessageId, default, new byte[Signal.WireSize], ulong.MaxValue, 1));
     }
 
+    [TestMethod] public void PerformancePoliciesAreFrozenAndOptional()
+    {
+        var options = Options();
+        Assert.IsNull(options.PerformanceConfig);
+        options.PerformanceConfig = new LfRuntimePerformanceConfig
+            { GarbageCollection = LfGCMode.Fixed, WatchdogClockInterval = 16 };
+        using var rt = LuauFlowRuntime.Create(options);
+        Assert.IsTrue((rt.Features & LfRuntimeFeatures.PerformanceConfig) != 0);
+        options.PerformanceConfig.WatchdogClockInterval = 3;
+        rt.RegisterDriver(rt.DriverMode);
+        Assert.IsTrue(rt.Boot() && rt.PolicyHash == 0);
+        Assert.ThrowsException<InvalidOperationException>(() => LuauFlowRuntime.Create(options));
+        options.PerformanceConfig.WatchdogClockInterval = 1;
+        options.PerformanceConfig.GarbageCollection = (LfGCMode)256;
+        Assert.ThrowsException<InvalidOperationException>(() => LuauFlowRuntime.Create(options));
+    }
+
     [TestMethod] public void QueueOptionsAndMemorySnapshot()
     {
         var options = Options();
