@@ -1,6 +1,7 @@
 --!strict
 -- Copyright 2026 TXH Cat. Licensed under the Apache License, Version 2.0.
 local Pool = require("@luauflow/pool")
+local Host = require("@luauflow/host")
 
 local Timer = {}
 export type Entry = {
@@ -41,7 +42,7 @@ local function siftUp(heap: { Entry }, index: number, entry: Entry)
     heap[index], entry.index = entry, index
 end
 
-local function siftDown(heap: { Entry }, index: number, entry: Entry)
+local function deterministicSiftDown(heap: { Entry }, index: number, entry: Entry)
     local size = #heap
     while index * 2 <= size do
         local child = index * 2
@@ -58,6 +59,30 @@ local function siftDown(heap: { Entry }, index: number, entry: Entry)
     heap[index], entry.index = entry, index
 end
 
+-- Pop is the hottest operation when many coroutines wake on the same frame.
+-- Preserve the (due, sequence) order while reading each candidate only once.
+local function fastSiftDown(heap: { Entry }, index: number, entry: Entry)
+    local size, due, order = #heap, entry.due, entry.sequence
+    while index * 2 <= size do
+        local child = index * 2
+        local best = heap[child]
+        local nextDue = best.due
+        if child < size then
+            local right = heap[child + 1]
+            local rightDue = right.due
+            if rightDue < nextDue or (rightDue == nextDue and right.sequence < best.sequence) then
+                best, nextDue = right, rightDue
+                child += 1
+            end
+        end
+        if nextDue > due or (nextDue == due and best.sequence >= order) then break end
+        heap[index], best.index = best, index
+        index = child
+    end
+    heap[index], entry.index = entry, index
+end
+
+local siftDown: ({ Entry }, number, Entry) -> () = if Host.bindings and Host.bindings.det then deterministicSiftDown else fastSiftDown
 local function remove(heap: { Entry }, entry: Entry)
     local size, index = #heap, entry.index
     local tail = heap[size]

@@ -129,7 +129,7 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
 {
     std::puts("frame,stamp,wall,cpu,submit,begin,verifyEnd,gc,vm,allocated,core0,core1,staging,seal,resume,validate,tickets,"
         "preflight,dispatch,timer,scheduler,hfsm,post,decode,write,interrupts,safepoints,clocks,steps,assists,cycles,heap,freed,"
-        "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep");
+        "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep,gcBudgetKB");
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const auto& s = rows[i];
@@ -149,6 +149,7 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
         for (auto v : {t.Interrupts,t.Safepoints,t.ClockReads,t.GCSteps,t.Assists,t.Cycles,t.HeapBytes,t.FreedBytes}) emit(v);
         for (auto v : t.GCPhase) emit(v);
         for (auto v : t.AssistPhase) emit(v);
+        emit(t.GCBudgetKB);
         std::puts("");
     }
 }
@@ -198,6 +199,7 @@ int main(int argc, char** argv)
     }
     if (arg(10)) w.Config.PerformanceConfig.WatchdogClockInterval = arg(10);
     REQUIRE(arg(11) <= 1);
+    if (arg(11)) w.Config.PerformanceConfig.GarbageCollection = GCMode::Fixed;
     w.Boot();
     std::vector<Handle> ids;
     for (unsigned i = 0; i < entities; ++i) ids.push_back(w.Spawn("Echo",i%100));

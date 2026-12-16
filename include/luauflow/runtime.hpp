@@ -107,6 +107,7 @@ struct RuntimeFrameTrace
     std::uint64_t Interrupts = 0, Safepoints = 0, ClockReads = 0;
     std::array<std::uint64_t, 5> GCPhase{}, AssistPhase{}; // Luau 0.750 pause, mark, remark, atomic, sweep
     std::uint64_t GCSteps = 0, Assists = 0, Cycles = 0;
+    std::uint32_t GCBudgetKB = 0; // actual explicit slice, zero when skipped
     std::uint64_t HeapBytes = 0, VMBytes = 0, AllocatedBytes = 0, FreedBytes = 0;
 };
 
@@ -440,6 +441,8 @@ private:
     StepResult ResumeFrame(int argumentCount);
     StepResult DiscardFrame();
     void FinishInboundFrame();
+    void ResetGCBaseline();
+    std::uint32_t SelectGCBudget();
     bool RunGC(int command, int budget);
     std::string NormalizeModule(std::string_view request, std::string_view importer) const;
     Module* FindModule(lua_State* caller, std::string_view request, std::string_view importer, bool entry = false);
@@ -501,6 +504,11 @@ private:
     std::array<Clock::time_point, 8> m_ScriptTimes{};
     bool m_InsideGC = false;
     bool m_ExplicitGC = false;
+    struct GCPressure
+    {
+        std::uint64_t Heap = 0, Allocated = 0;
+        unsigned IdleFrames = 0, GrowthFrames = 0;
+    } m_GCPressure;
     static int TraceMarker(lua_State* state);
     void FinishTracePart(std::uint64_t RuntimeFrameTrace::* field);
     SchemaRegistry m_Schema;

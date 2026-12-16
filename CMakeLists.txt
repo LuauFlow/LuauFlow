@@ -337,6 +337,8 @@ if(BUILD_TESTING)
         Core.WatchdogPhaseBudgets
         Core.WatchdogReloadRollback
         Core.ModuleLoadTiming
+        Core.TimerOrdering
+        Core.AdaptiveGC
         Core.Soak10MinGC
     )
     foreach(test IN LISTS acceptance_tests)

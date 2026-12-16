@@ -434,6 +434,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
     if (m_Config.ActionCatalog)
         m_Config.ActionCatalog->Freeze();
     m_State = RuntimeState::Running;
+    ResetGCBaseline();
     return true;
 }
 
@@ -811,6 +812,11 @@ bool Runtime::ResolvePayload(const MessageView& message, std::uint8_t* destinati
 
 void Runtime::BuildTickets(std::uint32_t messageCount)
 {
+    if (messageCount == 0)
+    {
+        m_TicketCount = 0;
+        return;
+    }
     if (messageCount > m_TicketCapacity)
     {
         const auto maxCount = static_cast<std::uint32_t>((m_Config.MaxBufferBytes - sizeof(FrameHeader)) /

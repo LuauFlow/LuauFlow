@@ -43,6 +43,9 @@ def summarize(path, case, frames, diagnostic):
             if key not in ("frame", "stamp", "core0", "core1")}
     wall, gc = data["wall"], data["gc"]
     data["activeGC"] = distribution(int(row["gc"]) for row in rows if int(row["gc"]) > 0)
+    data["vmWindows"] = [statistics.mean(int(r["vm"]) for r in rows[j*frames//4:(j+1)*frames//4])
+                         for j in range(4)]
+    data["assistWall"] = distribution(int(r["wall"]) for r in rows if int(r["assists"]) > 0)
     data["cpuMigrations"] = sum(r["core0"] != r["core1"] for r in rows)
     data["gcOver500us"] = sum(int(r["gc"]) >= 500000 for r in rows)
     data["wallOverBudget"] = sum(int(r["wall"]) >= (1000000 if count else 30000) for r in rows)
@@ -55,7 +58,11 @@ def summarize(path, case, frames, diagnostic):
         if mode == "empty":
             if wall["p95"] >= 20000: failures.append("P95")
             if wall["p99"] >= 30000: failures.append("P99")
-        if mode in ("sleep", "pace", "empty", "active"):
+        if mode in ("pressure", "burst", "active"):
+            windows = data["vmWindows"]
+            if all(a < b for a, b in zip(windows, windows[1:])) and windows[-1] > windows[0] + 65536:
+                failures.append("sustained VM growth")
+        if mode in ("sleep", "pace", "empty", "active", "pressure", "burst"):
             if gc["p95"] >= 100000: failures.append("GC P95")
             if gc["p99"] >= 150000: failures.append("GC P99")
             if gc["maximum"] >= 500000: failures.append("GC max")
@@ -78,6 +85,7 @@ def main():
     p.add_argument("--detail", action="store_true", help="instrumented run, excluded from timing gates")
     p.add_argument("--native", action="store_true")
     p.add_argument("--watchdog", type=int, default=0)
+    p.add_argument("--fixed", action="store_true", help="force fixed GC on candidate")
     p.add_argument("--interval", type=int, choices=(1, 8, 16, 32, 64), default=1)
     p.add_argument("--mode", help="restrict to one fixture")
     args = p.parse_args()
@@ -100,7 +108,8 @@ def main():
                 wd = 50 if mode == "watchdog" else args.watchdog
                 path = args.out / ("-".join(map(str, [args.suite, *case, label, k])) + ".csv")
                 program = [directory / EXE, mode, count, entities, warm, n, int(args.native), wd,
-                           chunk[0] if chunk else 0, int(args.detail), args.interval if label == "current" else 0, 0]
+                           chunk[0] if chunk else 0, int(args.detail), args.interval if label == "current" else 0,
+                           int(args.fixed) if label == "current" else 1]
                 if label == "baseline" or (directory / "Scripts").is_dir(): program.append(directory / "Scripts")
                 command = list(map(str, program))
                 with path.open("x", encoding="utf8") as stream:

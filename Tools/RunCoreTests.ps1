@@ -252,6 +252,8 @@ try {
             'Core.WatchdogPhaseBudgets'
             'Core.WatchdogReloadRollback'
             'Core.ModuleLoadTiming'
+            'Core.TimerOrdering'
+            'Core.AdaptiveGC'
             'Core.Soak10MinGC'
             'Det.WhitelistAndAstGuard'
             'Det.FixedPointVectors'

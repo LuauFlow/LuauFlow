@@ -875,6 +875,135 @@ void ModuleLoadTiming()
     REQUIRE(failed.Vm.GetState() == RuntimeState::Faulted && !RuntimeTestAccess::VmState(failed.Vm));
 }
 
+void TimerOrdering()
+{
+    for (bool deterministic : {false, true})
+    {
+        World w;
+        if (deterministic) w.EnableDeterministicExecution();
+        w.SetEntry(R"lua(
+local Timer = require("@luauflow/timer")
+local function exercise(frames)
+    local pending, order = {}, {}
+    local function record(i) table.insert(order, i) end
+    for i = 1, 1024 do
+        pending[i] = Timer.schedule((i*37)%23, frames, record, i)
+    end
+    for i = 3,1024,3 do Timer.cancel(pending[i]) end
+    Timer.fire(22, 22)
+    local n = 0
+    for due = 0,22 do
+        for i = 1,1024 do
+            if i%3 ~= 0 and (i*37)%23 == due then
+                n += 1
+                assert(order[n] == i)
+            end
+        end
+    end
+    assert(n == #order)
+    local cancelled
+    Timer.schedule(40, frames, function()
+        Timer.cancel(cancelled)
+        Timer.schedule(40, frames, record, -2)
+    end)
+    cancelled = Timer.schedule(40, frames, record, -1)
+    Timer.fire(39,39)
+    assert(n == #order)
+    Timer.fire(40,40)
+    assert(#order == n+1 and order[n+1] == -2)
+end
+exercise(true)
+exercise(false)
+)lua");
+        w.Boot();
+        w.Step();
+    }
+}
+
+void AdaptiveGC()
+{
+    World idle, fixed, off, pressure;
+    RuntimeFrameTrace samples[4]{};
+    RuntimeTraceRing rings[4]{};
+    World* worlds[] = {&idle, &fixed, &off, &pressure};
+    fixed.Config.PerformanceConfig.GarbageCollection = GCMode::Fixed;
+    off.Config.GCStepBudgetKB = 0;
+    pressure.Config.GCStepBudgetKB = 16;
+    pressure.Config.MaxVMMemoryMB = 4;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        auto& w = *worlds[i];
+        rings[i] = {samples+i, 1};
+        w.Config.Trace = rings+i;
+        w.SetEntry(i < 3 ? "" : R"lua(
+local core = require("@luauflow/core")
+local ring = table.create(8)
+require("@luauflow/step").onPostStep(function()
+    local n = core.frame()
+    if n <= 800 then ring[n%8+1] = buffer.create(65536) end
+end)
+)lua");
+        w.Boot();
+        REQUIRE(w.Vm.CollectGarbage());
+    }
+    unsigned skipped = 0, maintenance = 0, full = 0, recovered = 0;
+    for (unsigned i = 0; i < 2400; ++i)
+    {
+        for (auto* w : worlds) w->Step();
+        skipped += samples[0].GCBudgetKB == 0;
+        maintenance += samples[0].GCBudgetKB == 1;
+        REQUIRE(samples[1].GCBudgetKB == 64);
+        REQUIRE(samples[2].GCBudgetKB == 0 && samples[2].ExplicitGC == 0);
+        REQUIRE(samples[3].GCBudgetKB <= 16);
+        full += i < 800 && samples[3].GCBudgetKB == 16;
+        recovered += i >= 1600 && samples[3].GCBudgetKB == 0;
+    }
+    REQUIRE(skipped > 1200 && maintenance > 0 && full > 400 && recovered > 0);
+    const auto beforeGC = pressure.Vm.GetStats().VMBytes;
+    REQUIRE(pressure.Vm.GetStats().AllocationFailures == 0 && pressure.Vm.CollectGarbage());
+    std::printf("Core.AdaptiveGC: idle skipped %u, low work %u, full slices %u, recovered %u, "
+                "pressure VM bytes %llu before and %llu after full GC\n",
+        skipped, maintenance, full, recovered, static_cast<unsigned long long>(beforeGC),
+        static_cast<unsigned long long>(pressure.Vm.GetStats().VMBytes));
+    REQUIRE(idle.Vm.Reboot());
+    idle.Frame = 0;
+    idle.Step();
+    REQUIRE(samples[0].GCBudgetKB <= 8);
+
+    World pool;
+    pool.SetEntry(R"lua(
+local HFSM = require("@luauflow/hfsm")
+local Scheduler = require("@luauflow/scheduler")
+local core = require("@luauflow/core")
+HFSM.register(core.name("Pool"), HFSM.define({
+    name = "Pool", initial = "A", stateNames = {"A"},
+    states = { A = {run = function(ctx) Scheduler.wait(ctx, 2) end} },
+}))
+)lua");
+    pool.Boot();
+    std::array<Handle, 256> ids{};
+    std::uint64_t steady = 0;
+    for (unsigned wave = 0; wave < 20; ++wave)
+    {
+        for (auto& id : ids) id = pool.Spawn("Pool", 0, HostType::Mass);
+        pool.Step();
+        std::vector<std::uint64_t> targets;
+        for (auto id : ids) targets.push_back(id.GetEntityId());
+        std::vector<EntityDebugSnapshot> snapshots;
+        REQUIRE(pool.Vm.GetEntityDebugSnapshots(targets, snapshots) && snapshots.size() == targets.size());
+        for (const auto& s : snapshots) REQUIRE(s.ActivePath && !s.Faulted);
+        for (auto id : ids) REQUIRE(pool.Vm.DestroyEntity(id, 0));
+        pool.Step();
+        if (wave == 9 || wave == 19)
+        {
+            REQUIRE(pool.Vm.CollectGarbage());
+            const auto bytes = pool.Vm.GetStats().VMBytes;
+            if (wave == 9) steady = bytes;
+            else REQUIRE(bytes <= steady + 64 * 1024);
+        }
+    }
+}
+
 void Soak10MinGC()
 {
     World world;
@@ -1084,6 +1213,8 @@ int main(int argc, char** argv)
         {"Core.WatchdogPhaseBudgets", WatchdogPhaseBudgets},
         {"Core.WatchdogReloadRollback", WatchdogReloadRollback},
         {"Core.ModuleLoadTiming", ModuleLoadTiming},
+        {"Core.TimerOrdering", TimerOrdering},
+        {"Core.AdaptiveGC", AdaptiveGC},
         {"Core.Soak10MinGC", Soak10MinGC},
     };
     if (argc == 2)

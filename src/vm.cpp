@@ -1527,6 +1527,7 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     for (auto& [path, candidate] : reload.Modules)
         ReleaseModuleReferences(candidate);
     m_Reload = nullptr;
+    ResetGCBaseline();
     m_Phase = FramePhase::Idle;
     if (reload.Failed)
     {
@@ -2275,22 +2276,72 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     return ResumeFrame(4);
 }
 
+void Runtime::ResetGCBaseline()
+{
+    m_GCPressure = {};
+    if (m_Lua)
+    {
+        m_GCPressure.Heap = lua_totalbytes(m_Lua, -1);
+        m_GCPressure.Allocated = m_Stats.AllocatedBytes;
+    }
+}
+
+std::uint32_t Runtime::SelectGCBudget()
+{
+    constexpr auto maxBudget = static_cast<std::uint32_t>((std::numeric_limits<int>::max)() / 1024);
+    const auto cap = (std::min)(m_Config.GCStepBudgetKB, maxBudget);
+    if (!cap || m_Config.DeterministicExecution || m_Config.PerformanceConfig.GarbageCollection == GCMode::Fixed)
+        return cap;
+
+    auto& pressure = m_GCPressure;
+    const std::uint64_t heap = lua_totalbytes(m_Lua, -1);
+    const auto growth = heap > pressure.Heap ? heap - pressure.Heap : 0;
+    const auto allocated = m_Stats.AllocatedBytes - pressure.Allocated;
+    pressure.Allocated = m_Stats.AllocatedBytes;
+    pressure.Heap = heap;
+    if (!growth)
+        pressure.GrowthFrames = 0;
+    else if (pressure.GrowthFrames < 4)
+        ++pressure.GrowthFrames;
+    const std::uint64_t limit = std::uint64_t{m_Config.MaxVMMemoryMB} * 1024 * 1024;
+    const bool high = m_Stats.VMBytes >= limit - limit / 5 || pressure.GrowthFrames >= 4;
+    if (high || allocated || growth)
+    {
+        pressure.IdleFrames = 0;
+        if (high) return cap;
+        // Allocator pages and logical bytes can describe the same allocation.
+        const auto bytes = (std::max)(allocated, growth);
+        const auto kb = (std::max)(std::uint64_t{8}, 1 + (bytes - 1) / 1024);
+        return kb >= cap ? cap : static_cast<std::uint32_t>(kb);
+    }
+    if (!lua_gc(m_Lua, LUA_GCISPAUSED, 0))
+        return 1; // always finish a cycle, including one started by automatic assist
+    if (++pressure.IdleFrames < 120) return 0;
+    pressure.IdleFrames = 0;
+    return 1;
+}
+
 bool Runtime::RunGC(int command, int budget)
 {
     const auto start = Clock::now();
     m_ExplicitGC = true;
-    int arguments[] = {command, budget};
+    const auto rejected = Usage(Resource::VMBytes).Rejections;
+    int arguments[] = {command, budget, 0};
     const auto status = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
-        const auto* options = static_cast<const int*>(context);
-        lua_gc(state, options[0], options[1]);
+        auto* options = static_cast<int*>(context);
+        options[2] = lua_gc(state, options[0], options[1]);
     }, arguments);
     const auto elapsed = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
     m_ExplicitGC = false;
     m_Stats.GCNanoseconds += elapsed;
     if (m_TraceFrame) m_TraceFrame->ExplicitGC += elapsed;
-    if (status != LUA_OK)
+    if (status == LUA_ERRMEM && m_RejectedVmBytes && Usage(Resource::VMBytes).Rejections != rejected)
+        Fault("Luau GC exceeded VM memory limit", FaultKind::ResourceLimit, Resource::VMBytes);
+    else if (status != LUA_OK)
         Fault("Luau GC operation failed");
+    else if (command == LUA_GCCOLLECT || (command == LUA_GCSTEP && arguments[2]))
+        ResetGCBaseline();
     return status == LUA_OK;
 }
 
@@ -2319,8 +2370,9 @@ void Runtime::EndStep()
     m_TicketCount = 0;
     if (m_State == RuntimeState::Running && m_Config.GCStepBudgetKB != 0)
     {
-        const auto maxBudget = static_cast<std::uint32_t>((std::numeric_limits<int>::max)() / 1024);
-        RunGC(LUA_GCSTEP, static_cast<int>(m_Config.GCStepBudgetKB > maxBudget ? maxBudget : m_Config.GCStepBudgetKB));
+        const auto budget = SelectGCBudget();
+        if (m_TraceFrame) m_TraceFrame->GCBudgetKB = budget;
+        if (budget) RunGC(LUA_GCSTEP, static_cast<int>(budget));
     }
     if (m_TraceFrame && m_Lua)
     {
