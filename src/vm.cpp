@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <bit>
+#include <new>
 
 namespace lf
 {
@@ -1831,6 +1833,8 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
         lua_setfield(state, -2, "resetFlatPayload");
         lua_pushcfunction(state, PreflightInbound, "preflightInbound");
         lua_setfield(state, -2, "preflightInbound");
+        lua_pushcfunction(state, BindMappingDriver, "bindMappingDriver");
+        lua_setfield(state, -2, "bindMappingDriver");
         lua_pushcfunction(state, BindBatchDriver, "bindBatchDriver");
         lua_setfield(state, -2, "bindBatchDriver");
     }
@@ -1928,6 +1932,299 @@ int Runtime::PreflightInbound(lua_State* state)
     rt.m_InboundChecked = true;
     lua_pushboolean(state, true);
     return 1;
+}
+
+namespace
+{
+constexpr int MappingTag = LUA_UTAG_LIMIT - 1;
+
+struct MapProgram
+{
+    const MessageMeta* Input;
+    const MessageMeta* Output;
+    std::uint64_t RuntimeId;
+};
+
+enum class RowOp : std::uint8_t { Copy, Handle, Boolean, Add, Constant };
+
+struct RowField
+{
+    std::uint16_t Read = 0, Write = 0, Width = 0;
+    RowOp Op = RowOp::Copy;
+    std::uint64_t Value = 0;
+};
+
+static_assert(std::is_trivially_destructible_v<RowField> && alignof(MapProgram) >= alignof(RowField));
+
+bool MatchField(lua_State* state, const char* key, std::string_view expected)
+{
+    lua_rawgetfield(state, -1, key);
+    std::size_t length = 0;
+    const auto* text = lua_type(state, -1) == LUA_TSTRING ? lua_tolstring(state, -1, &length) : nullptr;
+    const bool equal = text && std::string_view(text, length) == expected;
+    lua_pop(state, 1);
+    return equal;
+}
+
+bool EncodeConstant(lua_State* state, const MapField& field, std::uint64_t& value)
+{
+    const auto kind = field.Kind;
+    if (kind == "bool")
+    {
+        if (!lua_isboolean(state, -1)) return false;
+        value = lua_toboolean(state, -1) != 0;
+        return true;
+    }
+    if (lua_type(state, -1) != LUA_TNUMBER) return false;
+    const auto number = lua_tonumber(state, -1);
+    if (!std::isfinite(number)) return false;
+    if (kind == "f64")
+    {
+        value = std::bit_cast<std::uint64_t>(number);
+        return true;
+    }
+    if (kind == "f32")
+    {
+        if (std::abs(number) > (std::numeric_limits<float>::max)()) return false;
+        value = std::bit_cast<std::uint32_t>(static_cast<float>(number));
+        return true;
+    }
+    if (std::trunc(number) != number) return false;
+    if (kind == "fixed")
+    {
+        if (std::abs(number) > 9007199254740992.0) return false;
+    }
+    else if (kind == "handle")
+    {
+        if (number < (field.Required ? 1 : 0) || number > static_cast<double>(Handle::EntityIdMask)) return false;
+    }
+    else
+    {
+        const auto range = std::uint64_t{1} << (field.Width * 8);
+        const auto half = static_cast<double>(range / 2);
+        if (kind.starts_with('i') ? number < -half || number >= half : number < 0 || number >= static_cast<double>(range))
+            return false;
+    }
+    value = static_cast<std::uint64_t>(static_cast<std::int64_t>(number));
+    return true;
+}
+
+bool WriteMappedRow(const RowField* ops, std::size_t count, const std::uint8_t* src, std::uint8_t* dst)
+{
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto& op = ops[i];
+        auto* field = dst + op.Write;
+        const auto* in = src + op.Read;
+        if (op.Op == RowOp::Handle)
+        {
+            const auto id = WireLoad<Handle>(in).GetEntityId();
+            std::memcpy(field, &id, 8);
+        }
+        else if (op.Op == RowOp::Boolean)
+            *field = *in != 0 ? 1 : 0;
+        else if (op.Op == RowOp::Add)
+        {
+            const auto n = WireLoad<std::int32_t>(in) + std::bit_cast<std::int64_t>(op.Value);
+            if (n < INT32_MIN || n > INT32_MAX) return false;
+            const auto v = static_cast<std::int32_t>(n);
+            std::memcpy(field, &v, 4);
+        }
+        else
+        {
+            if (op.Op == RowOp::Constant) in = reinterpret_cast<const std::uint8_t*>(&op.Value);
+            switch (op.Width)
+            {
+            case 1: *field = *in; break;
+            case 2: std::memcpy(field, in, 2); break;
+            case 4: std::memcpy(field, in, 4); break;
+            case 8: std::memcpy(field, in, 8); break;
+            default: return false;
+            }
+        }
+    }
+    return true;
+}
+}
+
+int Runtime::BindMappingDriver(lua_State* state)
+{
+    const auto& rt = FromVm(state);
+    if (!rt.m_ExecutingModule || rt.m_ExecutingModule->Path != "@luauflow/inbound" ||
+        rt.m_State != RuntimeState::Booting || !lua_istable(state, 1))
+        return 0;
+    lua_pushcfunction(state, CompileMapping, "compileMapping");
+    lua_pushvalue(state, 1);
+    lua_pushcclosure(state, RunMapping, "runMapping", 1);
+    return 2;
+}
+
+int Runtime::CompileMapping(lua_State* state)
+{
+    const auto& rt = FromVm(state);
+    double from = 0, to = 0;
+    if (!ReadUInt(state, 1, UINT16_MAX, from) || !ReadUInt(state, 2, UINT16_MAX, to) || !lua_istable(state, 3))
+        luaL_error(state, "Invalid mapping declaration");
+    const auto* input = rt.m_Schema.FindMessageMeta(static_cast<std::uint16_t>(from));
+    const auto* output = rt.m_Schema.FindMessageMeta(static_cast<std::uint16_t>(to));
+    if (!input || !output || input->MapFields.empty() || output->MapFields.empty() ||
+        input->Dir != BufferDir::Inbound || output->Dir != BufferDir::Outbound ||
+        input->HasAsyncToken || output->HasAsyncToken ||
+        static_cast<std::size_t>(lua_objlen(state, 3)) != output->MapFields.size())
+        luaL_error(state, "Incompatible native mapping metadata");
+
+    // GC owns each program. Rejected reloads release candidates without touching active plans.
+    auto* memory = lua_newuserdatatagged(state, sizeof(MapProgram) + output->MapFields.size() * sizeof(RowField), MappingTag);
+    auto* program = new (memory) MapProgram{input, output, rt.m_RuntimeId};
+    auto* ops = reinterpret_cast<RowField*>(program + 1);
+    for (std::size_t i = 0; i < output->MapFields.size(); ++i)
+    {
+        lua_rawgeti(state, 3, static_cast<int>(i + 1));
+        if (!lua_istable(state, -1)) luaL_error(state, "Missing mapping operation");
+        auto& op = *new (ops + i) RowField{};
+        const auto& dst = output->MapFields[i];
+        if (!MatchField(state, "target", dst.Name) || !MatchField(state, "kind", dst.Kind))
+            luaL_error(state, "Mismatched native mapping destination");
+        op.Write = dst.Offset;
+        op.Width = dst.Width;
+        lua_rawgetfield(state, -1, "index");
+        double index = 0;
+        if (!ReadUInt(state, -1, static_cast<double>(input->MapFields.size()), index))
+            luaL_error(state, "Invalid mapping input index");
+        lua_pop(state, 1);
+        if (index == 0)
+        {
+            op.Op = RowOp::Constant;
+            lua_rawgetfield(state, -1, "constant");
+            if (!EncodeConstant(state, dst, op.Value)) luaL_error(state, "Invalid mapping constant");
+        }
+        else
+        {
+            const auto& src = input->MapFields[static_cast<std::size_t>(index) - 1];
+            if (!MatchField(state, "source", src.Name) || src.Kind != dst.Kind || src.Width != dst.Width || (dst.Required && !src.Required))
+                luaL_error(state, "Incompatible mapping input");
+            op.Read = src.Offset;
+            if (src.Kind == "handle") op.Op = RowOp::Handle;
+            if (src.Kind == "bool") op.Op = RowOp::Boolean;
+            lua_rawgetfield(state, -1, "delta");
+            if (!lua_isnil(state, -1))
+            {
+                const auto delta = lua_tonumber(state, -1);
+                if (src.Kind != "i32" || lua_type(state, -1) != LUA_TNUMBER || std::abs(delta) > 2147483648.0 ||
+                    std::trunc(delta) != delta)
+                    luaL_error(state, "Invalid mapping arithmetic");
+                op.Op = RowOp::Add;
+                op.Value = static_cast<std::uint64_t>(static_cast<std::int64_t>(delta));
+            }
+        }
+        lua_pop(state, 2);
+    }
+    return 1;
+}
+
+int Runtime::RunMapping(lua_State* state)
+{
+    auto& rt = FromVm(state);
+    auto* program = static_cast<const MapProgram*>(lua_touserdatatagged(state, 1, MappingTag));
+    if (!program || program->RuntimeId != rt.m_RuntimeId || !rt.m_InboundChecked ||
+        state != rt.m_StepThread || rt.m_Phase != FramePhase::Preparing ||
+        rt.m_State != RuntimeState::Running || rt.m_Batch.View || rt.m_DebuggerAttached)
+        return 0;
+
+    const auto frame = rt.m_Inbound->Front();
+    const auto& in = *program->Input;
+    const auto& out = *program->Output;
+    const std::size_t readStride = sizeof(MessageHeader) + in.PrefixSize;
+    const std::size_t writeStride = sizeof(MessageHeader) + out.PrefixSize;
+    std::size_t size = 0;
+    double first = 0, remaining = 0, epoch = 0;
+    if (lua_tobuffer(state, 2, &size) != frame.Data || size < frame.Size ||
+        !ReadUInt(state, 3, UINT32_MAX, first) || first < sizeof(FrameHeader) ||
+        first + static_cast<double>(readStride) > frame.Size ||
+        !ReadUInt(state, 4, UINT32_MAX, remaining) || remaining == 0 ||
+        !ReadUInt(state, 6, UINT16_MAX, epoch))
+        return 0;
+    const auto start = static_cast<std::size_t>(first);
+    const auto head = WireLoad<MessageHeader>(frame.Data + start);
+    const auto target = head.GetTarget().GetEntityId();
+    if (head.MessageId != in.MessageId || head.PayloadSize != in.PrefixSize || target != ReadEntityId(state, 5))
+        return 0;
+    const auto subject = rt.m_Handles.ResolveById(target);
+    if (subject.Handle.IsZero() || subject.HostEpoch != epoch ||
+        (head.GetTarget().Raw > Handle::EntityIdMask && head.GetTarget() != subject.Handle))
+        return 0;
+
+    constexpr int writer = lua_upvalueindex(1);
+    auto& storage = rt.m_Outbound->Storage();
+    if (lua_getreadonly(state, writer)) return 0;
+    lua_rawgetfield(state, writer, "buf");
+    lua_rawgetfield(state, writer, "cursor");
+    lua_rawgetfield(state, writer, "count");
+    lua_rawgetfield(state, writer, "cap");
+    std::size_t capacity = 0;
+    double cursor = 0, existing = 0, declared = 0;
+    if (lua_tobuffer(state, -4, &capacity) != storage.Data() || capacity != storage.Capacity() ||
+        !ReadUInt(state, -3, UINT32_MAX, cursor) || cursor < sizeof(FrameHeader) || cursor > capacity ||
+        !ReadUInt(state, -2, UINT32_MAX - 256, existing) ||
+        existing * sizeof(MessageHeader) > cursor - sizeof(FrameHeader) ||
+        !ReadUInt(state, -1, UINT32_MAX, declared) || declared != capacity)
+        return 0;
+    lua_pop(state, 4);
+
+    // No calls into script inside this loop. Return to the VM for interruption
+    // and renewed state/epoch checks after at most 256 rows (or 64 KiB of fields).
+    const auto limit = (std::min)({static_cast<std::size_t>(remaining), std::size_t{256},
+        (frame.Size - start) / readStride, (std::max)(std::size_t{1}, 65536 / writeStride)});
+    const MessageHeader header{out.MessageId, out.PrefixSize,
+        static_cast<std::uint32_t>(target), static_cast<std::uint32_t>(target >> 32)};
+    const auto* ops = reinterpret_cast<const RowField*>(program + 1);
+    const auto* src = frame.Data + start;
+    auto offset = static_cast<std::size_t>(cursor);
+    std::uint32_t done = 0;
+    bool failed = false;
+    while (done < limit && std::memcmp(src, &head, sizeof(head)) == 0)
+    {
+        if (offset > storage.MaxBufferBytes() || writeStride > storage.MaxBufferBytes() - offset)
+        {
+            ++rt.m_Stats.OverflowCount;
+            failed = true;
+            break;
+        }
+        if (offset + writeStride > capacity)
+        {
+            const auto status = storage.GrowWithLuau(state, offset, offset + writeStride, true);
+            if (status != BufferStatus::Ok)
+            {
+                if (status == BufferStatus::Overflow) ++rt.m_Stats.OverflowCount;
+                failed = true;
+                break;
+            }
+            lua_rawsetfield(state, writer, "buf");
+            capacity = storage.Capacity();
+            lua_pushnumber(state, static_cast<double>(capacity));
+            lua_rawsetfield(state, writer, "cap");
+        }
+        auto* dst = storage.Data() + offset;
+        if (!WriteMappedRow(ops, out.MapFields.size(), src + sizeof(head), dst + sizeof(header)))
+        {
+            failed = true;
+            break;
+        }
+        std::memcpy(dst, &header, sizeof(header));
+        offset += writeStride;
+        ++done;
+        src += readStride;
+    }
+    // Publish the committed prefix even on failure. The normal frame finalizer
+    // still enforces outbound quotas, authorization, handle resolution and tickets.
+    lua_pushnumber(state, static_cast<double>(offset));
+    lua_rawsetfield(state, writer, "cursor");
+    lua_pushnumber(state, existing + done);
+    lua_rawsetfield(state, writer, "count");
+    rt.m_Stats.NativeMappedRows += done;
+    lua_pushinteger(state, static_cast<int>(done) + (failed ? 1 : 0));
+    lua_pushboolean(state, failed);
+    return 2;
 }
 
 // Capture the dispatcher and its private row reader once. Scripts that import

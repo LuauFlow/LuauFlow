@@ -10,7 +10,7 @@ local Mapping = {}
 local tag = table.freeze({})
 local arithmetic = table.freeze({})
 export type Spec = { input: number, output: number, fields: Shape.Payload, tag: {} }
-export type Operation = { index: number, source: string?, constant: any, delta: number? }
+export type Operation = { target: string, kind: string, index: number, source: string?, constant: any, delta: number? }
 export type Plan = {
     input: number, output: number, standard: boolean, ops: { Operation },
     run: (number, Shape.Payload) -> (),
@@ -89,19 +89,22 @@ function Mapping.compile(spec: Spec, name: string, catalog: Catalog): Plan
                     checked = buffer.readf32(probe, 0)
                 end
                 assert(checked > -math.huge and checked < math.huge, "Invalid floating point constant")
+                value = checked
             end
         end
         local source = if index > 0 then input.meta.Fields[index] else nil
         assert(not source or (source.Kind == dst.Kind and (not dst.Required or source.Required)),
             "Incompatible mapping types or required handle")
-        ops[i] = table.freeze({ index = index, source = if source then source.Name else nil,
+        ops[i] = table.freeze({ target = dst.Name, kind = dst.Kind, index = index, source = if source then source.Name else nil,
             constant = if source then nil else value, delta = delta })
     end
     local dense = if Host.bindings then Host.bindings.native.isDenseArray else nil
     assert(if dense then rawlen(fields :: any) == 0 and dense(fields) else #Ordered.keys(fields) == 0,
         "Unknown mapping destination")
     table.freeze(ops)
-    local args = table.create(#ops) :: { any }
+    -- Match BufferGen's wide-message calling convention without building a row table per event.
+    local wide = #ops > 64
+    local args: any = if wide then {} else table.create(#ops)
     local writer = output.fn
     local function run(target: number, payload: Shape.Payload)
         for i, op in ipairs(ops) do
@@ -113,9 +116,13 @@ function Mapping.compile(spec: Spec, name: string, catalog: Catalog): Plan
             end
             if field.Kind == "handle" and v == nil and not field.Required then v = 0 end
             assert(Wire.validScalar(field.Kind, v, field.Required), "Invalid mapping result")
-            args[i] = v
+            if wide then args[op.target] = v else args[i] = v end
         end
-        assert(writer(Wire.out, target, table.unpack(args, 1, #ops)), "Mapping write failed")
+        if wide then
+            assert(writer(Wire.out, target, args), "Mapping write failed")
+        else
+            assert(writer(Wire.out, target, table.unpack(args, 1, #ops)), "Mapping write failed")
+        end
     end
     return table.freeze({ input = spec.input, output = spec.output, run = run, ops = ops,
         standard = rawequal(input.fn, input.original) and rawequal(output.fn, output.original) })

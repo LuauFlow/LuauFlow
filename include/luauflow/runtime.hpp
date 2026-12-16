@@ -197,6 +197,7 @@ struct RuntimeStats
     std::uint64_t GhostDrops = 0;
     std::uint32_t FirstStepWatchdogMs = 0;
     std::uint32_t LastStepWatchdogMs = 0;
+    std::uint64_t NativeMappedRows = 0; // successful rows in this runtime generation
 };
 
 // The owning thread drives the VM and all entity mutations. Workers use InboundStaging.
@@ -476,6 +477,9 @@ private:
     static int ModuleScope(lua_State* state);
     static int Require(lua_State* state);
     static int PreflightInbound(lua_State* state);
+    static int BindMappingDriver(lua_State* state);
+    static int CompileMapping(lua_State* state);
+    static int RunMapping(lua_State* state);
     static int BindBatchDriver(lua_State* state);
     static int RunBatch(lua_State* state);
     static Runtime& RequireBatch(lua_State* state);

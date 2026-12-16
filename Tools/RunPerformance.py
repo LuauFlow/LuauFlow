@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXE = "LuauFlowPerf" + (".exe" if sys.platform == "win32" else "")
 CASES = {
+    "Perf.MapExecution": [(s, 10000, 1) for s in ("reference", "map", "transform", "mixed")],
+    "Perf.MapScaling": [("map", k, e) for k in (100, 1000, 5000, 10000) for e in (1, 100)],
     "Perf.MessageBatch": [(s, 10000, 1) for s in ("echo", "view", "forward")],
     "Perf.MessagePipeline": [("echo", 10000, 1), ("noop", 10000, 1), ("unbound", 10000, 1)],
     "Perf.MessageScaling": [("echo", k, e) for k in (100, 1000, 5000, 10000) for e in (1, 100)],
@@ -108,6 +110,8 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--build", type=Path, default=ROOT / "build")
     p.add_argument("--reference", type=Path, help="saved executable and matching Scripts directory")
+    p.add_argument("--reference-mode", choices=("echo", "reference", "forward"),
+                   help="compare a mapping to a counterpart in the saved build")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--detail", action="store_true", help="instrumented run, excluded from timing gates")
     p.add_argument("--native", action="store_true")
@@ -120,6 +124,8 @@ def main():
     if args.rounds < 1 or not 0 <= args.watchdog <= 0xffffffff:
         p.error("Invalid rounds or watchdog")
     cases = [c for c in CASES[args.suite] if not args.mode or c[0] == args.mode]
+    if args.reference_mode and (not args.reference or args.mode != "map"):
+        p.error("--reference-mode requires --reference and --mode map")
     if args.suite == "Perf.GCAttribution":
         args.detail = True
     if args.reference and not (args.reference / "Scripts/LuauFlow/step.luau").is_file():
@@ -134,8 +140,9 @@ def main():
         builds = [("current", args.build)]
         if args.reference: builds.insert(0, ("baseline", args.reference))
         for case in cases:
-            mode, count, entities, *chunk = case
             for label, directory in (builds if k % 2 else builds[::-1]):
+                scenario = (args.reference_mode, *case[1:]) if label == "baseline" and args.reference_mode else case
+                mode, count, entities, *chunk = scenario
                 warm, n = (600, 300) if count else (1000 if mode == "empty" else 600, 36000)
                 if mode.startswith("row-"):
                     warm, n = 30, 100
@@ -143,7 +150,7 @@ def main():
                 if label == "baseline" and args.reference_gc != "same":
                     fixed = args.reference_gc == "fixed"
                 config = run_options(mode, args.native, args.watchdog, args.interval, fixed, args.detail)
-                path = args.out / ("-".join(map(str, [args.suite, *case, label, k])) + ".csv")
+                path = args.out / ("-".join(map(str, [args.suite, *scenario, label, k])) + ".csv")
                 program = [directory / EXE, mode, count, entities, warm, n, int(args.native), config["watchdogMs"],
                            chunk[0] if chunk else 0, int(args.detail), args.interval, int(fixed)]
                 if label == "baseline" or (directory / "Scripts").is_dir(): program.append(directory / "Scripts")
@@ -163,7 +170,7 @@ def main():
                     record["returncode"] = result.returncode or 1
                     print(path.stem, record["failures"], expected, result.stderr, file=sys.stderr)
                 else:
-                    record.update(summarize(path, case, n, args.detail))
+                    record.update(summarize(path, scenario, n, args.detail))
                     print(path.stem, "wall", record["data"]["wall"], "GC", record["data"]["gc"],
                           "misses", record["failures"], flush=True)
                 path.with_suffix(".json").write_text(json.dumps(record, indent=2), encoding="utf8")

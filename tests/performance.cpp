@@ -205,7 +205,19 @@ HFSM.register(LF.name("Echo"), HFSM.define({
     name = "Echo", initial = "Active", stateNames = { "Active" },
     states = { Active = {
 )lua";
-    if (mode == "view" || mode == "forward")
+    if (mode == "map" || mode == "transform" || mode == "reference" || mode == "mixed")
+    {
+        code.insert(code.find("HFSM.register("), "local Core = require('@luauflow-gen/Core.buffer.gen')\n");
+        code += "on = {Signal=HFSM.map(Core.Id.Signal,Core.Id.EmitSignal,{Name='Name',Other='Other',Param=";
+        code += mode == "transform" ? "HFSM.addI32('Param',1)" : "'Param'";
+        code += "})";
+        if (mode == "mixed")
+            code += ", Perceived=HFSM.map(Core.Id.Perceived,Core.Id.EmitSignal,{Name=LF.name('EchoSignal'),Other='Other',Param=17})";
+        code += "}, eventNames = { 'Signal'";
+        if (mode == "mixed") code += ", 'Perceived'";
+        code += " },";
+    }
+    else if (mode == "view" || mode == "forward")
     {
         const auto off = code.find("HFSM.register(");
         std::string batch = R"lua(
@@ -323,6 +335,13 @@ int main(int argc, char** argv)
         w.Vfs.Scripts["@luauflow-gen/Core.buffer.gen.luau"] = ReadTextFile(path / "Generated/Core.buffer.gen.luau");
     }
     w.SetEntry(mode.starts_with("row-") ? RowCost(mode) : entities || arg(8) ? Fixture(mode,arg(8),warm+n,count,entities) : "");
+    if (mode == "reference")
+    {
+        // A custom writer forces the ordinary protected reference path for this same declaration.
+        auto& script = w.Vfs.Scripts.at("@luauflow-gen/Core.buffer.gen.luau");
+        script.insert(script.find("return table.freeze(M)"),
+            "local original = M.write_EmitSignal\nM.write_EmitSignal = function(...) return original(...) end\n");
+    }
     if (detail)
     {
         trace.SampleGC = StampGC;
@@ -361,6 +380,9 @@ int main(int argc, char** argv)
     const Handle other = count ? w.Spawn("Echo") : Handle{};
     w.Step();
     const auto name = w.Vm.GetNameTable().Find("EchoSignal");
+    const bool mapped = mode == "map" || mode == "mixed" || mode == "transform";
+    const bool mixed = mode == "mixed";
+    const int increment = mode == "transform" ? 1 : 0;
     const bool reply = mode != "noop" && mode != "unbound" && mode != "wait";
     U64 lastAlloc = 0, lastGC = 0;
     auto epoch = Clock::now();
@@ -377,7 +399,11 @@ int main(int argc, char** argv)
         const auto cpu = Cpu();
         const auto start = Clock::now();
         for (unsigned j = 0; j < count; ++j)
-            w.Send(entities == 1 ? ids[0] : ids[j%entities],Core::Signal{name,-static_cast<std::int32_t>(j),other});
+        {
+            const auto subject = entities == 1 ? ids[0] : ids[j%entities];
+            if (mixed && j % 7 == 0) w.Send(subject, Core::Perceived{other, 1, true});
+            else w.Send(subject, Core::Signal{name,-static_cast<std::int32_t>(j),other});
+        }
         const auto sent = count ? Clock::now() : start;
         auto begun = sent;
         if (!count)
@@ -391,17 +417,29 @@ int main(int argc, char** argv)
             {
                 const auto subject = entities == 1 ? ids[0] : ids[j%entities];
                 const auto a = in.Next();
-                const auto p = Payload<Core::Signal>(a);
-                REQUIRE(a.Target == subject && p.Name == name && p.Param == -static_cast<std::int32_t>(j));
-                REQUIRE(ReadUnaligned<Handle>(a.Payload + offsetof(Core::Signal,Other)) == other);
+                REQUIRE(a.Target == subject);
+                const bool perceived = mixed && j % 7 == 0;
+                if (perceived)
+                {
+                    const auto p = Payload<Core::Perceived>(a);
+                    REQUIRE(p.Sense == 1 && p.Gained && ReadUnaligned<Handle>(a.Payload) == other);
+                }
+                else
+                {
+                    const auto p = Payload<Core::Signal>(a);
+                    REQUIRE(p.Name == name && p.Param == -static_cast<std::int32_t>(j));
+                    REQUIRE(ReadUnaligned<Handle>(a.Payload + offsetof(Core::Signal,Other)) == other);
+                }
                 if (!reply) continue;
                 const auto b = out.Next();
                 const auto r = Payload<Core::EmitSignal>(b);
-                REQUIRE(b.Target.Raw == subject.GetEntityId() && r.Name == name && r.Param == p.Param);
+                REQUIRE(b.Target.Raw == subject.GetEntityId() && r.Name == name && r.Param == (perceived ? 17 : increment - static_cast<std::int32_t>(j)));
                 REQUIRE(ReadUnaligned<Handle>(b.Payload + offsetof(Core::EmitSignal,Other)).Raw == other.GetEntityId());
             }
             in.ExpectEnd();
             out.ExpectEnd();
+            REQUIRE(w.Vm.GetStats().NativeMappedRows == (mapped ? U64{count} * (frame + 1) : 0));
+            REQUIRE(!w.Vm.GetStats().OverflowCount && !w.Vm.GetStats().GhostDrops);
             w.Vm.EndStep();
         }
         const auto finish = Clock::now();

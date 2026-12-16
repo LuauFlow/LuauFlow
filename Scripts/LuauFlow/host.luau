@@ -24,6 +24,7 @@ export type Bindings = {
         growOutbound: Grow,
         preflightInbound: ((buffer) -> boolean?)?,
         resetFlatPayload: (({ [any]: any }, number) -> { [any]: any })?,
+        bindMappingDriver: ((any) -> (any, any))?,
         bindBatchDriver: ((any, any) -> any)?,
         internName: (string) -> number,
         moduleScope: () -> (string?, boolean),

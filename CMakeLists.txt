@@ -331,6 +331,14 @@ if(BUILD_TESTING)
         Core.MessageMapReference
         Core.MessageMapReload
         Core.MessageMapInvalidSchema
+        Core.BufferMappedRoundtrip10K
+        Core.BufferMappedTransform10K
+        Core.MessageMapDifferentLayouts
+        Core.MessageMapSingleRow
+        Core.MessageMapMixedDispatch
+        Core.MessageMapPartialFailure
+        Core.MessageMapPolicy
+        Core.MessageMapIsolation
         Core.BufferRoundtrip10K
         Core.BufferBatchView10K
         Core.BufferBatchForward10K

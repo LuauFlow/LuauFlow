@@ -30,8 +30,15 @@ type Reader = {
 type Readers = { [number]: Reader }
 type TerminalFallback = { modulePath: string, writer: Entity.TerminalWriter, result: any }
 type TerminalFallbacks = { ids: { number }, byId: { [number]: TerminalFallback } }
-type MappingRegistry = { catalog: Mapping.Catalog, plans: { [Mapping.Spec]: Mapping.Plan } }
-local maps: MappingRegistry = { catalog = {}, plans = {} }
+type MappingRegistry = {
+    catalog: Mapping.Catalog,
+    plans: { [Mapping.Spec]: Mapping.Plan },
+    programs: { [Mapping.Spec]: any },
+}
+local maps: MappingRegistry = { catalog = {}, plans = {}, programs = {} }
+local bindMap = if Host.bindings then Host.bindings.native.bindMappingDriver else nil
+local compileMap, runMap = nil :: any, nil :: any
+if bindMap then compileMap, runMap = bindMap(Wire.out) end
 
 type Reload = {
     maps: MappingRegistry?,
@@ -72,11 +79,17 @@ end
 local function prepareMaps(list: { Entity.MapBinding })
     local target = if reload then assert(reload.maps) else maps
     local compiled: { Mapping.Plan } = {}
+    local programs: { any } = {}
     for i, item in ipairs(list) do
-        compiled[i] = Mapping.compile(item.spec, item.event, target.catalog)
+        local plan = Mapping.compile(item.spec, item.event, target.catalog)
+        compiled[i] = plan
+        if compileMap and plan.standard then
+            programs[i] = compileMap(plan.input, plan.output, plan.ops)
+        end
     end
     for i, item in ipairs(list) do
         target.plans[item.spec] = compiled[i]
+        target.programs[item.spec] = programs[i]
     end
 end
 
@@ -85,7 +98,7 @@ local function reference(spec: Mapping.Spec, entity: number, payload: Payload)
 end
 
 function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
-    maps = { catalog = Mapping.catalog(registry, nil), plans = {} }
+    maps = { catalog = Mapping.catalog(registry, nil), plans = {}, programs = {} }
     HFSM.configureMappings(prepareMaps, reference)
     resolveHandle = resolve
     table.clear(readers)
@@ -118,7 +131,8 @@ local function prepareReaders(registry: Schema.Registry, protocols: { [string]: 
             local reader = table.clone(readers[message.id])
             reader.meta = protocol.Meta[message.id]
             reader.read = readerFor(protocol, message.name)
-            reader.generated = false
+            local desc = assert(assert(reload).maps).catalog[message.id]
+            reader.generated = not Wire.deterministic and desc ~= nil and rawequal(reader.read, desc.original)
             nextReaders[message.id] = reader
         end
     end
@@ -143,7 +157,7 @@ function Inbound.prepareReload(reloaded: { [string]: boolean }, registry: Schema
         addTerminalFallback(nextFallbacks, messageId, candidate.byId[messageId])
     end
     transaction.preparedFallbacks = nextFallbacks
-    transaction.maps = { catalog = if registry then Mapping.catalog(registry, protocols) else maps.catalog, plans = {} }
+    transaction.maps = { catalog = if registry then Mapping.catalog(registry, protocols) else maps.catalog, plans = {}, programs = {} }
     if registry and protocols then
         transaction.preparedReaders = prepareReaders(registry, protocols)
     end
@@ -269,6 +283,18 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
                         continue
                     end
                     if type(plan) == "table" and table.isfrozen(plan) and getmetatable(plan :: any) == nil then
+                        if runMap and reader.generated and type(plan.handler) == "table" then
+                            local program = maps.programs[plan.handler]
+                            if program and plan.handler.input == id and canGroup(ctx) then
+                                local used, failed = runMap(program, inbound, cursor, remaining, target, rawget(ctx, "hostEpoch"))
+                                if used and used > 0 then
+                                    if failed then HFSM.fault(ctx, "Message mapping failed") end
+                                    cursor += used * (Wire.MessageSize + size)
+                                    remaining -= used
+                                    continue
+                                end
+                            end
+                        end
                         if plan.batch and runBatch and remaining > 1 and canGroup(ctx) then
                             local n = runBatch(inbound, cursor, remaining, ctx, plan.batch, ctx.hostEpoch, id, target)
                             if n > 0 then

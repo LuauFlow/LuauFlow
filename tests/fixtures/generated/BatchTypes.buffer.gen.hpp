@@ -15,7 +15,7 @@
 
 namespace lf::gen::BatchTypes
 {
-inline constexpr std::uint64_t SchemaHash = 0x63BEBCCD798201CFull;
+inline constexpr std::uint64_t SchemaHash = 0xF55F5FC9D523ADD0ull;
 
 namespace Id
 {
@@ -25,6 +25,7 @@ inline constexpr std::uint16_t ReorderedOut = 0x9182;
 inline constexpr std::uint16_t RequiredOut = 0x9183;
 inline constexpr std::uint16_t AsyncOut = 0x9184;
 inline constexpr std::uint16_t InvalidVisitorOut = 0x9185;
+inline constexpr std::uint16_t FlagOut = 0x9186;
 }
 
 #pragma pack(push, 1)
@@ -130,6 +131,19 @@ static_assert(offsetof(InvalidVisitorOut, Name) == 0);
 static_assert(offsetof(InvalidVisitorOut, Param) == 4);
 static_assert(offsetof(InvalidVisitorOut, Other) == 8);
 
+struct FlagOut
+{
+    static constexpr std::uint16_t MessageId = Id::FlagOut;
+    static constexpr lf::BufferDir Dir = lf::BufferDir::Outbound;
+    static constexpr std::uint16_t WireSize = 9;
+    std::uint8_t Active;
+    lf::Handle Source;
+};
+static_assert(std::is_trivially_copyable_v<FlagOut>);
+static_assert(sizeof(FlagOut) == 9);
+static_assert(offsetof(FlagOut, Active) == 0);
+static_assert(offsetof(FlagOut, Source) == 1);
+
 #pragma pack(pop)
 
 inline bool ValidateRecordInPayload(const std::uint8_t* payload, std::uint16_t size) noexcept
@@ -195,6 +209,13 @@ inline bool VisitInvalidVisitorOutHandles(const std::uint8_t* payload, std::uint
     return true;
 }
 
+inline bool VisitFlagOutHandles(const std::uint8_t* payload, std::uint16_t size, lf::HandleVisitorFn visitor, void* context) noexcept
+{
+    if (!payload || size != 9 || !visitor) return false;
+    if (!visitor(static_cast<std::uint16_t>(1), lf::WireLoad<lf::Handle>(payload + 1), false, context)) return false;
+    return true;
+}
+
 inline constexpr std::array<lf::MapField, 3> ReorderedOutMapFields{{
     {"Entity", "handle", 0, 8, false},
     {"Amount", "fixed", 8, 8, false},
@@ -210,15 +231,20 @@ inline constexpr std::array<lf::MapField, 3> InvalidVisitorOutMapFields{{
     {"Param", "i32", 4, 4, false},
     {"Other", "handle", 8, 8, false},
 }};
+inline constexpr std::array<lf::MapField, 2> FlagOutMapFields{{
+    {"Active", "bool", 0, 1, false},
+    {"Source", "handle", 1, 8, false},
+}};
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
-inline constexpr std::array<lf::MessageMeta, 6> Messages{{
+inline constexpr std::array<lf::MessageMeta, 7> Messages{{
     {RecordIn::MessageId, RecordIn::Dir, 18, 18, 18, false, 0, lf::DispatchMode::None, ValidateRecordInPayload, nullptr, false, "v1/0:{0:u16:2,2:{0:fixed:8,8:handle:8}:16}:18"},
     {RecordOut::MessageId, RecordOut::Dir, 18, 18, 18, false, 0, lf::DispatchMode::Range, ValidateRecordOutPayload, VisitRecordOutHandles, false, "v1/0:{0:u16:2,2:{0:fixed:8,8:handle:8}:16}:18"},
     {ReorderedOut::MessageId, ReorderedOut::Dir, 18, 18, 18, false, 0, lf::DispatchMode::Range, ValidateReorderedOutPayload, VisitReorderedOutHandles, false, "v1/0:handle:8,8:fixed:8,16:u16:2", ReorderedOutMapFields},
     {RequiredOut::MessageId, RequiredOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, ValidateRequiredOutPayload, VisitRequiredOutHandles, true, "v1/0:name:4,4:i32:4,8:handle!:8", RequiredOutMapFields},
     {AsyncOut::MessageId, AsyncOut::Dir, 16, 16, 16, true, 0, lf::DispatchMode::HostExecutor, nullptr, VisitAsyncOutHandles, false},
     {InvalidVisitorOut::MessageId, InvalidVisitorOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, nullptr, VisitInvalidVisitorOutHandles, false, "v1/0:name:4,4:i32:4,8:handle:8", InvalidVisitorOutMapFields},
+    {FlagOut::MessageId, FlagOut::Dir, 9, 9, 9, false, 0, lf::DispatchMode::Range, nullptr, VisitFlagOutHandles, false, "v1/0:bool:1,1:handle:8", FlagOutMapFields},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

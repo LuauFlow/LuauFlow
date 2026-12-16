@@ -59,3 +59,9 @@ messages:
       - { name: Name, type: name }
       - { name: Param, type: i32 }
       - { name: Other, type: handle }
+  - name: FlagOut
+    id: 0x9186
+    dir: out
+    fields:
+      - { name: Active, type: bool }
+      - { name: Source, type: handle }

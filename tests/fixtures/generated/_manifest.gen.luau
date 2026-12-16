@@ -6,8 +6,8 @@
 return table.freeze({
     BatchTypes = table.freeze({
         Path = "./BatchTypes.buffer.gen",
-        SchemaHashLo = 0x798201CF,
-        SchemaHashHi = 0x63BEBCCD,
+        SchemaHashLo = 0xD523ADD0,
+        SchemaHashHi = 0xF55F5FC9,
         Deterministic = true,
         Imports = table.freeze({ "Core" }),
     }),

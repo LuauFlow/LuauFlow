@@ -7,8 +7,8 @@ local Shape = require("@luauflow/wire_shape")
 
 local M = {}
 M.Module = "BatchTypes"
-M.SchemaHashLo = 0x798201CF
-M.SchemaHashHi = 0x63BEBCCD
+M.SchemaHashLo = 0xD523ADD0
+M.SchemaHashHi = 0xF55F5FC9
 M.Deterministic = true
 M.Imports = table.freeze({ "Core" })
 M.MessageNames = table.freeze({
@@ -18,6 +18,7 @@ M.MessageNames = table.freeze({
     "RequiredOut",
     "AsyncOut",
     "InvalidVisitorOut",
+    "FlagOut",
 } :: { string })
 M.Id = table.freeze({
     RecordIn = 0x9101,
@@ -26,6 +27,7 @@ M.Id = table.freeze({
     RequiredOut = 0x9183,
     AsyncOut = 0x9184,
     InvalidVisitorOut = 0x9185,
+    FlagOut = 0x9186,
 })
 M.Meta = table.freeze({
     [M.Id.RecordIn] = table.freeze({
@@ -63,6 +65,12 @@ M.Meta = table.freeze({
         MinWireSize = 16, MaxWireSize = 16,
         HasAsyncToken = false, TokenOffset = 0, DispatchMode = "range", Extended = false,
         Fields = table.freeze({table.freeze({Name = "Name", Kind = "name", Offset = 0, Width = 4, } :: Shape.Field), table.freeze({Name = "Param", Kind = "i32", Offset = 4, Width = 4, } :: Shape.Field), table.freeze({Name = "Other", Kind = "handle", Offset = 8, Width = 8, } :: Shape.Field)} :: { Shape.Field }),
+    }),
+    [M.Id.FlagOut] = table.freeze({
+        MessageId = M.Id.FlagOut, Dir = "out", PrefixSize = 9,
+        MinWireSize = 9, MaxWireSize = 9,
+        HasAsyncToken = false, TokenOffset = 0, DispatchMode = "range", Extended = false,
+        Fields = table.freeze({table.freeze({Name = "Active", Kind = "bool", Offset = 0, Width = 1, } :: Shape.Field), table.freeze({Name = "Source", Kind = "handle", Offset = 1, Width = 8, } :: Shape.Field)} :: { Shape.Field }),
     }),
 } :: { [number]: Shape.Meta })
 
@@ -279,9 +287,44 @@ function M.write_InvalidVisitorOut(w: Wire.Writer, target: number, name: number,
     return true
 end
 
+function M.validate_FlagOut(b: buffer, o: number, payloadSize: number): boolean
+    return Shape.validate(M.Meta[M.Id.FlagOut], b, o, payloadSize)
+end
+
+function M.write_FlagOut(w: Wire.Writer, target: number, active: boolean, source: number): boolean
+    if type(source) ~= "number" or source < 0 or source > 281474976710655 or source ~= math.floor(source) then return false end
+    local o = w.cursor + 12
+    local b = w.buf
+    if o + 9 > w.cap then
+        local grown, offset = Wire.reserve(w, M.Id.FlagOut, 9, target)
+        if not grown then return false end
+        b, o = grown, offset
+    else
+        if type(target) ~= "number" or target < 0 or target > 281474976710655 or target ~= math.floor(target) then return false end
+        buffer.writeu32(b, o - 12, 627078)
+        if target < 4294967296 then
+            buffer.writeu32(b, o - 8, target)
+            buffer.writeu32(b, o - 4, 0)
+        else
+            Wire.writeValidatedHandle(b, o - 8, target)
+        end
+    end
+    buffer.writeu8(b, o, if active then 1 else 0)
+    if source < 4294967296 then
+        buffer.writeu32(b, o + 1, source)
+        buffer.writeu32(b, o + 1 + 4, 0)
+    else
+        Wire.writeValidatedHandle(b, o + 1, source)
+    end
+    w.cursor = o + 9
+    w.count += 1
+    return true
+end
+
 M.MapFunctions = table.freeze({
     [M.Id.ReorderedOut] = M.write_ReorderedOut,
     [M.Id.RequiredOut] = M.write_RequiredOut,
     [M.Id.InvalidVisitorOut] = M.write_InvalidVisitorOut,
+    [M.Id.FlagOut] = M.write_FlagOut,
 } :: { [number]: any })
 return table.freeze(M)
