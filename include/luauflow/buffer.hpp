@@ -151,6 +151,21 @@ struct MigrationResult
     ActionTicket ReplacementTicket;
 };
 
+struct RuntimeQueueConfig
+{
+    std::uint32_t ControlCapacity = 65536;
+    bool EnableWorkerStaging = true;
+    std::uint32_t StagingShardCount = 32;
+    std::uint32_t StagingRecordsPerShard = 2048;
+
+    static constexpr RuntimeQueueConfig ObjectOnly(std::uint32_t controls = 65536)
+    {
+        return {controls, false, 0, 0};
+    }
+    LF_API bool IsValid() const;
+    bool operator==(const RuntimeQueueConfig&) const = default;
+};
+
 class InboundBuffer
 {
 public:
@@ -191,6 +206,7 @@ public:
 private:
     friend struct det::ReplayCheckpointAccess;
     friend class Runtime;
+    friend struct RuntimeQueueConfig;
 
     struct PendingEvent
     {
@@ -292,6 +308,8 @@ public:
     InboundStaging(const InboundStaging&) = delete;
     InboundStaging& operator=(const InboundStaging&) = delete;
 
+    std::size_t GetShardCount() const { return m_ShardCount; }
+
     // Assign one writer to each shard. The main thread can drain while workers publish.
     LF_API BufferStatus PushEvent(std::size_t shard, std::uint16_t id, Handle target, BufferSlice payload,
         ProducerKey producer = {});
@@ -303,6 +321,8 @@ public:
 
 private:
     friend class Runtime;
+    friend struct RuntimeQueueConfig;
+    void MemoryUsage(std::uint64_t& shards, std::uint64_t& records, std::uint64_t& payloads) const;
     BufferStatus DrainBounded(void* context, EventConsumer events, ReceiptConsumer receipts,
         RejectedRecord rejected, std::size_t remaining);
     struct Shard;

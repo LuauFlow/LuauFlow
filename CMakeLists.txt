@@ -306,6 +306,7 @@ if(BUILD_TESTING)
         Core.CompletionAuthorityMatrix
         Core.RuntimeIsolation
         Core.RuntimePolicies
+        Core.RuntimeQueueConfig
         Core.CancellationAndHandoff
         Core.CAbiCallbackGuards
         Core.LookAtInvalidation

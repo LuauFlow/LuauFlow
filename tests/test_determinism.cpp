@@ -742,9 +742,10 @@ end)
     REQUIRE(error == "ActionCatalogHash mismatch" && hashes.empty());
 }
 
-void TestMovementAndCheckpointRestore()
+void TestMovementAndCheckpointRestore(bool custom = false)
 {
     World world;
+    if (custom) world.Config.QueueConfig = lf::RuntimeQueueConfig::ObjectOnly(256);
     Movement::RegisterSchema(world.Vm.GetSchemaRegistry());
     world.Config.EnableCoreDeterministicSim = true;
     world.SetEntry(R"lua(
@@ -1084,6 +1085,13 @@ void Test10KFramesHashMatch()
     REQUIRE(Det::EncodeReplay(original, bytes, error) && Det::DecodeReplay(bytes, decoded, error));
     REQUIRE(replay_fixture::Verify(decoded, 0, hashes, dump, error, 137) == replay_fixture::VerifyStatus::Ok);
     REQUIRE(hashes.size() == 8 && hashes.back() == original.Frames.back().ExpectedFrameHash);
+    const auto queues = lf::RuntimeQueueConfig::ObjectOnly(256);
+    REQUIRE(replay_fixture::Verify(decoded, 0, hashes, dump, error, 137, 0, queues) ==
+        replay_fixture::VerifyStatus::InvalidRecording && error == "PolicyHash mismatch");
+    REQUIRE(replay_fixture::Generate(145, original, error, 137, queues) && original.Header.PolicyHash != 0);
+    REQUIRE(Det::EncodeReplay(original, bytes, error) && Det::DecodeReplay(bytes, decoded, error));
+    REQUIRE(replay_fixture::Verify(decoded, 0, hashes, dump, error, 137, 0, queues) == replay_fixture::VerifyStatus::Ok);
+    REQUIRE(hashes.size() == 8 && hashes.back() == original.Frames.back().ExpectedFrameHash);
 }
 }
 
@@ -1103,6 +1111,7 @@ int main(int argc, char** argv)
         TestBudget();
         TestDeterministicActionTiming();
         TestMovementAndCheckpointRestore();
+        TestMovementAndCheckpointRestore(true);
     }
     else if (test == "Det.FixedPointVectors")
     {

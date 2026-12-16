@@ -998,6 +998,62 @@ void RuntimeIsolation()
     }
 }
 
+void QueueCapacities()
+{
+    World normal;
+    normal.SetEntry("");
+    normal.Boot();
+    const auto initial = normal.Vm.GetNativeMemoryStats();
+    REQUIRE(initial.WorkerShardBytes && initial.WorkerRecordBytes && !initial.WorkerPayloadBytes);
+    REQUIRE(initial.ControlQueueBytes && initial.VMBytes == normal.Vm.GetStats().VMBytes);
+    REQUIRE(initial.InboundBufferBytes == normal.Config.InitialInboundBytes);
+    REQUIRE(initial.OutboundBufferBytes == normal.Config.InitialOutboundBytes);
+    REQUIRE(normal.Vm.GetInboundStaging().GetShardCount() == 32 && !normal.Vm.GetPolicyHash());
+
+    for (const auto invalid : {RuntimeQueueConfig{0}, RuntimeQueueConfig{1, true, 0, 1},
+        RuntimeQueueConfig{1, true, 1, 0}, RuntimeQueueConfig{UINT32_MAX, false},
+        RuntimeQueueConfig{1, true, 1, UINT32_MAX}, RuntimeQueueConfig{1, true, UINT32_MAX, UINT32_MAX}})
+    {
+        World rejected;
+        rejected.SetEntry("");
+        rejected.Config.QueueConfig = invalid;
+        REQUIRE(!invalid.IsValid() && !rejected.Vm.Boot(rejected.Config));
+    }
+
+    const Core::Signal signal{1, 2, {}};
+    const BufferSlice bytes{reinterpret_cast<const std::uint8_t*>(&signal), signal.WireSize};
+    World light;
+    light.Config.QueueConfig = RuntimeQueueConfig::ObjectOnly();
+    light.SetEntry("");
+    light.Boot();
+    auto& disabled = light.Vm.GetInboundStaging();
+    REQUIRE(disabled.GetShardCount() == 0 && disabled.Drain(nullptr, nullptr, nullptr) == BufferStatus::Ok);
+    REQUIRE(disabled.PushEvent(0, signal.MessageId, {}, bytes) != BufferStatus::Ok);
+    REQUIRE(disabled.PushReceiptCandidate(0, {}, Result::Succeeded) != BufferStatus::Ok);
+    const auto stats = light.Vm.GetNativeMemoryStats();
+    REQUIRE(!stats.WorkerShardBytes && !stats.WorkerRecordBytes && !stats.WorkerPayloadBytes);
+    REQUIRE(stats.ControlQueueBytes == initial.ControlQueueBytes && light.Vm.GetPolicyHash());
+    light.Step();
+
+    World one;
+    one.Config.QueueConfig = {1, true, 1, 1};
+    one.SetEntry("require('@luauflow/core').name('Test')");
+    one.Boot();
+    one.Config.QueueConfig = {}; // The caller no longer owns the live configuration.
+    auto& staging = one.Vm.GetInboundStaging();
+    REQUIRE(staging.GetShardCount() == 1);
+    REQUIRE(staging.PushEvent(1, signal.MessageId, {}, bytes) == BufferStatus::InvalidArgument);
+    REQUIRE(staging.PushEvent(0, signal.MessageId, {}, bytes) == BufferStatus::Ok);
+    REQUIRE(staging.PushEvent(0, signal.MessageId, {}, bytes) == BufferStatus::Overflow);
+    REQUIRE(one.Vm.GetNativeMemoryStats().WorkerPayloadBytes == signal.WireSize);
+    REQUIRE(one.Vm.GetPolicyHash() && one.Vm.GetPolicyHash() != light.Vm.GetPolicyHash());
+    const auto name = one.Vm.GetNameTable().Find("Test");
+    REQUIRE(!one.Vm.CreateEntity(HostType::Virtual, name, 0, 0).IsZero());
+    REQUIRE(one.Vm.GetNativeMemoryStats().HandleRegistryBytes);
+    REQUIRE(one.Vm.CreateEntity(HostType::Virtual, name, 0, 0).IsZero());
+    REQUIRE(one.Vm.GetState() == RuntimeState::Faulted);
+}
+
 void RuntimePolicies()
 {
     World small;

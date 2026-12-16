@@ -209,6 +209,26 @@ Configure each instance through `RuntimePolicy::Limits` or `lf_runtime_set_limit
 
 Between steps, read `Runtime::GetResourceStats()`, `lf_runtime_get_resource_stats` or `TryGetResourceStats`. Inspect current use, peak use, rejections and first offending frame by resource alongside the separate module, script and intent denial counters. Standard runtime statistics provide VM memory and GC time.
 
+### Queue capacity and native memory
+
+Defaults reserve 65,536 control messages and 32 staging shards of 2,048 usable records each. Each enabled ring also reserves one sentinel. Configure before Boot. Size controls for lifecycle bursts independently of the business message quota. Exhausting reliable control capacity faults the runtime. An object-only world can skip all worker storage. The following examples also select a smaller control queue.
+
+```cpp
+lf::RuntimeConfig config;
+config.QueueConfig = lf::RuntimeQueueConfig::ObjectOnly(1024);
+```
+
+```csharp
+var options = new LuauFlowOptions(source, "@game/agent");
+options.QueueConfig = LfRuntimeQueueConfig.ObjectOnly(1024);
+```
+
+To customize, set `ControlCapacity`, `EnableWorkerStaging`, `StagingShardCount` and `StagingRecordsPerShard`. Enabled capacities must be positive. The combined initial queue allocation must fit a signed 32-bit byte count. A disabled staging object rejects writes and drains successfully. Nondefault settings change the policy fingerprint used by checkpoints and replay.
+
+UE exposes `FLuauFlowWorldConfig::QueueConfig` and `FLuauFlowQueueConfig::ObjectOnly()`. MassStandard requires shards 16 through 31. Unity accepts the same managed options. Set the Godot node's `QueueConfig` before it enters the tree. For earlier ABI 1 libraries leave the managed option null. An explicitly requested unsupported configuration throws before Boot. Native C callers check `LF_FEATURE_QUEUE_CONFIG` and `LF_FEATURE_NATIVE_MEMORY_STATS` independently, initialize Size and Version (1), then use `lf_runtime_set_queue_config` or `lf_runtime_get_native_memory_stats`.
+
+Call `GetNativeMemoryStats()` (C++ and UE) or `TryGetNativeMemoryStats` (C#) on the owner between steps. Frame buffer capacities are already included in VMBytes after binding. WorkerRecordBytes includes sentinel slots. WorkerPayloadBytes counts retained payload capacity. ReservedBytes includes the runtime, queue objects, ticket, event, sorting, migration, dispatch and query storage. Process memory additionally includes CodeGen, allocator overhead and caches.
+
 <a name="recovery"></a>
 
 ## 7.10 Fault isolation, reset, reboot and recovery

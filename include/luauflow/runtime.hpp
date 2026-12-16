@@ -126,6 +126,16 @@ struct RuntimeConfig
     std::uint32_t HotReloadWatchdogMs = 1000;
     std::optional<std::uint32_t> FirstStepWatchdogMs; // Unset inherits WatchdogMs, zero disables only the first frame.
     ScriptReadResult (*ReadScriptEx)(void*, const char*, std::uint8_t**, std::size_t*, bool*, VfsFreeFn*) = nullptr;
+    RuntimeQueueConfig QueueConfig{};
+};
+
+// Owner-thread capacity snapshot. VMBytes already includes the two Luau frame buffers.
+// Excludes executable pages, allocator overhead and variable-sized module/name caches.
+struct RuntimeNativeMemoryStats
+{
+    std::uint64_t InboundBufferBytes = 0, OutboundBufferBytes = 0;
+    std::uint64_t ControlQueueBytes = 0, WorkerShardBytes = 0, WorkerRecordBytes = 0, WorkerPayloadBytes = 0;
+    std::uint64_t HandleRegistryBytes = 0, ReservedBytes = 0, VMBytes = 0;
 };
 
 struct RuntimeStats
@@ -241,6 +251,7 @@ public:
     LF_API det::CoreDeterministicSim* GetDeterministicSim();
     LF_API const det::CoreDeterministicSim* GetDeterministicSim() const;
     LF_API const RuntimeStats& GetStats() const;
+    LF_API RuntimeNativeMemoryStats GetNativeMemoryStats() const;
     LF_API const ModuleLoadTimings& GetBootTimings() const;
     LF_API const ModuleLoadTimings& GetHotReloadTimings() const;
     LF_API ResolvedHandle CheckHandle(lua_State* state, int index) const;

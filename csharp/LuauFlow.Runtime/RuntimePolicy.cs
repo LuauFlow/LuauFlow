@@ -6,7 +6,30 @@ using LuauFlow.Protocol;
 
 namespace LuauFlow.Runtime
 {
-    [Flags] public enum LfRuntimeFeatures : ulong { Policy = 1, ResourceStats = 2, TypedVfs = 4, MultiRuntime = 8 }
+    [Flags] public enum LfRuntimeFeatures : ulong { Policy = 1, ResourceStats = 2, TypedVfs = 4, MultiRuntime = 8,
+        QueueConfig = 16, NativeMemoryStats = 32 }
+
+    public sealed class LfRuntimeQueueConfig
+    {
+        public uint ControlCapacity = 65536;
+        public bool EnableWorkerStaging = true;
+        public uint StagingShardCount = 32;
+        public uint StagingRecordsPerShard = 2048;
+
+        public static LfRuntimeQueueConfig ObjectOnly(uint controlCapacity = 65536) => new LfRuntimeQueueConfig
+        {
+            ControlCapacity = controlCapacity, EnableWorkerStaging = false, StagingShardCount = 0, StagingRecordsPerShard = 0
+        };
+        internal LfRuntimeQueueConfig Snapshot() => (LfRuntimeQueueConfig)MemberwiseClone();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LfRuntimeNativeMemoryStats
+    {
+        public ulong InboundBufferBytes, OutboundBufferBytes, ControlQueueBytes;
+        public ulong WorkerShardBytes, WorkerRecordBytes, WorkerPayloadBytes;
+        public ulong HandleRegistryBytes, ReservedBytes, VMBytes;
+    }
     public enum LfScriptReadResult { Error = -1, Missing, Found }
     public enum LfScriptFormat : byte { Source, Bytecode }
     public enum LfScriptLoadPolicy : byte { Legacy, SourceOnly, VerifiedBytecodeOnly, PreferVerifiedBytecode }
@@ -104,6 +127,12 @@ namespace LuauFlow.Runtime
 
         private bool CanInspect => IsOwner && _rt != IntPtr.Zero && !_reverse && !_transition && _depth == 0 &&
             (Features & LfRuntimeFeatures.ResourceStats) != 0;
+        public bool TryGetNativeMemoryStats(out LfRuntimeNativeMemoryStats stats)
+        {
+            stats = default;
+            return CanUse && _depth == 0 && (Features & LfRuntimeFeatures.NativeMemoryStats) != 0 &&
+                Interop.Native.NativeMemoryStats(_rt, out stats);
+        }
         public bool TryGetResourceStats(out LfRuntimeResourceStats stats)
         {
             stats = default;

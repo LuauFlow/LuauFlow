@@ -12,6 +12,25 @@ namespace LuauFlow.Runtime.Interop
         [StructLayout(LayoutKind.Sequential)]
         internal struct LimitsC { internal uint Size, Version; internal LfRuntimeLimits Value; }
         [StructLayout(LayoutKind.Sequential)]
+        internal struct QueuesC
+        {
+            internal uint Size, Version, ControlCapacity, StagingShardCount, StagingRecordsPerShard, EnableWorkerStaging;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemoryC { internal uint Size, Version; internal LfRuntimeNativeMemoryStats Value; }
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern int lf_runtime_set_queue_config(IntPtr rt, in QueuesC queues);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        private static extern int lf_runtime_get_native_memory_stats(IntPtr rt, IntPtr output);
+        internal static unsafe bool NativeMemoryStats(IntPtr rt, out LfRuntimeNativeMemoryStats stats)
+        {
+            var data = new MemoryC { Size = (uint)sizeof(MemoryC), Version = 1 };
+            bool ok = lf_runtime_get_native_memory_stats(rt, (IntPtr)(&data)) == 0;
+            stats = data.Value;
+            return ok;
+        }
+        [StructLayout(LayoutKind.Sequential)]
         private struct StatsC { internal uint Size, Version; internal LfRuntimeResourceStats Value; }
         [StructLayout(LayoutKind.Sequential)]
         private unsafe struct FaultC
@@ -153,6 +172,18 @@ namespace LuauFlow.Runtime
         {
             try { Features = (LfRuntimeFeatures)lf_get_runtime_features(); }
             catch (EntryPointNotFoundException) { Features = 0; }
+            if (_options.QueueConfig is LfRuntimeQueueConfig queues)
+            {
+                if ((Features & LfRuntimeFeatures.QueueConfig) == 0)
+                    throw new NotSupportedException("Native library does not support runtime queue configuration");
+                var native = new QueuesC
+                {
+                    Size = (uint)sizeof(QueuesC), Version = 1, ControlCapacity = queues.ControlCapacity,
+                    EnableWorkerStaging = queues.EnableWorkerStaging ? 1u : 0u,
+                    StagingShardCount = queues.StagingShardCount, StagingRecordsPerShard = queues.StagingRecordsPerShard
+                };
+                Check(lf_runtime_set_queue_config(_rt, in native), "runtime queue configuration");
+            }
             var policy = _options.Policy;
             bool typed = _options.Source is ILuauFlowScriptSourceEx;
             if (typed && (Features & LfRuntimeFeatures.TypedVfs) == 0)

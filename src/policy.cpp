@@ -109,6 +109,16 @@ bool Runtime::CheckPolicy()
     hash.Number(m_Config.MaxDeterministicInstructions);
     hash.Number(m_Config.MaxBufferBytes);
     hash.Number(m_Config.MaxVMMemoryMB);
+    const auto& queues = m_Config.QueueConfig;
+    if (queues != RuntimeQueueConfig{})
+    {
+        active = true;
+        hash.Number(0x5155455545530001ull); // Queues v1. Preserve all legacy hashes for defaults.
+        hash.Number(queues.ControlCapacity);
+        hash.Number(queues.EnableWorkerStaging);
+        hash.Number(queues.EnableWorkerStaging ? queues.StagingShardCount : 0);
+        hash.Number(queues.EnableWorkerStaging ? queues.StagingRecordsPerShard : 0);
+    }
     m_PolicyHash = active ? hash.Value : 0;
     return Account(Resource::Names, m_Names->Count(), l.MaxInternedNames);
 }

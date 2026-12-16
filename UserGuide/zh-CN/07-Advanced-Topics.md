@@ -209,6 +209,26 @@ C 宿主在 Boot 前调用 `lf_runtime_set_module_policy` 与 `lf_runtime_set_qu
 
 在步间读取 `Runtime::GetResourceStats()`、`lf_runtime_get_resource_stats` 或 `TryGetResourceStats`。按资源查看当前用量、峰值、拒绝次数和首次超限帧，并对照模块、脚本和意图拒绝计数。VM 内存及 GC 时间由普通运行统计提供。
 
+### 队列容量和原生内存
+
+默认保留 65,536 条控制消息和 32 个 Worker 分片，每片有效容量为 2,048 条，另有一个环形队列哨兵槽。启动前按生命周期突发量选择控制队列容量。业务消息配额独立计算，可靠控制容量耗尽会触发 Runtime 故障。纯对象世界可以关闭 Worker 存储。以下示例还将控制容量缩小到 1,024。
+
+```cpp
+lf::RuntimeConfig config;
+config.QueueConfig = lf::RuntimeQueueConfig::ObjectOnly(1024);
+```
+
+```csharp
+var options = new LuauFlowOptions(source, "@game/agent");
+options.QueueConfig = LfRuntimeQueueConfig.ObjectOnly(1024);
+```
+
+自定义配置可调整 `ControlCapacity`、`EnableWorkerStaging`、`StagingShardCount`、`StagingRecordsPerShard`。启用项必须为正数，初始队列总字节数需在有符号 32 位整数范围内。禁用的 Staging 拒绝写入，Drain 成功且不处理数据。非默认有效配置会改变检查点和回放使用的策略指纹。
+
+UE 通过 `FLuauFlowWorldConfig::QueueConfig` 配置，可选 `FLuauFlowQueueConfig::ObjectOnly()`。MassStandard 要求分片 16 至 31 均可用。Unity 沿用上述托管选项，Godot 在节点进入场景树之前设置 `QueueConfig`。搭配旧版 ABI 1 库时保留托管选项为 null，显式请求不支持的配置会在 Boot 前抛错。C 调用方分别检查 `LF_FEATURE_QUEUE_CONFIG`、`LF_FEATURE_NATIVE_MEMORY_STATS`，填写 Size 和 Version（1），调用 `lf_runtime_set_queue_config` 或 `lf_runtime_get_native_memory_stats`。
+
+在 Owner 线程的逻辑帧间调用 `GetNativeMemoryStats()`（C++、UE）或 `TryGetNativeMemoryStats`（C#）。帧缓冲容量绑定后已计入 VMBytes。WorkerRecordBytes 含哨兵槽，WorkerPayloadBytes 是保留的载荷容量。ReservedBytes 包含实例、队列对象、票据、事件、排序、迁移、分发和查询预留。进程内存另含 CodeGen、分配器开销和缓存。
+
 <a name="recovery"></a>
 
 ## 7.10 故障隔离、Reset、Reboot 与恢复

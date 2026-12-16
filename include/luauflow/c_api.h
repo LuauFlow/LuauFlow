@@ -132,11 +132,26 @@ LF_C_API uint32_t lf_get_abi_version(void);
  * Return 1 for allow, 0 for denial or -1 for failure. For the extended VFS
  * these values mean found, missing (only this permits fallback) and error. */
 enum { LF_FEATURE_POLICY = 1, LF_FEATURE_RESOURCE_STATS = 2, LF_FEATURE_TYPED_VFS = 4,
-       LF_FEATURE_MULTI_RUNTIME = 8, LF_RESOURCE_COUNT = 11 };
+       LF_FEATURE_MULTI_RUNTIME = 8, LF_FEATURE_QUEUE_CONFIG = 16, LF_FEATURE_NATIVE_MEMORY_STATS = 32,
+       LF_RESOURCE_COUNT = 11 };
 enum { LF_LOAD_LEGACY, LF_LOAD_SOURCE_ONLY, LF_LOAD_VERIFIED_BYTECODE_ONLY, LF_LOAD_PREFER_VERIFIED_BYTECODE };
 enum { LF_RESOURCE_NONE, LF_RESOURCE_SAFEPOINTS, LF_RESOURCE_MODULE_BYTES, LF_RESOURCE_MODULES,
        LF_RESOURCE_REQUIRE_DEPTH, LF_RESOURCE_ENTITIES, LF_RESOURCE_QUERIES, LF_RESOURCE_OUTBOUND,
        LF_RESOURCE_INBOUND, LF_RESOURCE_NAMES, LF_RESOURCE_VM_BYTES };
+/* Optional ABI 1 extensions. Set Size to sizeof the structure and Version to 1.
+ * EnableWorkerStaging is 0 or 1. Disabled staging ignores both shard fields. */
+typedef struct LfRuntimeQueueConfigC
+{
+    uint32_t Size, Version;
+    uint32_t ControlCapacity, StagingShardCount, StagingRecordsPerShard, EnableWorkerStaging;
+} LfRuntimeQueueConfigC;
+typedef struct LfRuntimeNativeMemoryStatsC
+{
+    uint32_t Size, Version;
+    uint64_t InboundBufferBytes, OutboundBufferBytes, ControlQueueBytes;
+    uint64_t WorkerShardBytes, WorkerRecordBytes, WorkerPayloadBytes;
+    uint64_t HandleRegistryBytes, ReservedBytes, VMBytes;
+} LfRuntimeNativeMemoryStatsC;
 typedef struct LfRuntimeLimitsC
 {
     uint32_t Size, Version;
@@ -167,6 +182,8 @@ typedef int32_t (*LfScriptValidatorFn)(void*, const char* path, const uint8_t*, 
 typedef int32_t (*LfIntentAuthorizerFn)(void*, uint64_t runtimeId, uint32_t frame, uint16_t id,
     LfHandle subject, const uint8_t* payload, uint32_t size, uint8_t asyncToken);
 LF_C_API uint64_t lf_get_runtime_features(void);
+LF_C_API int32_t lf_runtime_set_queue_config(LfRuntime*, const LfRuntimeQueueConfigC*);
+LF_C_API int32_t lf_runtime_get_native_memory_stats(const LfRuntime*, LfRuntimeNativeMemoryStatsC*);
 LF_C_API int32_t lf_runtime_set_limits(LfRuntime*, const LfRuntimeLimitsC*);
 LF_C_API int32_t lf_runtime_set_policy_options(LfRuntime*, uint64_t rulesHash, uint8_t externalLockstep);
 LF_C_API int32_t lf_runtime_set_script_reader(LfRuntime*, LfVfsReadFn);

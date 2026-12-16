@@ -877,6 +877,7 @@ int main(int argc, char** argv)
         {"Core.CompletionAuthorityMatrix", CompletionAuthorityMatrix},
         {"Core.RuntimeIsolation", RuntimeIsolation},
         {"Core.RuntimePolicies", RuntimePolicies},
+        {"Core.RuntimeQueueConfig", QueueCapacities},
         {"Core.CancellationAndHandoff", CancellationAndHandoff},
         {"Core.CAbiCallbackGuards", CAbiCallbackGuards},
         {"Core.LookAtInvalidation", LookAtInvalidation},

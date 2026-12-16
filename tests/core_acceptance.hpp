@@ -186,6 +186,7 @@ void ExtendedTypesAndStrictReject();
 void CancellationAndHandoff();
 void RuntimeIsolation();
 void RuntimePolicies();
+void QueueCapacities();
 void CAbiCallbackGuards();
 void CompletionAuthorityMatrix();
 void ConfigValidationAndPresets();

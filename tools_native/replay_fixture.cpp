@@ -162,7 +162,7 @@ struct Fixture
         return true;
     }
 
-    bool Boot(std::string_view startupState = "return {}")
+    bool Boot(std::string_view startupState, RuntimeQueueConfig queues)
     {
         const auto scripts = std::filesystem::path(__FILE__).parent_path().parent_path() / "Scripts";
         for (const std::string_view dir : {"", "det"})
@@ -199,6 +199,7 @@ struct Fixture
         }
 
         RuntimeConfig config;
+        config.QueueConfig = queues;
         config.DeterministicExecution = true;
         config.EnableCoreDeterministicSim = true;
         config.EntryModule = "@luauflow/replay-fixture";
@@ -354,10 +355,11 @@ bool CheckFrames(std::span<const ReplayFrame> frames, const Runtime& vm, std::st
 }
 }
 
-bool Generate(std::uint32_t frames, ReplayRecording& recording, std::string& error, std::uint32_t checkpointInterval)
+bool Generate(std::uint32_t frames, ReplayRecording& recording, std::string& error, std::uint32_t checkpointInterval,
+    RuntimeQueueConfig queues)
 {
     Fixture fixture;
-    if (!fixture.Boot())
+    if (!fixture.Boot("return {}", queues))
     {
         error = "Fixture Boot failed: " + fixture.Diagnostic;
         return false;
@@ -399,7 +401,7 @@ bool Generate(std::uint32_t frames, ReplayRecording& recording, std::string& err
 
 VerifyStatus Verify(const ReplayRecording& recording, std::uint32_t injectFrame,
     std::vector<std::uint64_t>& hashes, std::string& dump, std::string& error,
-    std::uint32_t fromCheckpoint, std::uint32_t throughFrame)
+    std::uint32_t fromCheckpoint, std::uint32_t throughFrame, RuntimeQueueConfig queues)
 {
     hashes.clear();
     dump.clear();
@@ -426,7 +428,7 @@ VerifyStatus Verify(const ReplayRecording& recording, std::uint32_t injectFrame,
         }
     }
     Fixture fixture;
-    if (!fixture.Boot(startupState))
+    if (!fixture.Boot(startupState, queues))
     {
         error = "Fixture Boot failed: " + fixture.Diagnostic;
         return VerifyStatus::InvalidRecording;

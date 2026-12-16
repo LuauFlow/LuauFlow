@@ -243,6 +243,7 @@ try {
             'Core.HandleGenerationAndPayload'
             'Core.GhostTokenAndConcurrentWait'
             'Core.EventPayloadSnapshot'
+            'Core.RuntimeQueueConfig'
             'Core.EntityErrorIsolation'
             'Core.WatchdogAndErrorIsolation'
             'Core.WatchdogPhaseBudgets'

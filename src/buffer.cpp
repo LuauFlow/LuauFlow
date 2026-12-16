@@ -865,6 +865,7 @@ struct InboundStaging::Shard
     std::size_t Capacity = 0;
     std::atomic<std::size_t> Read{0};
     std::atomic<std::size_t> Write{0};
+    std::atomic<std::uint64_t> PayloadBytes{0};
     std::size_t DrainEnd = 0; // Owner-only snapshot of the producer boundary.
 
     std::size_t Advance(std::size_t cursor) const { return (cursor + 1) % Capacity; }
@@ -880,6 +881,32 @@ struct InboundStaging::Shard
 };
 
 static_assert(std::atomic<std::size_t>::is_always_lock_free);
+
+bool RuntimeQueueConfig::IsValid() const
+{
+    // Use the same portable signed byte range for host queue storage on all targets.
+    // Check by division before adding the extra ring slot or multiplying capacities.
+    constexpr std::uint64_t budget = INT32_MAX;
+    constexpr auto control = sizeof(InboundBuffer::PendingControl);
+    constexpr auto record = sizeof(InboundStaging::Shard::Record);
+    if (!ControlCapacity || ControlCapacity > budget / control) return false;
+    if (!EnableWorkerStaging) return true;
+    if (!StagingShardCount || !StagingRecordsPerShard) return false;
+    const auto perShard = (budget - ControlCapacity * control) / StagingShardCount;
+    return perShard > sizeof(InboundStaging::Shard) &&
+        StagingRecordsPerShard < (perShard - sizeof(InboundStaging::Shard)) / record;
+}
+
+void InboundStaging::MemoryUsage(std::uint64_t& shards, std::uint64_t& records, std::uint64_t& payloads) const
+{
+    if (!m_Shards) return;
+    shards = m_ShardCount * sizeof(Shard);
+    for (std::size_t i = 0; i < m_ShardCount; ++i)
+    {
+        records += m_Shards[i].Capacity * sizeof(Shard::Record);
+        payloads += m_Shards[i].PayloadBytes.load(std::memory_order_relaxed);
+    }
+}
 
 InboundStaging::InboundStaging(std::size_t shardCount, std::size_t recordsPerShard,
     BufferAllocationPolicy allocation, const SchemaRegistry* schema)
@@ -927,8 +954,11 @@ BufferStatus InboundStaging::PushEvent(std::size_t shard, std::uint16_t id, Hand
     auto* record = destination.Prepare(next);
     if (!record)
         return BufferStatus::Overflow;
+    const auto previous = record->PayloadCapacity;
     if (!ReserveArray(record->Payload, record->PayloadCapacity, 0, payload.Size, m_Allocation))
         return BufferStatus::OutOfMemory;
+    if (record->PayloadCapacity != previous)
+        destination.PayloadBytes.fetch_add(record->PayloadCapacity - previous, std::memory_order_relaxed);
 
     record->Header = MakeMessageHeader(id, target, static_cast<std::uint16_t>(payload.Size));
     record->Candidate.Producer = producer;

@@ -16,7 +16,6 @@ namespace
 {
 namespace Core = gen::Core;
 constexpr std::uint32_t MinBufferBytes = sizeof(FrameHeader) + sizeof(MessageHeader) + Core::EntitySpawned::WireSize;
-constexpr std::size_t ControlCapacity = 65536;
 constexpr bool IsDebugMessage(std::uint16_t id) { return id >= 0x00F0 && id <= 0x00FF; }
 bool IsRngStateValid(const det::RngState& state)
 {
@@ -341,6 +340,12 @@ bool Runtime::Boot(const RuntimeConfig& config)
         return false;
     }
 
+    const auto& queues = m_Config.QueueConfig;
+    if (!queues.IsValid())
+    {
+        Fault("Invalid control or worker queue capacity");
+        return false;
+    }
     const auto schemaStatus = m_Schema.Finalize(m_Config.DeterministicExecution);
     // Luau 0.750 caps buffer objects at 1 GiB.
     if (schemaStatus != SchemaStatus::Ok || m_EntryModule.empty() ||
@@ -384,7 +389,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
     const auto inboundBytes = std::clamp(m_Config.InitialInboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
     const auto outboundBytes = std::clamp(m_Config.InitialOutboundBytes, std::uint32_t{sizeof(FrameHeader)}, m_Config.MaxBufferBytes);
     m_Inbound.reset(new (std::nothrow) InboundBuffer(m_Schema, m_Handles, m_RuntimeId,
-        m_Config.MaxBufferBytes, ControlCapacity, m_Config.DeterministicExecution, inboundBytes,
+        m_Config.MaxBufferBytes, queues.ControlCapacity, m_Config.DeterministicExecution, inboundBytes,
         m_Config.InboundAllocation));
     if (!m_Inbound || !m_Inbound->IsControlQueueReady())
     {
@@ -393,8 +398,9 @@ bool Runtime::Boot(const RuntimeConfig& config)
         return false;
     }
     m_Outbound.reset(new (std::nothrow) OutboundBuffer(outboundBytes, m_Config.MaxBufferBytes));
-    // Each worker shard can absorb a full 2,000-entity completion burst before the next step.
-    m_Staging.reset(new (std::nothrow) InboundStaging(32, 2048, {}, &m_Schema));
+    // Keep a valid staging reference for ObjectOnly runtimes. No worker can publish to zero shards.
+    m_Staging.reset(new (std::nothrow) InboundStaging(queues.EnableWorkerStaging ? queues.StagingShardCount : 0,
+        queues.EnableWorkerStaging ? queues.StagingRecordsPerShard : 0, {}, &m_Schema));
     if (!m_Outbound || !m_Staging ||
         m_Inbound->FrontStorage().Capacity() != inboundBytes || m_Outbound->Storage().Capacity() != outboundBytes ||
         m_Staging->Drain(nullptr, nullptr, nullptr) != BufferStatus::Ok)
@@ -962,6 +968,37 @@ void Runtime::AdvanceDeterministicSim()
     }
     if (m_State == RuntimeState::Running)
         m_DeterministicSim->Advance(m_DeterministicDtMs);
+}
+
+RuntimeNativeMemoryStats Runtime::GetNativeMemoryStats() const
+{
+    RuntimeNativeMemoryStats stats;
+    if (!IsOwner()) return stats;
+    stats.VMBytes = m_Stats.VMBytes;
+    stats.HandleRegistryBytes = m_Handles.m_Slots.capacity() * sizeof(HandleRegistry::Slot);
+    stats.ReservedBytes = sizeof(Runtime) + m_TicketCapacity * sizeof(TicketEntry) +
+        m_RangeDispatchers.capacity() * sizeof(Range) + m_Queries.capacity() * sizeof(NativeFnMeta);
+    if (m_DispatchPayload) stats.ReservedBytes += m_Schema.GetMaxHandlePayloadSize();
+    if (m_Inbound)
+    {
+        const auto& inbound = *m_Inbound;
+        stats.InboundBufferBytes = inbound.m_Front.Capacity();
+        stats.ControlQueueBytes = inbound.m_ControlCapacity * sizeof(InboundBuffer::PendingControl);
+        stats.ReservedBytes += sizeof(InboundBuffer) + inbound.m_MigrationCapacity * sizeof(std::size_t) +
+            inbound.m_EventCapacity * sizeof(InboundBuffer::PendingEvent) + inbound.m_PayloadCapacity +
+            inbound.m_SortCapacity * sizeof(InboundBuffer::SortEntry);
+    }
+    if (m_Outbound)
+    {
+        stats.OutboundBufferBytes = m_Outbound->Storage().Capacity();
+        stats.ReservedBytes += sizeof(OutboundBuffer);
+    }
+    if (m_Staging)
+    {
+        stats.ReservedBytes += sizeof(InboundStaging);
+        m_Staging->MemoryUsage(stats.WorkerShardBytes, stats.WorkerRecordBytes, stats.WorkerPayloadBytes);
+    }
+    return stats;
 }
 
 std::uint32_t Runtime::GetOutboundCapacity() const

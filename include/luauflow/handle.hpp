@@ -45,6 +45,7 @@ public:
     LF_API const InFlightActionSlot* FindInFlight(Handle handle) const;
 
 private:
+    friend class Runtime;
     friend struct det::ReplayCheckpointAccess;
 
     static constexpr std::uint32_t NoFreeSlot = Handle::IndexMask + 1u;

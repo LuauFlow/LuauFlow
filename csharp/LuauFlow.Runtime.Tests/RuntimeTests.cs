@@ -28,6 +28,37 @@ public sealed class RuntimeTests
             runtime.WriteInbound(Signal.MessageId, default, new byte[Signal.WireSize], ulong.MaxValue, 1));
     }
 
+    [TestMethod] public void QueueOptionsAndMemorySnapshot()
+    {
+        var options = Options();
+        options.QueueConfig = LfRuntimeQueueConfig.ObjectOnly(17);
+        using var light = LuauFlowRuntime.Create(options);
+        options.QueueConfig.EnableWorkerStaging = true;
+        Assert.IsFalse(light.TryGetNativeMemoryStats(out _));
+        var driver = light.RegisterDriver(light.DriverMode);
+        Assert.IsTrue(light.Boot());
+        Assert.IsTrue(light.TryGetNativeMemoryStats(out var memory));
+        Assert.IsTrue(memory.VMBytes > 0 && memory.WorkerRecordBytes == 0 && memory.WorkerShardBytes == 0);
+        Assert.AreNotEqual(0UL, light.PolicyHash);
+        bool blocked = false;
+        light.Outbound += (in LfOutboundFrame frame) => blocked = !light.TryGetNativeMemoryStats(out _);
+        Assert.AreEqual(LfStepStatus.Ok, light.ExecuteStep(driver, 1, .02));
+        Assert.IsTrue(blocked);
+
+        Assert.ThrowsException<InvalidOperationException>(() => LuauFlowRuntime.Create(options));
+        options.QueueConfig = new LfRuntimeQueueConfig();
+        using var full = LuauFlowRuntime.Create(options);
+        full.RegisterDriver(full.DriverMode);
+        Assert.IsTrue(full.Boot() && full.PolicyHash == 0);
+        Assert.IsTrue(full.TryGetNativeMemoryStats(out var large));
+        Assert.IsTrue(large.WorkerRecordBytes > 0 && large.ControlQueueBytes > memory.ControlQueueBytes);
+        Assert.AreEqual(72, Marshal.SizeOf<LfRuntimeNativeMemoryStats>());
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+            if (!full.TryGetNativeMemoryStats(out _)) throw new InvalidOperationException();
+        Assert.AreEqual(before, GC.GetAllocatedBytesForCurrentThread());
+    }
+
     [TestMethod] public void ReadOnlyStatsRequireClosedStepAndOwner()
     {
         Assert.AreEqual(72, Marshal.SizeOf<LfRuntimeStats>());
