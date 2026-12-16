@@ -237,6 +237,7 @@ try {
             'Core.OomProtectedBoundary'
             'Core.NumericFormulaEvalAndSandbox'
             'Core.BufferRoundtrip10K'
+            'Core.PerformanceTrace'
             'Core.SchemaHashPolicies'
             'Core.HotReloadAtomicTransaction'
             'Core.DebuggerPausedThreadStack'

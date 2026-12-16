@@ -96,6 +96,27 @@ using LogFn = void (*)(void*, LogLevel, const char*);
 using OutboundObserverFn = void (*)(void*, const std::uint8_t*, std::uint32_t, std::uint32_t, std::uint32_t);
 using DeterministicScriptValidatorFn = bool (*)(void*, const char*, const char*, std::size_t);
 
+// Optional, owner-only diagnostics. Times are inclusive nanoseconds. Script
+// markers are installed by instrumented fixtures, never required by production.
+struct RuntimeFrameTrace
+{
+    std::uint64_t RuntimeId = 0;
+    std::uint32_t Frame = 0, ScriptMask = 0;
+    std::uint64_t Staging = 0, Seal = 0, Resume = 0, Validate = 0, Tickets = 0, ExplicitGC = 0;
+    std::array<std::uint64_t, 8> Script{}; // preflight, dispatch, timer, scheduler, HFSM, post, decode, write
+    std::uint64_t Interrupts = 0, Safepoints = 0, ClockReads = 0;
+    std::array<std::uint64_t, 5> GCPhase{}, AssistPhase{}; // Luau 0.750 pause, mark, remark, atomic, sweep
+    std::uint64_t GCSteps = 0, Assists = 0, Cycles = 0;
+    std::uint64_t HeapBytes = 0, VMBytes = 0, AllocatedBytes = 0, FreedBytes = 0;
+};
+
+struct RuntimeTraceRing
+{
+    RuntimeFrameTrace* Frames = nullptr; // host-owned, exclusive until shutdown
+    std::size_t Capacity = 0;
+    std::size_t Written = 0;
+};
+
 struct RuntimeConfig
 {
     AllocFn Alloc = nullptr;
@@ -127,6 +148,7 @@ struct RuntimeConfig
     std::optional<std::uint32_t> FirstStepWatchdogMs; // Unset inherits WatchdogMs, zero disables only the first frame.
     ScriptReadResult (*ReadScriptEx)(void*, const char*, std::uint8_t**, std::size_t*, bool*, VfsFreeFn*) = nullptr;
     RuntimeQueueConfig QueueConfig{};
+    RuntimeTraceRing* Trace = nullptr; // opt-in diagnostics for non-deterministic worlds
 };
 
 // Owner-thread capacity snapshot. VMBytes already includes the two Luau frame buffers.
@@ -347,7 +369,7 @@ private:
         CallbackScope() { ++s_CallbackDepth; }
         ~CallbackScope() { --s_CallbackDepth; }
     };
-    void ReleaseStep() { if (s_ActiveStep == this) s_ActiveStep = nullptr; }
+    void ReleaseStep() { m_TraceFrame = nullptr; if (s_ActiveStep == this) s_ActiveStep = nullptr; }
     RuntimePolicy m_Policy{};
     std::vector<std::string> m_AllowedQueries, m_AllowedModules;
     std::vector<std::uint16_t> m_AllowedIntents;
@@ -456,6 +478,13 @@ private:
     bool m_Dispatched = false;
     double m_LogicalTime = 0;
     RuntimeStats m_Stats;
+    RuntimeFrameTrace* m_TraceFrame = nullptr;
+    Clock::time_point m_TraceTime{}, m_TraceGC{};
+    std::array<Clock::time_point, 8> m_ScriptTimes{};
+    bool m_InsideGC = false;
+    bool m_ExplicitGC = false;
+    static int TraceMarker(lua_State* state);
+    void FinishTracePart(std::uint64_t RuntimeFrameTrace::* field);
     SchemaRegistry m_Schema;
     HandleRegistry m_Handles;
     std::unique_ptr<NameTable> m_Names;

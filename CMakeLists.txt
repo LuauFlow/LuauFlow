@@ -284,6 +284,12 @@ if(BUILD_TESTING)
     add_test(NAME Core.RuntimeCAPI COMMAND LuauFlowRuntimeCapiTest)
     set_tests_properties(Core.RuntimeCAPI PROPERTIES TIMEOUT 30)
 
+    add_executable(LuauFlowPerf tests/performance.cpp)
+    target_link_libraries(LuauFlowPerf PRIVATE LuauFlowCore Threads::Threads)
+    target_compile_options(LuauFlowPerf PRIVATE ${core_options})
+    add_test(NAME Core.PerformanceTrace COMMAND LuauFlowPerf trace 100 1 5 300 0 0 0 1 0 0)
+    set_tests_properties(Core.PerformanceTrace PROPERTIES TIMEOUT 30)
+
     add_executable(LuauFlowCoreAcceptanceTest
         tests/test_extended_types.cpp
         tests/test_core_acceptance.cpp

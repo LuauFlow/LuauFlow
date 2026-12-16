@@ -467,6 +467,7 @@ void Runtime::Shutdown()
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return;
     Close();
+    m_Config.Trace = nullptr;
     m_NumericFormulas.clear();
     m_NumericFormulaModules.clear();
     m_PendingNumericRuntimeId = 0;
@@ -479,7 +480,9 @@ bool Runtime::Reboot()
     if (!IsOwner() || s_CallbackDepth || m_InNumericEval || m_EntryModule.empty() || m_State == RuntimeState::Booting ||
         (m_Phase != FramePhase::Idle && m_State != RuntimeState::DebugPaused))
         return false;
+    auto* const trace = m_Config.Trace;
     Shutdown();
+    m_Config.Trace = trace;
     return Boot(m_Config);
 }
 

@@ -399,6 +399,7 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
     const std::uint64_t base = stats.VMBytes - previous;
     if (newSize == 0)
     {
+        if (runtime.m_TraceFrame) runtime.m_TraceFrame->FreedBytes += previous;
         if (config.Alloc)
             config.Alloc(config.UserData, ptr, previous, 0);
         else
@@ -422,6 +423,11 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
         runtime.m_RejectedVmBytes = 0;
         ++stats.AllocationFailures;
         return nullptr;
+    }
+    if (runtime.m_TraceFrame)
+    {
+        if (newSize > previous) runtime.m_TraceFrame->AllocatedBytes += newSize - previous;
+        else runtime.m_TraceFrame->FreedBytes += previous - newSize;
     }
     stats.VMBytes = base + newSize;
     runtime.Account(Resource::VMBytes, stats.VMBytes, 0);
@@ -516,9 +522,58 @@ std::string Runtime::LoadDiagnostic(const ModuleLoadTimings& timings) const
         (t.SlowestModule.empty() ? "<none>" : t.SlowestModule);
 }
 
+void Runtime::FinishTracePart(std::uint64_t RuntimeFrameTrace::* field)
+{
+    const auto now = Clock::now();
+    m_TraceFrame->*field += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now - m_TraceTime).count());
+    m_TraceTime = now;
+}
+
+int Runtime::TraceMarker(lua_State* state)
+{
+    auto& rt = FromVm(state);
+    double index = 0;
+    if (!rt.m_TraceFrame || !ReadUInt(state, 1, 7, index))
+        return 0;
+    const auto slot = static_cast<std::size_t>(index);
+    rt.m_TraceFrame->ScriptMask |= 1u << slot;
+    const auto now = Clock::now();
+    if (lua_toboolean(state, 2))
+        rt.m_ScriptTimes[slot] = now;
+    else
+        rt.m_TraceFrame->Script[slot] += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(now - rt.m_ScriptTimes[slot]).count());
+    return 0;
+}
+
 void Runtime::Interrupt(lua_State* state, int gc)
 {
     auto& runtime = FromVm(state);
+    if (auto* frame = runtime.m_TraceFrame)
+    {
+        ++frame->Interrupts;
+        if (gc < 0)
+            ++frame->Safepoints;
+        else
+        {
+            // Luau 0.750 pairs GC_INTERRUPT(0) with GC_INTERRUPT(lastgcstate).
+            const auto now = Clock::now();
+            if (!runtime.m_InsideGC)
+                runtime.m_TraceGC = now;
+            else if (gc < 5)
+            {
+                const auto ns = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(now - runtime.m_TraceGC).count());
+                const auto phase = static_cast<std::size_t>(gc);
+                (runtime.m_ExplicitGC ? frame->GCPhase : frame->AssistPhase)[phase] += ns;
+                ++frame->GCSteps;
+                if (!runtime.m_ExplicitGC) ++frame->Assists;
+                if (lua_gc(state, LUA_GCISPAUSED, 0)) ++frame->Cycles;
+            }
+            runtime.m_InsideGC = !runtime.m_InsideGC;
+        }
+    }
     if (gc >= 0)
         return;
     if (runtime.m_InNumericEval && state == runtime.m_FormulaThread)
@@ -555,6 +610,7 @@ void Runtime::Interrupt(lua_State* state, int gc)
     if (!timer.BudgetMs || timer.Paused)
         return;
 
+    if (runtime.m_TraceFrame) ++runtime.m_TraceFrame->ClockReads;
     const auto now = Clock::now();
     if (now >= timer.Deadline || timer.TimedOutThread == state)
     {
@@ -683,7 +739,7 @@ void Runtime::SetupVm(lua_State* state, void* context)
         if (runtime.m_Config.MaxDeterministicInstructions != 0)
             lua_callbacks(state)->interrupt = Interrupt;
     }
-    else if (runtime.m_Config.WatchdogMs > 0 || runtime.m_Config.EnableNumericEval || runtime.m_Policy.Limits.MaxExecutionSafepoints)
+    else if (runtime.m_Config.Trace || runtime.m_Config.WatchdogMs > 0 || runtime.m_Config.EnableNumericEval || runtime.m_Policy.Limits.MaxExecutionSafepoints)
     {
         auto* callbacks = lua_callbacks(state);
         callbacks->interrupt = Interrupt;
@@ -1735,6 +1791,11 @@ void Runtime::InstallBindings(lua_State* state, Runtime& runtime)
     install(BuiltinFnGroup::Global);
     lua_newtable(state);
     install(BuiltinFnGroup::Native);
+    if (runtime.m_Config.Trace && !runtime.m_Config.DeterministicExecution)
+    {
+        lua_pushcfunction(state, TraceMarker, "traceMarker");
+        lua_setfield(state, -2, "traceMarker");
+    }
     lua_setreadonly(state, -1, true);
     lua_setfield(state, -2, "native");
 
@@ -1959,8 +2020,10 @@ StepResult Runtime::ResumeFrame(int argumentCount)
         m_Stats.LastStepWatchdogMs = m_Watchdog.BudgetMs;
         m_FirstStepPending = false;
     }
+    if (m_TraceFrame) m_TraceTime = Clock::now();
     const int resumeStatus = m_DebuggerAttached || m_PausedThreads.Count != 0
         ? ResumeDebugThreads(argumentCount) : lua_resume(thread, nullptr, argumentCount);
+    if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Resume);
     if (m_ExecutionExceeded || m_DeterministicBudgetExceeded)
         Fault(m_ExecutionExceeded ? "Execution safepoint budget exceeded" : "LuauFlow deterministic instruction budget exceeded",
             FaultKind::ResourceLimit, Resource::Safepoints);
@@ -2002,6 +2065,7 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     const auto bytes = static_cast<std::uint32_t>(validYield ? yieldedBytes : 0);
     const auto count = static_cast<std::uint32_t>(validYield ? yieldedCount : 0);
     const auto status = m_Outbound->Validate(bytes, count, m_Schema);
+    if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Validate);
     if (status != BufferStatus::Ok ||
         ReadUnaligned<FrameHeader>(m_Outbound->View().Data).FrameIndex != m_FrameIndex)
     {
@@ -2015,6 +2079,7 @@ StepResult Runtime::ResumeFrame(int argumentCount)
         return DiscardFrame();
     }
     BuildTickets(count);
+    if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Tickets);
     if (m_State == RuntimeState::Running)
         AdvanceDeterministicSim();
     if (m_State != RuntimeState::Running)
@@ -2091,7 +2156,17 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     m_RejectedVmBytes = 0;
     s_ActiveStep = this;
     m_Phase = FramePhase::Preparing;
+    if (auto* ring = m_Config.Trace; ring && ring->Frames && ring->Capacity && !m_Config.DeterministicExecution)
+    {
+        m_TraceFrame = &ring->Frames[ring->Written++ % ring->Capacity];
+        *m_TraceFrame = {};
+        m_TraceFrame->Frame = frameIndex;
+        m_TraceFrame->RuntimeId = m_RuntimeId;
+        m_InsideGC = false;
+        m_TraceTime = Clock::now();
+    }
     auto status = DrainStaging();
+    if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Staging);
     if (m_State == RuntimeState::Faulted)
         return DiscardFrame();
     if (status != BufferStatus::Ok && m_Config.DeterministicExecution)
@@ -2107,6 +2182,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     // failed Luau front-buffer allocation belongs to this step.
     m_FrameIndex = frameIndex;
     status = m_Inbound->FlushToFront(frameIndex);
+    if (m_TraceFrame) FinishTracePart(&RuntimeFrameTrace::Seal);
     if (status != BufferStatus::Ok)
     {
         if (m_State != RuntimeState::Faulted)
@@ -2137,13 +2213,17 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
 bool Runtime::RunGC(int command, int budget)
 {
     const auto start = Clock::now();
+    m_ExplicitGC = true;
     int arguments[] = {command, budget};
     const auto status = ProtectedCall(m_Lua, [](lua_State* state, void* context) {
         const auto* options = static_cast<const int*>(context);
         lua_gc(state, options[0], options[1]);
     }, arguments);
-    m_Stats.GCNanoseconds += static_cast<std::uint64_t>(
+    const auto elapsed = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+    m_ExplicitGC = false;
+    m_Stats.GCNanoseconds += elapsed;
+    if (m_TraceFrame) m_TraceFrame->ExplicitGC += elapsed;
     if (status != LUA_OK)
         Fault("Luau GC operation failed");
     return status == LUA_OK;
@@ -2176,6 +2256,11 @@ void Runtime::EndStep()
     {
         const auto maxBudget = static_cast<std::uint32_t>((std::numeric_limits<int>::max)() / 1024);
         RunGC(LUA_GCSTEP, static_cast<int>(m_Config.GCStepBudgetKB > maxBudget ? maxBudget : m_Config.GCStepBudgetKB));
+    }
+    if (m_TraceFrame && m_Lua)
+    {
+        m_TraceFrame->HeapBytes = lua_totalbytes(m_Lua, -1);
+        m_TraceFrame->VMBytes = m_Stats.VMBytes;
     }
     m_Phase = FramePhase::Idle;
     ReleaseStep();
