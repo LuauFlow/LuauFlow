@@ -57,6 +57,7 @@ private:
         std::uint64_t Hash;
         bool bDeterministic;
         std::vector<std::string> Imports;
+        std::vector<MapField> Fields;
         std::vector<std::string> Layouts; // backing storage for registered MessageMeta views
     };
 

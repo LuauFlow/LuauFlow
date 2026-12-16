@@ -298,6 +298,7 @@ if(BUILD_TESTING)
         tests/test_protocol.cpp
         tests/test_debugger.cpp
         tests/test_hot_reload.cpp
+        tests/test_mapping.cpp
     )
     target_link_libraries(LuauFlowCoreAcceptanceTest PRIVATE LuauFlowCore)
     if(NOT BUILD_SHARED_LIBS)
@@ -326,6 +327,10 @@ if(BUILD_TESTING)
         Core.OomProtectedBoundary
         Core.NativeFramePreflight
         Core.EventConsumerSelection
+        Core.MessageMapDefinition
+        Core.MessageMapReference
+        Core.MessageMapReload
+        Core.MessageMapInvalidSchema
         Core.BufferRoundtrip10K
         Core.BufferBatchView10K
         Core.BufferBatchForward10K

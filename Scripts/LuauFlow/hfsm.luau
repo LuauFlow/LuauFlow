@@ -10,11 +10,12 @@ local Pool = require("@luauflow/pool")
 local Snapshot = require("@luauflow/payload_snapshot")
 local Scheduler = require("@luauflow/scheduler")
 
-local HFSM = {}
+local Mapping = require("@luauflow/mapping")
+local HFSM = { map = Mapping.map, addI32 = Mapping.addI32, subI32 = Mapping.subI32 }
 type Context = Entity.EntityContext
 export type Machine = Entity.Machine
 export type StateNode = Entity.StateNode
-export type Handlers = { [string]: string | Entity.EventHandler }
+export type Handlers = { [string]: string | Entity.EventHandler | Mapping.Spec }
 export type Batch = Entity.Batch
 export type BatchHandlers = { [string]: Entity.BatchHandler }
 export type State = {
@@ -65,7 +66,7 @@ local function compileStates(
     parent: StateNode?,
     paths: { [string]: StateNode },
     visiting: { [State]: boolean },
-    transitionTargets: { string }
+    transitionTargets: { string }, mappings: { Entity.MapBinding }
 )
     local names = Ordered.keys(states, stateNames)
     if stateNames then
@@ -90,7 +91,10 @@ local function compileStates(
                 indexed[event] = handler
                 -- Overriding a row handler must also shadow any inherited batch.
                 local batch = if state.onBatch then state.onBatch[event] else nil
-                if batch then assert(type(batch) == "function", "Invalid batch handler") end
+                if batch then assert(type(batch) == "function" and type(handler) ~= "table", "Invalid batch handler or mapping conflict") end
+                if type(handler) == "table" then
+                    table.insert(mappings, table.freeze({ event = event, spec = handler }))
+                end
                 events[event] = table.freeze({
                     handler = handler, batch = if type(handler) == "function" then batch else nil,
                 })
@@ -108,7 +112,7 @@ local function compileStates(
         }
         paths[path] = node
         if state.children then
-            compileStates(state.children, state.childNames, node, paths, visiting, transitionTargets)
+            compileStates(state.children, state.childNames, node, paths, visiting, transitionTargets, mappings)
             local initial = state.initial
             assert(initial and state.children[initial], "Composite state requires an initial child: " .. path)
             node.initial = paths[path .. "." .. initial]
@@ -137,7 +141,8 @@ function HFSM.define(definition: Definition): Machine
     end
     local paths: { [string]: StateNode } = {}
     local transitionTargets: { string } = {}
-    compileStates(definition.states, definition.stateNames, nil, paths, {}, transitionTargets)
+    local mappings: { Entity.MapBinding } = {}
+    compileStates(definition.states, definition.stateNames, nil, paths, {}, transitionTargets, mappings)
     local initial = paths[definition.initial]
     assert(initial and initial.parent == nil, "Invalid initial root state")
     for _, target in ipairs(transitionTargets) do
@@ -145,14 +150,31 @@ function HFSM.define(definition: Definition): Machine
     end
     return table.freeze({
         name = definition.name, initial = initial, states = table.freeze(paths),
+        mappings = if #mappings > 0 then table.freeze(mappings) else nil,
         blackboard = blackboard, blackboardFields = blackboardFields, onDespawn = definition.onDespawn,
     })
+end
+
+type Prepare = ({ Entity.MapBinding }) -> ()
+type Execute = (Mapping.Spec, number, Entity.Payload) -> ()
+local prepareMaps: Prepare? = nil
+local executeMap: Execute? = nil
+local pending: { { Entity.MapBinding } } = {}
+
+function HFSM.configureMappings(prepare: Prepare, execute: Execute)
+    assert(not prepareMaps or prepareMaps == prepare, "Mapping driver already installed")
+    prepareMaps, executeMap = prepare, execute
+    for _, list in ipairs(pending) do prepare(list) end
+    table.clear(pending)
 end
 
 function HFSM.register(script: number, machine: Machine)
     local owner, candidate = Host.moduleScope()
     local target = if candidate then assert(reload, "No reload transaction").registrations else machines
     assert(script ~= 0 and target[script] == nil, "Invalid or duplicate script registration")
+    if not candidate and machine.mappings then
+        if prepareMaps then prepareMaps(machine.mappings) else table.insert(pending, machine.mappings) end
+    end
     target[script] = { machine = machine, owner = owner }
 end
 
@@ -344,7 +366,7 @@ function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, even
     local active = ctx.active
     local node = active[#active]
     if not node then return end
-    local handler: (string | Entity.EventHandler)? = nil
+    local handler: (string | Entity.EventHandler | Mapping.Spec)? = nil
     if node.events then
         local plan = node.events[name]
         handler = if plan then plan.handler else nil
@@ -359,8 +381,13 @@ function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, even
         end
     end
     if not handler then return end
+    if type(handler) == "table" and wireMeta and handler.input ~= wireMeta.MessageId then return end
     if handlerSlot and wireMeta and type(handler) ~= "string" then
         payload = Snapshot.wire(handlerSlot, wireMeta, payload)
+    end
+    if type(handler) == "table" then
+        assert(executeMap, "Mapping registry unavailable")(handler, ctx.id, payload)
+        return
     end
     local target = if type(handler) == "string" then handler else handler(ctx, payload)
     if target then HFSM.transition(ctx, target, eventId) end
@@ -477,6 +504,10 @@ function HFSM.prepareReload(reloaded: { [string]: boolean }, replacements: { [Ma
         if replacement and replacement ~= ctx.machine and not ctx._faulted then
             table.insert(migrations, { ctx = ctx, machine = replacement })
         end
+    end
+    for _, script in ipairs(Ordered.keys(nextMachines)) do
+        local bindings = nextMachines[script].machine.mappings
+        if bindings then assert(prepareMaps)(bindings) end
     end
     candidate.prepared, candidate.migrations = nextMachines, migrations
     return #migrations

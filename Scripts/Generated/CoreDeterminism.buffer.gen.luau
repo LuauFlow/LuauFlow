@@ -208,4 +208,7 @@ function M.write_StopMoveFixed(w: Wire.Writer, target: number): boolean
     return true
 end
 
+M.MapFunctions = table.freeze({
+    [M.Id.DamagedFixed] = M.read_DamagedFixed,
+} :: { [number]: any })
 return table.freeze(M)

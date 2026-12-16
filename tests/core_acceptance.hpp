@@ -180,6 +180,10 @@ inline void ExpectInbound(World& world, std::initializer_list<std::uint16_t> ids
     reader.ExpectEnd();
 }
 
+void MessageMapDefinition();
+void MessageMapReference();
+void MessageMapReload();
+void MessageMapInvalidSchema();
 void BufferBatchView10K();
 void BufferBatchForward10K();
 void MixedBatchDispatch();

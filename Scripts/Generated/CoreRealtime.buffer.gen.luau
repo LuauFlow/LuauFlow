@@ -240,4 +240,8 @@ function M.write_StopMove(w: Wire.Writer, target: number): boolean
     return true
 end
 
+M.MapFunctions = table.freeze({
+    [M.Id.Damaged] = M.read_Damaged,
+    [M.Id.MovementEvent] = M.read_MovementEvent,
+} :: { [number]: any })
 return table.freeze(M)

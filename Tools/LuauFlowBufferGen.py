@@ -61,7 +61,7 @@ FIELD_RESERVED = {"Id", "MessageId", "WireSize", "Dir", "Size", "Target",
 MESSAGE_RESERVED = FIELD_RESERVED
 MODULE_RESERVED = {"Id", "SchemaHash", "RegisterSchema", "Messages", "Imports",
                    "FlagExtensions", "Deterministic", "ExtendFlags", "Module",
-                   "SchemaHashLo", "SchemaHashHi", "Meta", "ExtendsFlags", "MessageNames"}
+                   "SchemaHashLo", "SchemaHashHi", "Meta", "ExtendsFlags", "MessageNames", "MapFunctions"}
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 PASCAL = re.compile(r"[A-Z][A-Za-z0-9]*")
 INTEGER = re.compile(r"[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)")
@@ -958,6 +958,8 @@ def protocol_symbols(protocol, target):
                             if member.element.count is not None)
             if target == "cpp":
                 yield f"Validate{msg.name}Payload"
+        if target == "cpp" and mappable(protocol, msg):
+            yield f"{msg.name}MapFields"
         if target == "cpp" and msg.visits_handles:
             yield f"Visit{msg.name}Handles"
 
@@ -1371,6 +1373,16 @@ def batch_layout(message):
     return "v1/" + ",".join(map(field_layout, message.fields))
 
 
+def mappable(protocol, message):
+    if protocol.name == "Core" and message.name in {
+            "EntitySpawned", "EntityDespawned", "HostMigrated", "ActionDone", "CancelAction",
+            "RequestDespawn", "DebugLog", "DebugStateChanged"}:
+        return False
+    return (bool(batch_layout(message)) and
+            all(field.definition is None and field.count is None and
+                field.primitive not in {"vec3", "fvec3", "none"} for field in message.fields))
+
+
 def render_cpp(protocol, modules):
     lines = [
         f"// {COPYRIGHT}",
@@ -1429,6 +1441,13 @@ def render_cpp(protocol, modules):
         if msg.extended:
             lines.extend(cpp_extended(msg))
 
+    for msg in protocol.messages:
+        if mappable(protocol, msg):
+            lines.append(f"inline constexpr std::array<lf::MapField, {len(msg.fields)}> {msg.name}MapFields{{{{")
+            for field in msg.fields:
+                lines.append(f'    {{"{field.name}", "{field.primitive}", {field.offset}, {field.size}, '
+                             f'{str(field.required).lower()}}},')
+            lines.append("}};")
     imports = ", ".join(f'"{name}"' for name in protocol.imports)
     lines += ["", f"inline constexpr std::array<std::string_view, {len(protocol.imports)}> Imports{{{imports}}};",
               f"inline constexpr std::array<lf::MessageMeta, {len(protocol.messages)}> Messages{{{{"]
@@ -1441,6 +1460,8 @@ def render_cpp(protocol, modules):
         required = str(msg.has_required_handles).lower()
         layout = batch_layout(msg)
         suffix = f', "{layout}"' if layout else ""
+        if mappable(protocol, msg):
+            suffix += f", {msg.name}MapFields"
         lines.append(f"    {{{name}::MessageId, {name}::Dir, {msg.prefix_size}, {msg.min_size}, {msg.max_size}, "
                      f"{async_literal}, {msg.token_offset}, lf::DispatchMode::{dispatch}, {validator}, {visitor}, {required}{suffix}}},")
     lines += ["}};"]
@@ -1725,6 +1746,13 @@ def render_luau(protocol):
                   "})", ""]
     for msg in protocol.messages:
         lines.extend(render_luau_message(msg))
+    # Keep the original function identities. Custom wrappers retain row semantics.
+    lines.append("M.MapFunctions = table.freeze({")
+    for msg in protocol.messages:
+        if mappable(protocol, msg):
+            fn = "read" if msg.direction == "in" else "write"
+            lines.append(f"    [M.Id.{msg.name}] = M.{fn}_{msg.name},")
+    lines.append("} :: { [number]: any })")
     return "\n".join(lines + ["return table.freeze(M)", ""])
 
 

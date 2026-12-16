@@ -6,6 +6,7 @@ local Entity = require("@luauflow/entity")
 local HFSM = require("@luauflow/hfsm")
 local Host = require("@luauflow/host")
 local LF = require("@luauflow/core")
+local Mapping = require("@luauflow/mapping")
 local Scheduler = require("@luauflow/scheduler")
 local Schema = require("@luauflow/schema")
 local Shape = require("@luauflow/wire_shape")
@@ -29,7 +30,11 @@ type Reader = {
 type Readers = { [number]: Reader }
 type TerminalFallback = { modulePath: string, writer: Entity.TerminalWriter, result: any }
 type TerminalFallbacks = { ids: { number }, byId: { [number]: TerminalFallback } }
+type MappingRegistry = { catalog: Mapping.Catalog, plans: { [Mapping.Spec]: Mapping.Plan } }
+local maps: MappingRegistry = { catalog = {}, plans = {} }
+
 type Reload = {
+    maps: MappingRegistry?,
     candidateFallbacks: TerminalFallbacks,
     preparedFallbacks: TerminalFallbacks?,
     preparedReaders: Readers?,
@@ -64,7 +69,24 @@ local function readerFor(protocol: Schema.Protocol, name: string): Read
     return read
 end
 
+local function prepareMaps(list: { Entity.MapBinding })
+    local target = if reload then assert(reload.maps) else maps
+    local compiled: { Mapping.Plan } = {}
+    for i, item in ipairs(list) do
+        compiled[i] = Mapping.compile(item.spec, item.event, target.catalog)
+    end
+    for i, item in ipairs(list) do
+        target.plans[item.spec] = compiled[i]
+    end
+end
+
+local function reference(spec: Mapping.Spec, entity: number, payload: Payload)
+    maps.plans[spec].run(entity, payload)
+end
+
 function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
+    maps = { catalog = Mapping.catalog(registry, nil), plans = {} }
+    HFSM.configureMappings(prepareMaps, reference)
     resolveHandle = resolve
     table.clear(readers)
     for _, message in ipairs(registry.inbound) do
@@ -77,11 +99,12 @@ function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
                 break
             end
         end
+        local descriptor = maps.catalog[message.id]
         readers[message.id] = { name = name, nameId = nameId, meta = meta,
             read = readerFor(registry.modules[message.moduleName], name), payload = {},
             event = message.id ~= Core.Id.EntitySpawned and message.id ~= Core.Id.EntityDespawned
                 and message.id ~= Core.Id.HostMigrated and message.id ~= Core.Id.ActionDone,
-            generated = not Wire.deterministic and rawequal(registry.modules[message.moduleName], Core),
+            generated = not Wire.deterministic and descriptor ~= nil and rawequal(descriptor.fn, descriptor.original),
             fieldCount = #meta.Fields,
             handlerSlot = if nested then { values = {} } else nil }
     end
@@ -120,6 +143,7 @@ function Inbound.prepareReload(reloaded: { [string]: boolean }, registry: Schema
         addTerminalFallback(nextFallbacks, messageId, candidate.byId[messageId])
     end
     transaction.preparedFallbacks = nextFallbacks
+    transaction.maps = { catalog = if registry then Mapping.catalog(registry, protocols) else maps.catalog, plans = {} }
     if registry and protocols then
         transaction.preparedReaders = prepareReaders(registry, protocols)
     end
@@ -130,6 +154,7 @@ function Inbound.commitReload()
     -- Existing entity slots retain their captured writers until their queued terminal flushes.
     terminalFallbacks = assert(transaction.preparedFallbacks)
     readers = transaction.preparedReaders or readers
+    maps = assert(transaction.maps)
     reload = nil
 end
 

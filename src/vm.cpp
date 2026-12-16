@@ -1323,7 +1323,7 @@ bool OwnsLiveFrameworkState(std::string_view path)
     constexpr std::string_view modules[] = {
         "@luauflow/boot", "@luauflow/step", "@luauflow/core", "@luauflow/entity", "@luauflow/hfsm",
         "@luauflow/actions", "@luauflow/scheduler", "@luauflow/clock", "@luauflow/debug", "@luauflow/host", "@luauflow/inbound",
-        "@luauflow/presentation", "@luauflow/payload_snapshot", "@luauflow/schema", "@luauflow/timer", "@luauflow/wire"
+        "@luauflow/presentation", "@luauflow/payload_snapshot", "@luauflow/mapping", "@luauflow/schema", "@luauflow/timer", "@luauflow/wire"
     };
     return std::ranges::find(modules, path) != std::end(modules);
 }

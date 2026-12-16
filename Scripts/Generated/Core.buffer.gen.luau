@@ -461,4 +461,9 @@ function M.write_DebugLog(w: Wire.Writer, target: number, level: number, text: n
     return true
 end
 
+M.MapFunctions = table.freeze({
+    [M.Id.Perceived] = M.read_Perceived,
+    [M.Id.Signal] = M.read_Signal,
+    [M.Id.EmitSignal] = M.write_EmitSignal,
+} :: { [number]: any })
 return table.freeze(M)

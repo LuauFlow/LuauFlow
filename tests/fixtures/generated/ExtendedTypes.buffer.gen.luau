@@ -230,4 +230,6 @@ function M.write_StructArrayIntent(w: Wire.Writer, target: number, payload: Stru
     return Shape.write(M.Meta[M.Id.StructArrayIntent], w, target, payload)
 end
 
+M.MapFunctions = table.freeze({
+} :: { [number]: any })
 return table.freeze(M)

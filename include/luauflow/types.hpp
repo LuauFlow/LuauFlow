@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <string_view>
 #include <type_traits>
 
@@ -92,6 +93,16 @@ inline bool WireZero(const std::uint8_t* bytes, std::size_t size) noexcept
     return true;
 }
 
+// Registration takes an owned copy. Offsets are generated from the same
+// fixed-width layout as ValidatePayload, never supplied by a script.
+struct MapField
+{
+    std::string_view Name;
+    std::string_view Kind;
+    std::uint16_t Offset, Width;
+    bool Required;
+};
+
 struct MessageMeta
 {
     std::uint16_t MessageId;
@@ -107,6 +118,7 @@ struct MessageMeta
     bool HasRequiredHandles = false;
     // Exact generated fixed-layout descriptor. Empty means row dispatch only.
     std::string_view BatchLayout{};
+    std::span<const MapField> MapFields{}; // empty for unsupported or control messages
 
     bool AcceptsPayload(const std::uint8_t* payload, std::size_t size) const noexcept
     {

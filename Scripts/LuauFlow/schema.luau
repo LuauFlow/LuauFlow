@@ -22,6 +22,7 @@ export type Protocol = {
 export type Registry = {
     modules: { [string]: Protocol },
     meta: { [number]: MessageMeta },
+    messages: { { id: number, name: string, moduleName: string } },
     inbound: { { id: number, name: string, moduleName: string } },
     lo: number,
     hi: number,
@@ -114,7 +115,7 @@ function Schema.build(protocols: { Protocol }): Registry
     local modules: { [string]: Protocol } = {}
     local names: { string } = {}
     local meta: { [number]: MessageMeta } = {}
-    local inbound = {}
+    local inbound, messages = {}, {}
     for _, protocol in ipairs(protocols) do
         local name = protocol.Module
         assert(not modules[name], "Duplicate protocol module")
@@ -125,8 +126,10 @@ function Schema.build(protocols: { Protocol }): Registry
             local entry = protocol.Meta[id]
             assert(entry and id == entry.MessageId and not meta[id], "Missing or conflicting message metadata")
             meta[id] = entry
+            local info = { id = id, name = message, moduleName = name }
+            table.insert(messages, info)
             if entry.Dir == "in" then
-                table.insert(inbound, { id = id, name = message, moduleName = name })
+                table.insert(inbound, info)
             end
         end
     end
@@ -145,7 +148,7 @@ function Schema.build(protocols: { Protocol }): Registry
             lo = product % U32
         end
     end
-    return { modules = modules, meta = meta, inbound = inbound, lo = lo, hi = hi }
+    return { modules = modules, meta = meta, messages = messages, inbound = inbound, lo = lo, hi = hi }
 end
 
 function Schema.assertFrame(inbound: buffer, expectedFrame: number?): (number, number)

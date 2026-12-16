@@ -195,15 +195,30 @@ inline bool VisitInvalidVisitorOutHandles(const std::uint8_t* payload, std::uint
     return true;
 }
 
+inline constexpr std::array<lf::MapField, 3> ReorderedOutMapFields{{
+    {"Entity", "handle", 0, 8, false},
+    {"Amount", "fixed", 8, 8, false},
+    {"Key", "u16", 16, 2, false},
+}};
+inline constexpr std::array<lf::MapField, 3> RequiredOutMapFields{{
+    {"Name", "name", 0, 4, false},
+    {"Param", "i32", 4, 4, false},
+    {"Other", "handle", 8, 8, true},
+}};
+inline constexpr std::array<lf::MapField, 3> InvalidVisitorOutMapFields{{
+    {"Name", "name", 0, 4, false},
+    {"Param", "i32", 4, 4, false},
+    {"Other", "handle", 8, 8, false},
+}};
 
 inline constexpr std::array<std::string_view, 1> Imports{"Core"};
 inline constexpr std::array<lf::MessageMeta, 6> Messages{{
     {RecordIn::MessageId, RecordIn::Dir, 18, 18, 18, false, 0, lf::DispatchMode::None, ValidateRecordInPayload, nullptr, false, "v1/0:{0:u16:2,2:{0:fixed:8,8:handle:8}:16}:18"},
     {RecordOut::MessageId, RecordOut::Dir, 18, 18, 18, false, 0, lf::DispatchMode::Range, ValidateRecordOutPayload, VisitRecordOutHandles, false, "v1/0:{0:u16:2,2:{0:fixed:8,8:handle:8}:16}:18"},
-    {ReorderedOut::MessageId, ReorderedOut::Dir, 18, 18, 18, false, 0, lf::DispatchMode::Range, ValidateReorderedOutPayload, VisitReorderedOutHandles, false, "v1/0:handle:8,8:fixed:8,16:u16:2"},
-    {RequiredOut::MessageId, RequiredOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, ValidateRequiredOutPayload, VisitRequiredOutHandles, true, "v1/0:name:4,4:i32:4,8:handle!:8"},
+    {ReorderedOut::MessageId, ReorderedOut::Dir, 18, 18, 18, false, 0, lf::DispatchMode::Range, ValidateReorderedOutPayload, VisitReorderedOutHandles, false, "v1/0:handle:8,8:fixed:8,16:u16:2", ReorderedOutMapFields},
+    {RequiredOut::MessageId, RequiredOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, ValidateRequiredOutPayload, VisitRequiredOutHandles, true, "v1/0:name:4,4:i32:4,8:handle!:8", RequiredOutMapFields},
     {AsyncOut::MessageId, AsyncOut::Dir, 16, 16, 16, true, 0, lf::DispatchMode::HostExecutor, nullptr, VisitAsyncOutHandles, false},
-    {InvalidVisitorOut::MessageId, InvalidVisitorOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, nullptr, VisitInvalidVisitorOutHandles, false, "v1/0:name:4,4:i32:4,8:handle:8"},
+    {InvalidVisitorOut::MessageId, InvalidVisitorOut::Dir, 16, 16, 16, false, 0, lf::DispatchMode::Range, nullptr, VisitInvalidVisitorOutHandles, false, "v1/0:name:4,4:i32:4,8:handle:8", InvalidVisitorOutMapFields},
 }};
 inline constexpr std::array<lf::FlagExtension, 0> FlagExtensions{};
 

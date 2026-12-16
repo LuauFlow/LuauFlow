@@ -224,6 +224,21 @@ inline bool ValidateDebugLogPayload(const std::uint8_t* payload, std::uint16_t s
     return true;
 }
 
+inline constexpr std::array<lf::MapField, 3> PerceivedMapFields{{
+    {"Other", "handle", 0, 8, false},
+    {"Sense", "u8", 8, 1, false},
+    {"Gained", "bool", 9, 1, false},
+}};
+inline constexpr std::array<lf::MapField, 3> SignalMapFields{{
+    {"Name", "name", 0, 4, false},
+    {"Param", "i32", 4, 4, false},
+    {"Other", "handle", 8, 8, false},
+}};
+inline constexpr std::array<lf::MapField, 3> EmitSignalMapFields{{
+    {"Name", "name", 0, 4, false},
+    {"Param", "i32", 4, 4, false},
+    {"Other", "handle", 8, 8, false},
+}};
 
 inline constexpr std::array<std::string_view, 0> Imports{};
 inline constexpr std::array<lf::MessageMeta, 11> Messages{{
@@ -231,11 +246,11 @@ inline constexpr std::array<lf::MessageMeta, 11> Messages{{
     {EntityDespawned::MessageId, EntityDespawned::Dir, 1, 1, 1, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:u8:1"},
     {HostMigrated::MessageId, HostMigrated::Dir, 11, 11, 11, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:u8:1,1:u8:1,2:u16:2,4:u16:2,6:u32:4,10:Core.MigrationHandoffPolicy/u8:1"},
     {ActionDone::MessageId, ActionDone::Dir, 7, 7, 7, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:u32:4,4:u16:2,6:Core.ActionResult/u8:1"},
-    {Perceived::MessageId, Perceived::Dir, 10, 10, 10, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:handle:8,8:u8:1,9:bool:1"},
-    {Signal::MessageId, Signal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:i32:4,8:handle:8"},
+    {Perceived::MessageId, Perceived::Dir, 10, 10, 10, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:handle:8,8:u8:1,9:bool:1", PerceivedMapFields},
+    {Signal::MessageId, Signal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::None, nullptr, nullptr, false, "v1/0:name:4,4:i32:4,8:handle:8", SignalMapFields},
     {CancelAction::MessageId, CancelAction::Dir, 4, 4, 4, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false, "v1/0:u32:4"},
     {RequestDespawn::MessageId, RequestDespawn::Dir, 1, 1, 1, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false, "v1/0:u8:1"},
-    {EmitSignal::MessageId, EmitSignal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitEmitSignalHandles, false, "v1/0:name:4,4:i32:4,8:handle:8"},
+    {EmitSignal::MessageId, EmitSignal::Dir, 16, 16, 16, false, 0, lf::DispatchMode::HostExecutor, nullptr, VisitEmitSignalHandles, false, "v1/0:name:4,4:i32:4,8:handle:8", EmitSignalMapFields},
     {DebugStateChanged::MessageId, DebugStateChanged::Dir, 12, 12, 12, false, 0, lf::DispatchMode::HostExecutor, nullptr, nullptr, false, "v1/0:name:4,4:name:4,8:name:4"},
     {DebugLog::MessageId, DebugLog::Dir, 13, 13, 13, false, 0, lf::DispatchMode::HostExecutor, ValidateDebugLogPayload, nullptr, false, "v1/0:u8:1,1:name:4,5:fixed:8"},
 }};

@@ -108,4 +108,6 @@ function M.write_PlayAction(w: Wire.Writer, target: number, token: number, actio
     return true
 end
 
+M.MapFunctions = table.freeze({
+} :: { [number]: any })
 return table.freeze(M)

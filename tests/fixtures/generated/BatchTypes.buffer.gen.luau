@@ -279,4 +279,9 @@ function M.write_InvalidVisitorOut(w: Wire.Writer, target: number, name: number,
     return true
 end
 
+M.MapFunctions = table.freeze({
+    [M.Id.ReorderedOut] = M.write_ReorderedOut,
+    [M.Id.RequiredOut] = M.write_RequiredOut,
+    [M.Id.InvalidVisitorOut] = M.write_InvalidVisitorOut,
+} :: { [number]: any })
 return table.freeze(M)

@@ -800,3 +800,18 @@ def test_generated_directory_name_is_reserved(tmp_path):
     project(tmp_path, PROJECT_SCHEMA.replace("ProjectAction", "MessageNames"))
     with pytest.raises(gen.SchemaError, match="MessageNames"):
         gen.load_protocols([CORE, tmp_path])
+
+
+def test_map_metadata_excludes_control_nested_and_async():
+    modules = gen.load_protocols([CORE, EXTENDED_FIXTURE])
+    core = modules["Core"]
+    assert [msg.name for msg in core.messages if gen.mappable(core, msg)] == ["Perceived", "Signal", "EmitSignal"]
+    batch = modules["BatchTypes"]
+    eligible = {msg.name for msg in batch.messages if gen.mappable(batch, msg)}
+    assert {"RequiredOut", "ReorderedOut"} <= eligible
+    assert not {"RecordIn", "RecordOut", "AsyncOut"} & eligible
+    cpp = gen.render_cpp(core, modules)
+    assert '{"Other", "handle", 8, 8, false}' in cpp
+    script = gen.render_luau(core)
+    assert "[M.Id.Signal] = M.read_Signal" in script
+    assert "[M.Id.EmitSignal] = M.write_EmitSignal" in script

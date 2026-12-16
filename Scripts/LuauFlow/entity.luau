@@ -4,6 +4,8 @@ local Pool = require("@luauflow/pool")
 local Timer = require("@luauflow/timer")
 local Debug = require("@luauflow/debug")
 
+local Mapping = require("@luauflow/mapping")
+
 local Entity = {}
 
 export type Payload = { [string]: any }
@@ -34,7 +36,7 @@ export type Batch = {
 }
 export type BatchHandler = (EntityContext, Batch) -> string?
 export type EventPlan = {
-    handler: string | EventHandler,
+    handler: string | EventHandler | Mapping.Spec,
     batch: BatchHandler?,
 }
 export type StateNode = {
@@ -46,10 +48,12 @@ export type StateNode = {
     enter: ((EntityContext, string?) -> ())?,
     exit: ((EntityContext) -> ())?,
     run: ((EntityContext) -> string?)?,
-    on: { [string]: string | EventHandler }?,
+    on: { [string]: string | EventHandler | Mapping.Spec }?,
     events: { [string]: EventPlan }?,
 }
+export type MapBinding = { event: string, spec: Mapping.Spec }
 export type Machine = {
+    mappings: { MapBinding }?,
     name: string,
     blackboard: Payload | ((EntityContext) -> Payload)?,
     blackboardFields: { string }?,
