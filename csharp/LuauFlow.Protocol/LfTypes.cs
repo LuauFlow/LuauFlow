@@ -108,6 +108,13 @@ namespace LuauFlow.Protocol
 
     public delegate bool LfPayloadValidator(ReadOnlySpan<byte> payload);
 
+    /// <summary>Visits one raw handle at a payload-relative byte offset. Return false to stop.</summary>
+    public delegate bool LfHandleVisitor(ushort offset, LfHandle handle, bool required, ref ulong state);
+
+    /// <summary>Validates the complete payload before visiting handles in wire order.
+    /// Keep the backing storage unchanged during traversal. The caller owns the state.</summary>
+    public delegate bool LfHandleTraversal(ReadOnlySpan<byte> payload, LfHandleVisitor visitor, ref ulong state);
+
     public enum LfDispatchMode : byte { None, HostExecutor, Range }
 
     public readonly struct LfMessageMeta
@@ -121,10 +128,17 @@ namespace LuauFlow.Protocol
         public readonly ushort TokenOffset;
         public readonly LfDispatchMode Dispatch;
         public readonly LfPayloadValidator? ValidatePayload;
+        public readonly LfHandleTraversal? VisitHandles;
 
         public LfMessageMeta(ushort messageId, LfBufferDir direction, ushort prefixSize, ushort minWireSize,
             ushort maxWireSize, bool hasAsyncToken, ushort tokenOffset, LfDispatchMode dispatch,
             LfPayloadValidator? validatePayload)
+            : this(messageId, direction, prefixSize, minWireSize, maxWireSize, hasAsyncToken, tokenOffset, dispatch,
+                validatePayload, null) { }
+
+        public LfMessageMeta(ushort messageId, LfBufferDir direction, ushort prefixSize, ushort minWireSize,
+            ushort maxWireSize, bool hasAsyncToken, ushort tokenOffset, LfDispatchMode dispatch,
+            LfPayloadValidator? validatePayload, LfHandleTraversal? visitHandles)
         {
             MessageId = messageId;
             Direction = direction;
@@ -135,6 +149,7 @@ namespace LuauFlow.Protocol
             TokenOffset = tokenOffset;
             Dispatch = dispatch;
             ValidatePayload = validatePayload;
+            VisitHandles = visitHandles;
         }
     }
 

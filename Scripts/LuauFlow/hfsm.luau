@@ -273,12 +273,15 @@ function HFSM.transition(ctx: Context, path: string, eventId: number?)
 end
 
 function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, eventId: number?,
-    fields: { string }?, wireMeta: any?, captured: Entity.PayloadCopy?)
+    fields: { string }?, wireMeta: any?, captured: Entity.PayloadCopy?, handlerSlot: Entity.WireSlot?)
     Scheduler.event(ctx, name, payload, eventId, fields, wireMeta, captured)
     for i = #ctx.active, 1, -1 do
         local handlers = ctx.active[i].on
         local handler = if handlers then handlers[name] else nil
         if handler then
+            if handlerSlot and wireMeta and type(handler) ~= "string" then
+                payload = Snapshot.wire(handlerSlot, wireMeta, payload)
+            end
             local target = if type(handler) == "string" then handler else handler(ctx, payload)
             if target then
                 HFSM.transition(ctx, target, eventId)

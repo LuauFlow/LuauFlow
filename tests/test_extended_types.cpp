@@ -182,6 +182,8 @@ void CheckLazyWaitAllocation()
     };
     const auto beforeEmpty = world.Vm.GetStats().AllocatedBytes;
     deliver(empty, 0);
+    std::printf("Lazy wire wait storage: %llu bytes for %zu empty payloads\n",
+        static_cast<unsigned long long>(world.Vm.GetStats().AllocatedBytes - beforeEmpty), targets.size());
     REQUIRE(world.Vm.GetStats().AllocatedBytes - beforeEmpty < 32 * 1024);
     deliver(full, 2);
     deliver(empty, 0);

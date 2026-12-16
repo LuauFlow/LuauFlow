@@ -21,14 +21,30 @@ namespace LuauFlow.Protocol.CoreRealtime
 
         private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_Damaged, global::LuauFlow.Protocol.LfBufferDir.Inbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_Damaged, global::LuauFlow.Protocol.LfBufferDir.Inbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null, VisitDamagedHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_InputCommand, global::LuauFlow.Protocol.LfBufferDir.Inbound, 17, 17, 17, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_MovementEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 5, 5, 5, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveTo, global::LuauFlow.Protocol.LfBufferDir.Outbound, 21, 21, 21, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveToEntity, global::LuauFlow.Protocol.LfBufferDir.Outbound, 17, 17, 17, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.CoreRealtime.MoveToEntity.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_MoveToEntity, global::LuauFlow.Protocol.LfBufferDir.Outbound, 17, 17, 17, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.CoreRealtime.MoveToEntity.ValidatePayload, VisitMoveToEntityHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_StopMove, global::LuauFlow.Protocol.LfBufferDir.Outbound, 0, 0, 0, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
         };
         public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
+
+        public static bool VisitDamagedHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || payload.Length != 16) return false;
+            if (!visitor((ushort)(0), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(0, 8)), false, ref state)) return false;
+            return true;
+        }
+
+        public static bool VisitMoveToEntityHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.CoreRealtime.MoveToEntity.ValidatePayload(payload)) return false;
+            if (!visitor((ushort)(4), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(4, 8)), true, ref state)) return false;
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]

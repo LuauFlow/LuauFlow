@@ -2103,6 +2103,9 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     }
     if (status != BufferStatus::Ok)
         RecordBufferFailure(status, "Deferred staged input until the next frame", false);
+    // Staging may return Busy without consuming the frame. From here on, even a
+    // failed Luau front-buffer allocation belongs to this step.
+    m_FrameIndex = frameIndex;
     status = m_Inbound->FlushToFront(frameIndex);
     if (status != BufferStatus::Ok)
     {
@@ -2117,7 +2120,6 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     m_ExecutionExceeded = false;
     Usage(Resource::Queries).Current = 0;
     Usage(Resource::Safepoints).Current = 0;
-    m_FrameIndex = frameIndex;
     m_HasFrame = true;
     m_LogicalTime += dt;
     auto* thread = m_StepThread;

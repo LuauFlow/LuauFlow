@@ -11,6 +11,10 @@ M.SchemaHashLo = 0x831E6410
 M.SchemaHashHi = 0xAE77DAA3
 M.Deterministic = true
 M.Imports = table.freeze({ "Core" })
+M.MessageNames = table.freeze({
+    "SetSyncedState",
+    "PlayAction",
+} :: { string })
 M.Id = table.freeze({
     SetSyncedState = 0x0280,
     PlayAction = 0x0284,

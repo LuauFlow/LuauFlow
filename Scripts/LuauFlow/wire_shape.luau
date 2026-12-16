@@ -204,14 +204,58 @@ function Shape.open(meta: Meta, b: buffer, offset: number, size: number, dst: Pa
     return true
 end
 
-local function copyValue(field: Field, dst: any, src: any): any
+-- Keep reusable references outside borrowed tables. Callbacks can replace,
+-- freeze or install a metatable on any publicly reachable node.
+type Storage = { [any]: any }
+
+local function writable(value: any): any
+    if not value or table.isfrozen(value) or getmetatable(value) ~= nil then return {} end
+    table.clear(value)
+    return value
+end
+
+local function copyValue(field: Field, dst: any, src: any, storage: Storage?, key: any): any
+    local children: Storage? = nil
+    if storage and type(src) == "table" then
+        local slot = storage[key]
+        if not slot then
+            if isTail(field) then
+                dst = prepare(field)
+                slot = { value = dst, containers = { dst._cache, dst.Values, dst.Keys } }
+            elseif field.Branches then
+                dst = prepare(field)
+                slot = { value = dst, cache = dst._cache }
+            else
+                dst = {}
+                slot = { value = dst }
+            end
+            storage[key] = slot
+        else
+            dst = writable(slot.value)
+            slot.value = dst
+            if slot.cache then
+                slot.cache = writable(slot.cache)
+                dst._cache = slot.cache
+            end
+            local parts = slot.containers
+            if parts then
+                parts[1], parts[2] = writable(parts[1]), writable(parts[2])
+                dst._cache, dst.Values, dst.Count = parts[1], parts[2], 0
+                if parts[3] then
+                    parts[3] = writable(parts[3])
+                    dst.Keys = parts[3]
+                end
+            end
+        end
+        children = slot
+    end
     if field.Fields then
         dst = dst or prepare(field)
-        Shape.copy(field.Fields, dst, src)
+        Shape.copy(field.Fields, dst, src, children)
     elseif field.Branches then
         dst = dst or prepare(field)
         local tag = src.Tag
-        local value = copyValue(field.Branches[tag], dst._cache[tag], src.Value)
+        local value = copyValue(field.Branches[tag], dst._cache[tag], src.Value, children, tag)
         dst._cache[tag] = value
         dst.Tag, dst.Value = tag, value
     elseif field.Element then
@@ -219,13 +263,21 @@ local function copyValue(field: Field, dst: any, src: any): any
         if isTail(field) then
             for i = 1, src.Count do
                 if field.Key then dst.Keys[i] = src.Keys[i] end
-                local value = copyValue(field.Element, dst._cache[i], src.Values[i])
+                local value = copyValue(field.Element, dst._cache[i], src.Values[i], children, i)
                 if type(value) == "table" then dst._cache[i] = value end
                 dst.Values[i] = value
             end
+            if children then
+                -- Preserve empty cached element slots without exposing old payloads.
+                for i = src.Count + 1, #children do
+                    local child = children[i]
+                    child.value = writable(child.value)
+                    dst._cache[i] = child.value
+                end
+            end
             clearTail(field, dst, src.Count)
         else
-            for i = 1, field.Count :: number do dst[i] = copyValue(field.Element, dst[i], src[i]) end
+            for i = 1, field.Count :: number do dst[i] = copyValue(field.Element, dst[i], src[i], children, i) end
         end
     elseif field.Kind == "fvec3" then
         dst = dst or prepare(field)
@@ -236,10 +288,11 @@ local function copyValue(field: Field, dst: any, src: any): any
     return dst
 end
 
-function Shape.copy(fields: { Field }, dst: Payload, src: Payload)
-    for _, field in ipairs(fields) do
+function Shape.copy(fields: { Field }, dst: Payload, src: Payload, storage: Storage?)
+    -- Numeric field positions keep cache keys distinct from the slot's private members.
+    for index, field in ipairs(fields) do
         local name = field.Name
-        dst[name] = copyValue(field, dst[name], src[name])
+        dst[name] = copyValue(field, dst[name], src[name], storage, index)
     end
 end
 

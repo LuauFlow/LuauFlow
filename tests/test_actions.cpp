@@ -1131,6 +1131,23 @@ end)
     REQUIRE(fatal.Vm.GetFaultInfo().Limit == Resource::VMBytes && fatal.Vm.GetFaultInfo().FrameIndex == 7);
     REQUIRE(fatal.Vm.GetFaultInfo().Usage > 8 * 1024 * 1024);
 
+    // Sealing can grow the Luau-owned front buffer before the step thread resumes.
+    World sealing;
+    sealing.Config.MaxVMMemoryMB = 8;
+    sealing.Config.MaxBufferBytes = 16 * 1024 * 1024;
+    sealing.SetEntry("");
+    sealing.Boot();
+    const Core::Signal signal{1, 0, {}};
+    for (std::size_t i = 0; i < 300000; ++i)
+        sealing.Send({}, signal);
+    REQUIRE(sealing.Vm.BeginStep(0.01, 7).Status == StepStatus::Faulted);
+    const auto& sealFault = sealing.Vm.GetFaultInfo();
+    REQUIRE(sealFault.Kind == FaultKind::ResourceLimit && sealFault.Limit == Resource::VMBytes);
+    REQUIRE(sealFault.Phase == FaultPhase::Step && sealFault.FrameIndex == 7);
+    REQUIRE(sealFault.Usage > 8 * 1024 * 1024);
+    const auto& memory = sealing.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::VMBytes)];
+    REQUIRE(memory.FirstFrame == 7 && memory.Rejections != 0);
+
     World idle;
     idle.SetEntry("");
     RuntimePolicy inboundLimit;

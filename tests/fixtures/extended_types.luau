@@ -9,8 +9,10 @@ local Schema = require("@luauflow/schema")
 local Step = require("@luauflow/step")
 local Wire = require("@luauflow/wire")
 
-Schema.register(Ext, { "ExtendedEvent", "ExtendedContainers", "LargeEvent",
-    "ExtendedIntent", "FixedArrayIntent", "StructArrayIntent" })
+-- A caller built against the original one-message module still passes its old list.
+Schema.register(Ext, { "ExtendedEvent" })
+local merged = Schema.build({ Core, Ext })
+assert(merged.meta[Ext.Id.ExtendedContainers] == Ext.Meta[Ext.Id.ExtendedContainers])
 local boot = require("@luauflow/boot")
 local observation = LF.name("ExtendedObservation")
 local script = LF.name("ExtendedWait")
@@ -109,6 +111,10 @@ local function runLarge(ctx)
             assert(event.Items.Values[2].Detail.Code == 3)
             assert(not firstItem or event.Items.Values[1] == firstItem)
             firstItem = event.Items.Values[1]
+            table.freeze(firstItem.Detail)
+            table.freeze(event.Items.Values)
+            event.Items._cache = false
+            event.Items.Count = "damaged"
         end
         assert(LF.emitSignal(ctx, observation, expected))
     end
@@ -156,9 +162,20 @@ local function run(ctx)
     end
 end
 
+local function onLarge(ctx, event)
+    assert(event.injected == nil and event.Items.Count == #event.Items.Values)
+    if event.Items.Count > 0 then
+        assert(event.Items.Values[1].Detail.Code == -2)
+        event.injected = true
+        table.freeze(event.Items.Values[1].Detail)
+        event.Items.Values = event
+        event.Items._cache = false
+    end
+end
+
 HFSM.register(script, HFSM.define({
     name = "ExtendedWait", initial = "Live", stateNames = { "Live" },
-    states = { Live = { run = run } },
+    states = { Live = { run = run, on = { LargeEvent = onLarge }, eventNames = { "LargeEvent" } } },
 }))
 
 checkBadFrame()

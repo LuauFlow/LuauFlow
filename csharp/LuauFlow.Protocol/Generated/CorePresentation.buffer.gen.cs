@@ -17,10 +17,18 @@ namespace LuauFlow.Protocol.CorePresentation
 
         private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_SetSyncedState, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_SetSyncedState, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null, VisitSetSyncedStateHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_PlayAction, global::LuauFlow.Protocol.LfBufferDir.Outbound, 10, 10, 10, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
         };
         public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
+
+        public static bool VisitSetSyncedStateHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || payload.Length != 16) return false;
+            if (!visitor((ushort)(8), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(8, 8)), false, ref state)) return false;
+            return true;
+        }
     }
 
     [global::System.Flags]

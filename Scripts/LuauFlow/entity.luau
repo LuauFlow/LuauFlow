@@ -7,6 +7,7 @@ local Debug = require("@luauflow/debug")
 local Entity = {}
 
 export type Payload = { [string]: any }
+export type WireSlot = { values: Payload, [any]: any }
 export type PayloadCopy = {
     values: { [any]: any },
     children: { [any]: PayloadCopy },
@@ -89,6 +90,7 @@ export type EntityContext = {
     _waitPayload: Payload,
     _directSnapshot: PayloadCopy,
     _waitWirePayloads: { [number]: Payload },
+    _waitWireStorage: { [number]: { [any]: any } },
     _waitPayloadChildren: { [any]: PayloadCopy },
     _nextToken: number,
     _co: thread?,
@@ -160,7 +162,7 @@ local contextMetatable = table.freeze({
             slot = setmetatable({}, defaultBlackboardMetatable)
         elseif key == "_directSnapshot" then
             slot = { values = {}, children = {}, keys = {} }
-        elseif key == "_waitPayload" or key == "_waitPayloadChildren" or key == "_waitWirePayloads" then
+        elseif key == "_waitPayload" or key == "_waitPayloadChildren" or key == "_waitWirePayloads" or key == "_waitWireStorage" then
             slot = {}
         elseif key == "_pendingReemitEpoch" then
             local action: PendingActionSlot? = rawget(ctx, "_pendingAction")

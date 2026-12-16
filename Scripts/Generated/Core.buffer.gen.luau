@@ -11,6 +11,19 @@ M.SchemaHashLo = 0xAA1F6C7F
 M.SchemaHashHi = 0xA0F1EF27
 M.Deterministic = true
 M.Imports = table.freeze({  })
+M.MessageNames = table.freeze({
+    "EntitySpawned",
+    "EntityDespawned",
+    "HostMigrated",
+    "ActionDone",
+    "Perceived",
+    "Signal",
+    "CancelAction",
+    "RequestDespawn",
+    "EmitSignal",
+    "DebugStateChanged",
+    "DebugLog",
+} :: { string })
 M.Id = table.freeze({
     EntitySpawned = 0x0001,
     EntityDespawned = 0x0002,

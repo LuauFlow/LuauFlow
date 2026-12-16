@@ -21,6 +21,7 @@ type Reader = {
     meta: Shape.Meta,
     read: Read,
     payload: Payload,
+    handlerSlot: Entity.WireSlot?,
 }
 type Readers = { [number]: Reader }
 type TerminalFallback = { modulePath: string, writer: Entity.TerminalWriter, result: any }
@@ -66,8 +67,16 @@ function Inbound.configure(registry: Schema.Registry, resolve: Host.Resolve?)
     for _, message in ipairs(registry.inbound) do
         local name = message.name
         local meta, nameId = registry.meta[message.id], LF.name(name)
+        local nested = false
+        for _, field in ipairs(meta.Fields) do
+            if field.Fields or field.Element or field.Branches or field.Kind == "fvec3" then
+                nested = true
+                break
+            end
+        end
         readers[message.id] = { name = name, nameId = nameId, meta = meta,
-            read = readerFor(registry.modules[message.moduleName], name), payload = {} }
+            read = readerFor(registry.modules[message.moduleName], name), payload = {},
+            handlerSlot = if nested then { values = {} } else nil }
     end
 end
 
@@ -174,7 +183,7 @@ local function dispatch(ctx: Context, id: number, reader: Reader, payload: Paylo
             Scheduler.actionDone(ctx, payload.Token, payload.HostEpoch, payload.Result)
         else
             local eventId = if id == Core.Id.Signal then payload.Name else reader.nameId
-            HFSM.dispatch(ctx, reader.name, payload, eventId, nil, reader.meta)
+            HFSM.dispatch(ctx, reader.name, payload, eventId, nil, reader.meta, nil, reader.handlerSlot)
         end
     end
 end
@@ -185,6 +194,8 @@ function Inbound.dispatchAll(inbound: buffer, count: number, stop: number)
         local id, size, target, host, offset = Wire.readMessage(inbound, cursor, stop)
         local reader = readers[id]
         assert(reader, "No reader for inbound message")
+        -- Flat messages reuse a cleared root. Nested decoder tables stay private.
+        if not reader.handlerSlot then reader.payload = Entity.resetPayload(reader.payload) end
         local payload = reader.payload
         assert(reader.read(inbound, offset, size, payload, true), "Invalid inbound payload")
         if id == Core.Id.EntitySpawned then

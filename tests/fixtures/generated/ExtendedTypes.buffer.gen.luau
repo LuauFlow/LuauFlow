@@ -11,6 +11,14 @@ M.SchemaHashLo = 0xAB11F3D9
 M.SchemaHashHi = 0xAE846CF3
 M.Deterministic = true
 M.Imports = table.freeze({ "Core" })
+M.MessageNames = table.freeze({
+    "ExtendedEvent",
+    "ExtendedContainers",
+    "LargeEvent",
+    "ExtendedIntent",
+    "FixedArrayIntent",
+    "StructArrayIntent",
+} :: { string })
 M.Id = table.freeze({
     ExtendedEvent = 0x9001,
     ExtendedContainers = 0x9002,

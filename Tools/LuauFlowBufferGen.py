@@ -61,7 +61,7 @@ FIELD_RESERVED = {"Id", "MessageId", "WireSize", "Dir", "Size", "Target",
 MESSAGE_RESERVED = FIELD_RESERVED
 MODULE_RESERVED = {"Id", "SchemaHash", "RegisterSchema", "Messages", "Imports",
                    "FlagExtensions", "Deterministic", "ExtendFlags", "Module",
-                   "SchemaHashLo", "SchemaHashHi", "Meta", "ExtendsFlags"}
+                   "SchemaHashLo", "SchemaHashHi", "Meta", "ExtendsFlags", "MessageNames"}
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 PASCAL = re.compile(r"[A-Z][A-Za-z0-9]*")
 INTEGER = re.compile(r"[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)")
@@ -1610,7 +1610,9 @@ def render_luau(protocol):
               f"M.SchemaHashHi = 0x{protocol.schema_hash >> 32:08X}",
               f"M.Deterministic = {str(protocol.deterministic).lower()}",
               f"M.Imports = {luau_imports(protocol)}",
-              "M.Id = table.freeze({"]
+              "M.MessageNames = table.freeze({"]
+    lines += [f'    "{msg.name}",' for msg in protocol.messages]
+    lines += ["} :: { string })", "M.Id = table.freeze({"]
     lines += [f"    {msg.name} = 0x{msg.id:04X}," for msg in protocol.messages]
     lines += ["})", "M.Meta = table.freeze({"]
     for msg in protocol.messages:
@@ -2132,6 +2134,43 @@ def cs_extended(protocol, msg, modules):
     return lines + ["            return true;", "        }", "    }", ""]
 
 
+def cs_visit(member, offset, indent):
+    if member.primitive != "handle":
+        return []
+    return [f"{indent}if (!visitor((ushort)({offset}), {cs_read('handle', offset)}, "
+            f"{str(member.required).lower()}, ref state)) return false;"]
+
+
+def cs_handle_function(msg, validator):
+    # Complete validation first, so a malformed suffix cannot cause partial callbacks.
+    invalid = f"!{validator}(payload)" if validator != "null" else f"payload.Length != {msg.wire_size}"
+    lines = ["", f"        public static bool Visit{msg.name}Handles(global::System.ReadOnlySpan<byte> payload,",
+             "            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)",
+             "        {", f"            if (visitor == null || {invalid}) return false;"]
+    for field in fixed_fields(msg):
+        if field.contains({"handle"}):
+            lines.extend(emit_fixed_walk(field, str(field.offset), "            ", cs_visit,
+                                         dialect="cs", trusted=True))
+    tails = tail_fields(msg)
+    if tails:
+        lines.append(f"            int cursor = {msg.prefix_size};")
+    for member in tails:
+        lines += ["            {",
+                  "                if (payload.Length - cursor < 2) return false;",
+                  f"                int count = {CS_WIRE}.ReadU16(payload.Slice(cursor, 2));",
+                  "                cursor += 2;",
+                  f"                if (count > {member.max_count} || count > (payload.Length - cursor) / {member.stride}) return false;"]
+        if member.element.contains({"handle"}):
+            offset = add_offset("entry", member.key.size if member.key else 0)
+            lines += ["                for (int i = 0; i < count; ++i)", "                {",
+                      f"                    int entry = cursor + i * {member.stride};"]
+            lines.extend(emit_fixed_walk(member.element, offset, "                    ", cs_visit,
+                                         dialect="cs", trusted=True))
+            lines.append("                }")
+        lines += [f"                cursor += count * {member.stride};", "            }"]
+    return lines + ["            return cursor == payload.Length;" if tails else "            return true;", "        }"]
+
+
 def render_cs(protocol, modules):
     lines = [f"// {COPYRIGHT}", generated_header(protocol), "#nullable enable", "",
              f"namespace {protocol.csharp_namespace}", "{",
@@ -2148,6 +2187,7 @@ def render_cs(protocol, modules):
     lines += ["", f"        private static readonly string[] ImportedModules = {{ {imports} }};",
               "        public static global::System.ReadOnlySpan<string> Imports => ImportedModules;", "",
               "        private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =", "        {"]
+    visitors = []
     for msg in protocol.messages:
         direction = "Inbound" if msg.direction == "in" else "Outbound"
         dispatch = {"-": "None", "range": "Range", "host_executor": "HostExecutor"}[msg.dispatch]
@@ -2158,13 +2198,17 @@ def render_cs(protocol, modules):
             validator = f"{qualified}.ValidatePayload"
         else:
             validator = "null"
+        traversal = ""
+        if msg.has_handles:
+            traversal = f", Visit{msg.name}Handles"
+            visitors.extend(cs_handle_function(msg, validator))
         lines.append(f"            new global::LuauFlow.Protocol.LfMessageMeta(Id_{msg.name}, "
                      f"global::LuauFlow.Protocol.LfBufferDir.{direction}, {msg.prefix_size}, {msg.min_size}, {msg.max_size}, "
                      f"{str(msg.async_token != '-').lower()}, {msg.token_offset}, "
-                     f"global::LuauFlow.Protocol.LfDispatchMode.{dispatch}, {validator}),")
+                     f"global::LuauFlow.Protocol.LfDispatchMode.{dispatch}, {validator}{traversal}),")
     lines += ["        };",
               "        public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;",
-              "    }", ""]
+              *visitors, "    }", ""]
     for name, definition in sorted(protocol.definitions.items()):
         if definition.is_flags:
             lines.append("    [global::System.Flags]")

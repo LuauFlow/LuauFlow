@@ -33,17 +33,20 @@ namespace LuauFlow.Runtime
         }
         public bool TryGetMessageMeta(ushort id, out LfMessageMeta meta) => _messages.TryGetValue(id, out meta);
 
-        // Every outbound handle in the four built-in schemas. Keep the borrowed wire bytes untouched.
-        internal static ulong PayloadEntity(ushort id, ReadOnlySpan<byte> bytes)
+        // Built-in intents have at most one payload target. Native dispatch checks all handles.
+        private static readonly LfHandleVisitor ReadTarget = CaptureTarget;
+        private static bool CaptureTarget(ushort offset, LfHandle handle, bool required, ref ulong entity)
         {
-            switch (id)
-            {
-                case MoveToEntity.MessageId when MoveToEntity.TryRead(bytes, out var move): return move.GoalEntity.EntityId;
-                case MoveToEntityFixed.MessageId when MoveToEntityFixed.TryRead(bytes, out var follow): return follow.GoalEntity.EntityId;
-                case SetSyncedState.MessageId when SetSyncedState.TryRead(bytes, out var state): return state.LookAt.EntityId;
-                case EmitSignal.MessageId when EmitSignal.TryRead(bytes, out var signal): return signal.Other.EntityId;
-                default: return 0;
-            }
+            if (entity == 0) entity = handle.EntityId;
+            return true;
+        }
+
+        internal static ulong PayloadEntity(in LfMessageMeta meta, ReadOnlySpan<byte> bytes)
+        {
+            ulong id = 0;
+            if (meta.VisitHandles != null && !meta.VisitHandles(bytes, ReadTarget, ref id))
+                throw new InvalidOperationException("Invalid outbound payload handles");
+            return id;
         }
     }
 }

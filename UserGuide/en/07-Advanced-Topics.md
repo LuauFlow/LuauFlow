@@ -192,6 +192,18 @@ Set `Load` and `ValidateScript` before Boot. Both verified modes require a trust
 
 Before compilation or loading, the validator inspects the canonical path, content type, bytes and load phase. The project decides which sources to trust. Deterministic AST checks, manifests and numeric formula checks still apply. Where reload is enabled, the runtime prepares candidates from source and retains live modules on failure.
 
+### Entry reloads and entity errors
+
+A project entry can return `require("@luauflow/boot")` directly. Read the current protocol view through `boot.modules` and look it up again after a protocol reload. This read-only property does not support `rawget`. Entry hashes must match every enabled module, just as at startup. Changing the `stepLoop` function requires a restart. Failed validation preserves the running world. The framework describes non-scalar errors by type and never calls a user-defined `__tostring` to format them.
+
+### Registering protocols and visiting payload handles
+
+After running BufferGen, call `Schema.register(protocol)` before loading `@luauflow/boot`. The generated `protocol.MessageNames` is a frozen array in ascending message ID order. Deterministic VMs use this array directly. If you use older generated modules, you can still supply a complete ordered list as the second argument.
+
+C# reads action tokens through `LfMessageMeta.HasAsyncToken` and `TokenOffset`. For messages containing handles, call `meta.VisitHandles(payload, visitor, ref state)`. It validates the entire payload first, then visits fixed fields, the active oneof branch and container elements in wire order. The callback receives the byte offset, raw handle, required flag and caller-owned 64-bit state. It also runs for null optional handles. Return false to stop. Cache a static delegate to avoid closures in hot paths. Keep the underlying bytes unchanged throughout the call.
+
+For built-in single-target messages, `LfMessageView.PayloadTarget` still provides the full handle resolved by the current instance. Native dispatch checks stale generations. Update Protocol, Runtime and generated files together. The managed host supports the built-in protocol set.
+
 <a name="limits"></a>
 
 ## 7.9 Resource limits and runtime statistics
@@ -286,7 +298,3 @@ Both verification commands should return zero. To inspect a divergence, add `--f
 ---
 
 [Previous · Unity Integration](06-Unity-Integration.md) · [Contents](../README.md)
-
-### Entry reloads and entity errors
-
-A project entry can return `require("@luauflow/boot")` directly. Read the current protocol view through `boot.modules` and look it up again after a protocol reload. This read-only property does not support `rawget`. Entry hashes must match every enabled module, just as at startup. Changing the `stepLoop` function requires a restart. Failed validation preserves the running world. The framework describes non-scalar errors by type and never calls a user-defined `__tostring` to format them.

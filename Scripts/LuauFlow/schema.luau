@@ -15,6 +15,7 @@ export type Protocol = {
     SchemaHashLo: number,
     SchemaHashHi: number,
     Id: { [string]: number },
+    MessageNames: { string }?,
     Meta: { [number]: MessageMeta },
 }
 export type Registry = {
@@ -28,17 +29,6 @@ export type Registry = {
 local registered: { [string]: Protocol } = {}
 local registeredNames: { [string]: { string } } = {}
 local active: Registry? = nil
--- The generated tables are keyed by name and ID. Index the built-in schemas
--- here so their generated output can also be used in the deterministic VM.
-local builtinNames: { [string]: { string } } = {
-    Core = {
-        "EntitySpawned", "EntityDespawned", "HostMigrated", "ActionDone", "Perceived", "Signal",
-        "CancelAction", "RequestDespawn", "EmitSignal", "DebugStateChanged", "DebugLog",
-    },
-    CorePresentation = { "SetSyncedState", "PlayAction" },
-    CoreRealtime = { "Damaged", "InputCommand", "MovementEvent", "MoveTo", "MoveToEntity", "StopMove" },
-    CoreDeterminism = { "DamagedFixed", "InputCommandFixed", "MoveToFixed", "MoveToEntityFixed", "StopMoveFixed" },
-}
 
 function Schema.register(protocol: Protocol, messageNames: { string }?)
     local _, candidate = Host.moduleScope()
@@ -50,7 +40,8 @@ function Schema.register(protocol: Protocol, messageNames: { string }?)
     end
     assert(not active and not registered[protocol.Module], "Protocol registration is already closed or duplicated")
     registered[protocol.Module] = protocol
-    if messageNames then
+    -- Older callers can pass stale name lists after regenerating a protocol.
+    if messageNames and not protocol.MessageNames then
         registeredNames[protocol.Module] = table.freeze(table.clone(messageNames))
     end
 end
@@ -122,7 +113,7 @@ function Schema.build(protocols: { Protocol }): Registry
         assert(not modules[name], "Duplicate protocol module")
         modules[name] = protocol
         table.insert(names, name)
-        for _, message in ipairs(Ordered.keys(protocol.Id, builtinNames[name] or registeredNames[name])) do
+        for _, message in ipairs(Ordered.keys(protocol.Id, protocol.MessageNames or registeredNames[name])) do
             local id = protocol.Id[message]
             local entry = protocol.Meta[id]
             assert(entry and id == entry.MessageId and not meta[id], "Missing or conflicting message metadata")

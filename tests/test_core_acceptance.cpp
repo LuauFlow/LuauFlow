@@ -405,6 +405,8 @@ local H = require("@luauflow/hfsm")
 local LF = require("@luauflow/core")
 local Step = require("@luauflow/step")
 local marker = LF.name("StillRunning")
+local Scheduler = require("@luauflow/scheduler")
+local delivered, resumed = 0, 0
 local bad, handler, good, exits, formatted = nil, nil, nil, 0, false
 local failure = setmetatable({code=7}, {__tostring=function()
     formatted = true
@@ -414,16 +416,34 @@ local function run(ctx)
     if ctx.spawnFlags == 1 then bad=ctx error(failure) end
     if ctx.spawnFlags == 2 then handler=ctx return end
     good=ctx
+    for i=1,2 do
+        local evt = assert(Scheduler.waitEvent(ctx, "Signal"))
+        assert(evt.Param == i and evt.extra == nil)
+        evt.extra = 7
+        table.freeze(evt)
+        resumed += 1
+    end
+end
+local function onSignal(ctx, payload)
+    if ctx == handler then
+        payload.extra = 42
+        table.freeze(payload)
+        error(failure)
+    end
+    assert(payload.extra == nil)
+    payload.extra = true
+    delivered += 1
 end
 local function exit(ctx)
     if ctx == bad then exits+=1 error("exit error") end
 end
 H.register(LF.name("Isolated"), H.define({name="I", initial="A", stateNames={"A"},
-    states={A={run=run, exit=exit, eventNames={"Signal"}, on={Signal=function() error(failure) end}}}}))
+    states={A={run=run, exit=exit, eventNames={"Signal"}, on={Signal=onSignal}}}}))
 Step.onPostStep(function()
     assert(bad._faulted and not good._faulted and exits == 1 and not formatted)
     assert(string.find(bad._error, "table", 1, true))
     if LF.frame() >= 2 then assert(handler._faulted and string.find(handler._error, "table", 1, true)) end
+    assert(delivered == LF.frame()-1 and resumed == delivered)
     assert(LF.emitSignal(good,marker,17))
 end)
 )lua");
@@ -437,6 +457,9 @@ end)
             if (i == 1)
                 world.Send(handler, Core::Signal{world.Vm.GetNameTable().Find("StillRunning"), 0, {}},
                     ProducerKey::Make(ProducerDomain::DeterministicSimEntity, handler.GetEntityId(), 1));
+            if (i >= 1)
+                world.Send(good, Core::Signal{world.Vm.GetNameTable().Find("StillRunning"), i, {}},
+                    ProducerKey::Make(ProducerDomain::DeterministicSimEntity, good.GetEntityId(), 1));
             world.Begin(1);
             const auto msg = FrameReader(world.Vm.GetOutboundView()).Next();
             REQUIRE(msg.Target.GetEntityId() == good.GetEntityId() && Payload<Core::EmitSignal>(msg).Param == 17);

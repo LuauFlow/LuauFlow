@@ -192,6 +192,18 @@ C 宿主在 Boot 前调用 `lf_runtime_set_module_policy` 与 `lf_runtime_set_qu
 
 校验器在编译或加载前检查规范化路径、内容类型、字节及加载阶段。项目负责判定来源是否可信。确定性 AST、Manifest 和数值公式的专项校验仍然生效。可热重载的实例以源码准备候选模块，失败时保留原模块。
 
+### 入口重载与实体错误
+
+项目入口可以直接返回 `require("@luauflow/boot")`。通过 `boot.modules` 读取当前已启用协议的只读视图，协议重载后重新读取该属性，不使用 `rawget`。入口返回的哈希必须和冷启动时一样匹配全部启用模块。改变 `stepLoop` 函数需要重启，校验失败保留原世界。对非标量异常，框架只记录类型，不调用用户的 `__tostring`。
+
+### 注册协议并读取消息中的句柄
+
+用 BufferGen 重新生成协议后，在加载 `@luauflow/boot` 前调用 `Schema.register(protocol)`。生成的 `protocol.MessageNames` 是按消息 ID 升序排列的只读数组。确定性 VM 可直接使用它。使用旧生成文件的项目仍可传入第二个参数指定完整的有序名称表。
+
+C# 按 `LfMessageMeta.HasAsyncToken` 和 `TokenOffset` 读取动作令牌。对含句柄的消息，调用 `meta.VisitHandles(payload, visitor, ref state)`。访问器先验证整条载荷，随后按线顺序访问定长字段、活动 oneof 分支及容器内元素。回调接收偏移、原始句柄、是否必填和调用方提供的 64 位状态。可选空句柄也会触发回调。返回 false 可以中止遍历。复用静态委托，避免在热路径中捕获局部变量。遍历期间保持底层字节不变。
+
+内置消息的 `LfMessageView.PayloadTarget` 仍提供当前实例解析后的单目标句柄。原生侧继续检查过期世代。请同时更新 Protocol、Runtime 和生成文件。本版本的托管宿主使用内置协议集合。
+
 <a name="limits"></a>
 
 ## 7.9 资源配额与运行统计
@@ -286,7 +298,3 @@ cmp build/win64.txt build/linux.txt
 ---
 
 [上一章 · Unity 接入](06-Unity-Integration.md) · [目录](../README.md)
-
-### 入口重载与实体错误
-
-项目入口可以直接返回 `require("@luauflow/boot")`。通过 `boot.modules` 读取当前已启用协议的只读视图，协议重载后重新读取该属性，不使用 `rawget`。入口返回的哈希必须和冷启动时一样匹配全部启用模块。改变 `stepLoop` 函数需要重启，校验失败保留原世界。对非标量异常，框架只记录类型，不调用用户的 `__tostring`。

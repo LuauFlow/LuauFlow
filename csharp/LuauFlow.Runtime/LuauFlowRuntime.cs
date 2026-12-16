@@ -351,7 +351,7 @@ namespace LuauFlow.Runtime
                 var target = acquired == 0 ? new LfHandle { Raw = ticket.Handle } : Resolve(header.Target.EntityId);
                 if (target.Raw == 0 && header.Target.Raw != 0) continue;
                 _metadata.TryGetMessageMeta(header.MessageId, out var meta);
-                var id = ProtocolSet.PayloadEntity(header.MessageId, bytes);
+                var id = ProtocolSet.PayloadEntity(in meta, bytes);
                 var payloadTarget = id == 0 ? default : Resolve(id);
                 uint token = meta.HasAsyncToken ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(meta.TokenOffset)) : 0;
                 var msg = new LfMessageView(header.MessageId, target, payloadTarget, bytes, meta.HasAsyncToken, token);

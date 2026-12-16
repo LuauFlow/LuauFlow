@@ -763,3 +763,23 @@ def test_csharp_name_array_with_schema_shadowing_field(tmp_path):
     assert "private global::LuauFlow.Protocol.LfNameId _item0;" in cs
     assert "decoded.Charges[index] = global::LuauFlow.Protocol.LfWire.ReadName(payload.Slice(offset, 4));" in cs
     assert "LfWire.WriteName(dst.Slice(offset, 4), this.Charges[index]);" in cs
+
+
+def test_generated_message_directory_and_handle_visitor(tmp_path):
+    project(tmp_path, PROJECT_SCHEMA.replace("ProjectAction", "AddedAction"))
+    modules = gen.load_protocols([CORE, tmp_path])
+    module = modules["GameSkill"]
+    luau = gen.render_luau(module)
+    names = luau.split("M.MessageNames = table.freeze({", 1)[1].split("}", 1)[0]
+    assert names.split() == ['"ProjectNotice",', '"AddedAction",']
+    cs = gen.render_cs(module, modules)
+    assert "VisitAddedActionHandles" in cs and "VisitProjectNoticeHandles" not in cs
+    assert "true, 5, global::LuauFlow.Protocol.LfDispatchMode.Range, null, VisitAddedActionHandles" in cs
+    assert "LfWire.ReadHandle(payload.Slice(9, 8))" in cs
+    assert "unsafe" not in cs
+
+
+def test_generated_directory_name_is_reserved(tmp_path):
+    project(tmp_path, PROJECT_SCHEMA.replace("ProjectAction", "MessageNames"))
+    with pytest.raises(gen.SchemaError, match="MessageNames"):
+        gen.load_protocols([CORE, tmp_path])

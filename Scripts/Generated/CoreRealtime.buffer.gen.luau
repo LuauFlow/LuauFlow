@@ -11,6 +11,14 @@ M.SchemaHashLo = 0xE4FB1825
 M.SchemaHashHi = 0x57038C36
 M.Deterministic = false
 M.Imports = table.freeze({ "Core" })
+M.MessageNames = table.freeze({
+    "Damaged",
+    "InputCommand",
+    "MovementEvent",
+    "MoveTo",
+    "MoveToEntity",
+    "StopMove",
+} :: { string })
 M.Id = table.freeze({
     Damaged = 0x0101,
     InputCommand = 0x0102,

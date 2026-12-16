@@ -130,6 +130,95 @@ public sealed class ExtendedTypesTests
         view.TryFindParameters(new LfNameId { Raw = 9 }, out var value) && value.Raw == 10000 &&
         !view.TryFindParameters(new LfNameId { Raw = 4 }, out _);
 
+    private static readonly LfHandleVisitor CheckContainer = CheckContainerHandle;
+
+    private static bool CheckContainerHandle(ushort offset, LfHandle handle, bool required, ref ulong index)
+    {
+        // oneof, two required repeated values, then two optional handles inside map values.
+        return index++ switch
+        {
+            0 => offset == 1 && handle.Raw == 1 && required,
+            1 => offset == 17 && handle.Raw == 2 && required,
+            2 => offset == 25 && handle.Raw == 3 && required,
+            3 => offset == 40 && handle.Raw == 0 && !required,
+            4 => offset == 53 && handle.Raw == 4 && !required,
+            _ => false,
+        };
+    }
+
+    [TestMethod]
+    public void GeneratedTraversalValidatesBeforeCallbacksAndDoesNotAllocate()
+    {
+        var lookup = new ExtendedLookup();
+        Assert.IsTrue(lookup.TryGetMessageMeta(ExtendedContainersView.MessageId, out var meta));
+        var visit = meta.VisitHandles!;
+        Span<byte> payload = stackalloc byte[61];
+        payload.Clear();
+        payload[0] = 7;
+        payload[1] = 1;
+        payload[9] = 1; // One handle-free array before the first repeated handle.
+        payload[15] = 2;
+        payload[17] = 2;
+        payload[25] = 3;
+        payload[33] = 2;
+        payload[35] = 1;
+        payload[48] = 2;
+        payload[53] = 4;
+        ulong index = 0;
+        Assert.IsTrue(visit(payload, CheckContainer, ref index));
+        Assert.AreEqual(5UL, index);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int n = 0; n < 1000; ++n)
+        {
+            index = 0;
+            if (!visit(payload, CheckContainer, ref index) || index != 5) Assert.Fail();
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.AreEqual(0L, allocated);
+
+        index = 0;
+        Assert.IsFalse(visit(payload[..^1], CheckContainer, ref index));
+        payload[48] = 1; // Duplicate key at the end invalidates the entire payload.
+        Assert.IsFalse(visit(payload, CheckContainer, ref index));
+        payload[48] = 2;
+        payload[25] = 0;
+        Assert.IsFalse(visit(payload, CheckContainer, ref index));
+        Assert.AreEqual(0UL, index);
+        payload[25] = 3;
+        payload[0] = 2; // Pair, not an entity. The first callback now starts at the repeated field.
+        index = 1;
+        Assert.IsTrue(visit(payload, CheckContainer, ref index));
+        Assert.AreEqual(5UL, index);
+    }
+
+    [TestMethod]
+    public void GeneratedTraversalCoversFixedArraysAndRespectsVisitorStop()
+    {
+        var lookup = new ExtendedLookup();
+        Assert.IsTrue(lookup.TryGetMessageMeta(StructArrayIntent.MessageId, out var plain));
+        Assert.IsNull(plain.VisitHandles);
+        Assert.IsTrue(lookup.TryGetMessageMeta(FixedArrayIntent.MessageId, out var meta));
+        Span<byte> payload = stackalloc byte[FixedArrayIntent.WireSize];
+        payload.Clear();
+        payload[16] = 7;
+        payload[31] = 0x42;
+        ulong index = 0;
+        Assert.IsTrue(meta.VisitHandles!(payload, Visit, ref index));
+        Assert.AreEqual(2UL, index);
+        index = 0;
+        Assert.IsFalse(meta.VisitHandles!(payload, Stop, ref index));
+        Assert.AreEqual(1UL, index);
+
+        static bool Visit(ushort offset, LfHandle handle, bool required, ref ulong state) =>
+            !required && (state++ == 0 ? offset == 16 && handle.Raw == 7
+                                       : offset == 24 && handle.Raw == 0x4200000000000000UL && handle.EntityId == 0);
+        static bool Stop(ushort offset, LfHandle handle, bool required, ref ulong state)
+        {
+            ++state;
+            return false;
+        }
+    }
+
     private sealed class ExtendedLookup : ILfMessageMetaLookup
     {
         public ulong SchemaHash { get; } = LfWire.ComputeCombinedSchemaHash(new[]

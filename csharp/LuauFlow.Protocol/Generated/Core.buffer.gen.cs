@@ -30,15 +30,39 @@ namespace LuauFlow.Protocol.Core
             new global::LuauFlow.Protocol.LfMessageMeta(Id_EntityDespawned, global::LuauFlow.Protocol.LfBufferDir.Inbound, 1, 1, 1, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_HostMigrated, global::LuauFlow.Protocol.LfBufferDir.Inbound, 11, 11, 11, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_ActionDone, global::LuauFlow.Protocol.LfBufferDir.Inbound, 7, 7, 7, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_Perceived, global::LuauFlow.Protocol.LfBufferDir.Inbound, 10, 10, 10, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_Signal, global::LuauFlow.Protocol.LfBufferDir.Inbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_Perceived, global::LuauFlow.Protocol.LfBufferDir.Inbound, 10, 10, 10, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null, VisitPerceivedHandles),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_Signal, global::LuauFlow.Protocol.LfBufferDir.Inbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, null, VisitSignalHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_CancelAction, global::LuauFlow.Protocol.LfBufferDir.Outbound, 4, 4, 4, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_RequestDespawn, global::LuauFlow.Protocol.LfBufferDir.Outbound, 1, 1, 1, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_EmitSignal, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_EmitSignal, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null, VisitEmitSignalHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_DebugStateChanged, global::LuauFlow.Protocol.LfBufferDir.Outbound, 12, 12, 12, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, null),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_DebugLog, global::LuauFlow.Protocol.LfBufferDir.Outbound, 13, 13, 13, false, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.Core.DebugLog.ValidatePayload),
         };
         public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
+
+        public static bool VisitPerceivedHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || payload.Length != 10) return false;
+            if (!visitor((ushort)(0), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(0, 8)), false, ref state)) return false;
+            return true;
+        }
+
+        public static bool VisitSignalHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || payload.Length != 16) return false;
+            if (!visitor((ushort)(8), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(8, 8)), false, ref state)) return false;
+            return true;
+        }
+
+        public static bool VisitEmitSignalHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || payload.Length != 16) return false;
+            if (!visitor((ushort)(8), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(8, 8)), false, ref state)) return false;
+            return true;
+        }
     }
 
     public enum ActionResult : byte

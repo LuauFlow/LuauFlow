@@ -287,7 +287,13 @@ void Runtime::RecordBufferFailure(BufferStatus status, const char* message, bool
     {
         char diagnostic[256];
         std::snprintf(diagnostic, sizeof(diagnostic), "%s (BufferStatus %u)", message, unsigned(status));
-        Fault(diagnostic);
+        if (status == BufferStatus::OutOfMemory && m_Phase == FramePhase::Preparing && m_RejectedVmBytes)
+        {
+            RecordVmLimit();
+            Fault(diagnostic, FaultKind::ResourceLimit, Resource::VMBytes);
+        }
+        else
+            Fault(diagnostic);
     }
 }
 

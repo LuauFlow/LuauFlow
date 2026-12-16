@@ -87,16 +87,26 @@ function Snapshot.capture(node: Node, path: { any }, src: Entity.Payload, fields
     copy(node.values, node.children, src, node.keys, shape, nil, path)
 end
 
+function Snapshot.wire(slot: Entity.WireSlot, meta: Shape.Meta, src: Entity.Payload): Entity.Payload
+    slot.values = Entity.resetPayload(slot.values)
+    Shape.copy(meta.Fields, slot.values, src, slot)
+    return slot.values
+end
+
 function Snapshot.forWait(ctx: Entity.EntityContext, src: Entity.Payload, fields: { string }?,
     meta: Shape.Meta?, captured: Node?): Entity.Payload
     if meta then
         local slots = ctx._waitWirePayloads
-        local value = slots[meta.MessageId]
-        if not value then
-            value = {}
-            slots[meta.MessageId] = value
+        local id = meta.MessageId
+        local value = slots[id]
+        value = if value then Entity.resetPayload(value) else {}
+        slots[id] = value
+        local storage = ctx._waitWireStorage[id]
+        if not storage then
+            storage = {}
+            ctx._waitWireStorage[id] = storage
         end
-        Shape.copy(meta.Fields, value, src)
+        Shape.copy(meta.Fields, value, src, storage)
         return value
     end
     if captured then

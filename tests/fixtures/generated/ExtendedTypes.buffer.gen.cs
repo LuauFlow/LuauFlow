@@ -21,14 +21,173 @@ namespace LuauFlow.Protocol.ExtendedTypes
 
         private static readonly global::LuauFlow.Protocol.LfMessageMeta[] MessageMetadata =
         {
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 13, 17, 63, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.ExtendedEventView.ValidatePayload),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedContainers, global::LuauFlow.Protocol.LfBufferDir.Inbound, 9, 15, 65, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.ExtendedContainersView.ValidatePayload),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_LargeEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 0, 2, 22530, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.LargeEventView.ValidatePayload),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedIntent, global::LuauFlow.Protocol.LfBufferDir.Outbound, 13, 17, 63, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.ExtendedTypes.ExtendedIntentView.ValidatePayload),
-            new global::LuauFlow.Protocol.LfMessageMeta(Id_FixedArrayIntent, global::LuauFlow.Protocol.LfBufferDir.Outbound, 36, 36, 36, false, 0, global::LuauFlow.Protocol.LfDispatchMode.Range, global::LuauFlow.Protocol.ExtendedTypes.FixedArrayIntent.ValidatePayload),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 13, 17, 63, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.ExtendedEventView.ValidatePayload, VisitExtendedEventHandles),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedContainers, global::LuauFlow.Protocol.LfBufferDir.Inbound, 9, 15, 65, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.ExtendedContainersView.ValidatePayload, VisitExtendedContainersHandles),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_LargeEvent, global::LuauFlow.Protocol.LfBufferDir.Inbound, 0, 2, 22530, false, 0, global::LuauFlow.Protocol.LfDispatchMode.None, global::LuauFlow.Protocol.ExtendedTypes.LargeEventView.ValidatePayload, VisitLargeEventHandles),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_ExtendedIntent, global::LuauFlow.Protocol.LfBufferDir.Outbound, 13, 17, 63, true, 0, global::LuauFlow.Protocol.LfDispatchMode.HostExecutor, global::LuauFlow.Protocol.ExtendedTypes.ExtendedIntentView.ValidatePayload, VisitExtendedIntentHandles),
+            new global::LuauFlow.Protocol.LfMessageMeta(Id_FixedArrayIntent, global::LuauFlow.Protocol.LfBufferDir.Outbound, 36, 36, 36, false, 0, global::LuauFlow.Protocol.LfDispatchMode.Range, global::LuauFlow.Protocol.ExtendedTypes.FixedArrayIntent.ValidatePayload, VisitFixedArrayIntentHandles),
             new global::LuauFlow.Protocol.LfMessageMeta(Id_StructArrayIntent, global::LuauFlow.Protocol.LfBufferDir.Outbound, 16, 16, 16, false, 0, global::LuauFlow.Protocol.LfDispatchMode.Range, global::LuauFlow.Protocol.ExtendedTypes.StructArrayIntent.ValidatePayload),
         };
         public static global::System.ReadOnlySpan<global::LuauFlow.Protocol.LfMessageMeta> Messages => MessageMetadata;
+
+        public static bool VisitExtendedEventHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.ExtendedTypes.ExtendedEventView.ValidatePayload(payload)) return false;
+            switch (payload[4])
+            {
+            case 0:
+                break;
+            case 1:
+                break;
+            case 2:
+                break;
+            case 7:
+                if (!visitor((ushort)((4 + 1)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((4 + 1), 8)), true, ref state)) return false;
+                break;
+            default: break;
+            }
+            int cursor = 13;
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 11) return false;
+                for (int i = 0; i < count; ++i)
+                {
+                    int entry = cursor + i * 11;
+                    if (!visitor((ushort)((entry + 3)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((entry + 3), 8)), false, ref state)) return false;
+                }
+                cursor += count * 11;
+            }
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 12) return false;
+                cursor += count * 12;
+            }
+            return cursor == payload.Length;
+        }
+
+        public static bool VisitExtendedContainersHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.ExtendedTypes.ExtendedContainersView.ValidatePayload(payload)) return false;
+            switch (payload[0])
+            {
+            case 2:
+                break;
+            case 7:
+                if (!visitor((ushort)((0 + 1)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((0 + 1), 8)), true, ref state)) return false;
+                break;
+            default: break;
+            }
+            int cursor = 9;
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 4) return false;
+                cursor += count * 4;
+            }
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 8) return false;
+                for (int i = 0; i < count; ++i)
+                {
+                    int entry = cursor + i * 8;
+                    if (!visitor((ushort)(entry), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(entry, 8)), true, ref state)) return false;
+                }
+                cursor += count * 8;
+            }
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 13) return false;
+                for (int i = 0; i < count; ++i)
+                {
+                    int entry = cursor + i * 13;
+                    if (!visitor((ushort)(((entry + 2) + 3)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice(((entry + 2) + 3), 8)), false, ref state)) return false;
+                }
+                cursor += count * 13;
+            }
+            return cursor == payload.Length;
+        }
+
+        public static bool VisitLargeEventHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.ExtendedTypes.LargeEventView.ValidatePayload(payload)) return false;
+            int cursor = 0;
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2048 || count > (payload.Length - cursor) / 11) return false;
+                for (int i = 0; i < count; ++i)
+                {
+                    int entry = cursor + i * 11;
+                    if (!visitor((ushort)((entry + 3)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((entry + 3), 8)), false, ref state)) return false;
+                }
+                cursor += count * 11;
+            }
+            return cursor == payload.Length;
+        }
+
+        public static bool VisitExtendedIntentHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.ExtendedTypes.ExtendedIntentView.ValidatePayload(payload)) return false;
+            switch (payload[4])
+            {
+            case 0:
+                break;
+            case 1:
+                break;
+            case 2:
+                break;
+            case 7:
+                if (!visitor((ushort)((4 + 1)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((4 + 1), 8)), true, ref state)) return false;
+                break;
+            default: break;
+            }
+            int cursor = 13;
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 11) return false;
+                for (int i = 0; i < count; ++i)
+                {
+                    int entry = cursor + i * 11;
+                    if (!visitor((ushort)((entry + 3)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((entry + 3), 8)), false, ref state)) return false;
+                }
+                cursor += count * 11;
+            }
+            {
+                if (payload.Length - cursor < 2) return false;
+                int count = global::LuauFlow.Protocol.LfWire.ReadU16(payload.Slice(cursor, 2));
+                cursor += 2;
+                if (count > 2 || count > (payload.Length - cursor) / 12) return false;
+                cursor += count * 12;
+            }
+            return cursor == payload.Length;
+        }
+
+        public static bool VisitFixedArrayIntentHandles(global::System.ReadOnlySpan<byte> payload,
+            global::LuauFlow.Protocol.LfHandleVisitor visitor, ref ulong state)
+        {
+            if (visitor == null || !global::LuauFlow.Protocol.ExtendedTypes.FixedArrayIntent.ValidatePayload(payload)) return false;
+            for (int item0 = 0; item0 < 2; ++item0)
+            {
+                if (!visitor((ushort)((16 + item0 * 8)), global::LuauFlow.Protocol.LfWire.ReadHandle(payload.Slice((16 + item0 * 8), 8)), false, ref state)) return false;
+            }
+            return true;
+        }
     }
 
     [global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
