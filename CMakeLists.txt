@@ -333,6 +333,7 @@ if(BUILD_TESTING)
         Core.EventPayloadSnapshot
         Core.EntityErrorIsolation
         Core.WatchdogAndErrorIsolation
+        Core.WatchdogClockSampling
         Core.WatchdogPhaseBudgets
         Core.WatchdogReloadRollback
         Core.ModuleLoadTiming

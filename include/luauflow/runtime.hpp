@@ -117,6 +117,21 @@ struct RuntimeTraceRing
     std::size_t Written = 0;
 };
 
+enum class GCMode : std::uint8_t { Adaptive, Fixed };
+
+struct RuntimePerformanceConfig
+{
+    GCMode GarbageCollection = GCMode::Adaptive;
+    std::uint32_t WatchdogClockInterval = 1;
+
+    constexpr bool IsValid() const
+    {
+        const auto n = WatchdogClockInterval;
+        return (GarbageCollection == GCMode::Adaptive || GarbageCollection == GCMode::Fixed) &&
+            (n == 1 || n == 8 || n == 16 || n == 32 || n == 64);
+    }
+};
+
 struct RuntimeConfig
 {
     AllocFn Alloc = nullptr;
@@ -149,6 +164,7 @@ struct RuntimeConfig
     ScriptReadResult (*ReadScriptEx)(void*, const char*, std::uint8_t**, std::size_t*, bool*, VfsFreeFn*) = nullptr;
     RuntimeQueueConfig QueueConfig{};
     RuntimeTraceRing* Trace = nullptr; // opt-in diagnostics for non-deterministic worlds
+    RuntimePerformanceConfig PerformanceConfig{};
 };
 
 // Owner-thread capacity snapshot. VMBytes already includes the two Luau frame buffers.
@@ -313,6 +329,7 @@ private:
     struct Watchdog
     {
         WatchdogPhase Phase = WatchdogPhase::None;
+        std::uint32_t UntilClock = 1;
         std::uint32_t BudgetMs = 0;
         Clock::time_point Started{}, Deadline{}, PausedAt{};
         lua_State* TimedOutThread = nullptr;

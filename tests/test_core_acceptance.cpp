@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <thread>
 
 namespace acceptance
 {
@@ -530,9 +531,10 @@ end)
     }
 }
 
-void WatchdogAndErrorIsolation()
+void CheckWatchdogIsolation(std::uint32_t interval)
 {
     World world;
+    world.Config.PerformanceConfig.WatchdogClockInterval = interval;
     world.Config.WatchdogMs = 50;
     world.SetEntry(R"lua(
 local HFSM = require("@luauflow/hfsm")
@@ -561,6 +563,7 @@ HFSM.register(LF.name("Isolation"), HFSM.define({
 }))
 local marker = LF.name("Healthy")
 Step.onPostStep(function()
+    if not spinning then return end -- optional warmup before spawning the child
     assert(bad._faulted and string.find(bad._error, "entity failed in run", 1, true))
     assert(spinning._faulted and string.find(spinning._error, "Watchdog exceeded", 1, true))
     assert(not healthy._faulted)
@@ -571,10 +574,11 @@ Step.onPostStep(function()
 end)
 )lua");
     world.Boot();
+    if (interval > 1) world.Step(); // Exercise child recovery on an ordinary sampled Step.
     world.Spawn("Isolation", 1);
     world.Spawn("Isolation", 2);
     const auto healthy = world.Spawn("Isolation", 3);
-    for (std::uint32_t i = 1; i <= 3; ++i)
+    for (std::uint32_t i = world.Frame + 1; i <= 3; ++i)
     {
         world.Begin(1);
         const auto message = FrameReader(world.Vm.GetOutboundView()).Next();
@@ -598,6 +602,99 @@ while true do pcall(spin) end
     REQUIRE(!bootTimeout.Vm.Boot(bootTimeout.Config));
     REQUIRE(bootTimeout.Vm.GetState() == RuntimeState::Faulted);
     REQUIRE(bootTimeout.Vfs.Log.find("Watchdog exceeded") != std::string::npos);
+}
+
+void WatchdogAndErrorIsolation()
+{
+    CheckWatchdogIsolation(1);
+}
+
+void WatchdogClockSampling()
+{
+    CheckWatchdogIsolation(64);
+    struct Provider final : IQueryProvider
+    {
+        NativeFnMeta Tick{"tick", "() -> ()", [](lua_State*, Runtime&, void*) { return 0; }};
+        NativeFnMeta Delay{"delay", "() -> ()", [](lua_State*, Runtime&, void*) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+            return 0;
+        }};
+        NativeFnMeta Methods[2]{Tick, Delay};
+        const NativeFnMeta* GetFunctions(std::size_t& n) const override { n = 2; return Methods; }
+    } provider;
+    for (auto interval : {1u, 8u, 16u, 32u, 64u})
+    {
+        RuntimeFrameTrace frames[2]{};
+        RuntimeTraceRing trace{frames, 2};
+        World w;
+        REQUIRE(w.Vm.RegisterQueryProvider(&provider));
+        w.Config.Trace = &trace;
+        w.Config.WatchdogMs = 500;
+        w.Config.PerformanceConfig.WatchdogClockInterval = interval;
+        w.SetEntry(R"lua(
+local tick = LF.query.tick
+require("@luauflow/step").onPostStep(function()
+    for i = 1, 1500 do tick() end
+end)
+)lua");
+        w.Boot();
+        w.Config.PerformanceConfig.WatchdogClockInterval = 0;
+        w.Step();
+        w.Step();
+        REQUIRE(trace.Written == 2 && frames[0].Safepoints > 1500);
+        REQUIRE(frames[0].Safepoints == frames[0].ClockReads);
+        REQUIRE(frames[1].ClockReads == frames[1].Safepoints / interval + (interval > 1));
+    }
+    for (auto interval : {0u, 2u, 7u, 128u})
+    {
+        World w;
+        w.Config.PerformanceConfig.WatchdogClockInterval = interval;
+        w.SetEntry("");
+        REQUIRE(!w.Vm.Boot(w.Config) && w.Vm.GetState() == RuntimeState::Faulted);
+    }
+    World limited;
+    limited.Config.WatchdogMs = 500;
+    limited.Config.PerformanceConfig.WatchdogClockInterval = 64;
+    RuntimePolicy policy;
+    policy.Limits.MaxExecutionSafepoints = 50000;
+    REQUIRE(limited.Vm.SetPolicy(policy));
+    limited.SetEntry(R"lua(
+local core = require("@luauflow/core")
+require("@luauflow/step").onPostStep(function()
+    if core.frame() > 1 then
+        local n = 0
+        for i = 1, 60000 do n += i end
+        assert(n > 0)
+    end
+end)
+)lua");
+    limited.Boot();
+    limited.Step();
+    REQUIRE(limited.Vm.Step(0.01, 2).Status == StepStatus::Faulted);
+    REQUIRE(limited.Vm.GetFaultInfo().Limit == Resource::Safepoints);
+    REQUIRE(limited.Vm.GetFaultInfo().Usage == 50001);
+
+    World tail;
+    REQUIRE(tail.Vm.RegisterQueryProvider(&provider));
+    tail.Config.PerformanceConfig.WatchdogClockInterval = 64;
+    tail.Config.WatchdogMs = 15;
+    tail.Vfs.Scripts[std::string(Entry)] = R"lua(
+local boot = require("@luauflow/boot")
+local Step = require("@luauflow/step")
+local function loop()
+    local b, out, dt, frame = coroutine.yield()
+    local n, count = Step.stepOnce(b, out, dt, frame)
+    b, out, dt, frame = coroutine.yield(n, count)
+    LF.query.delay()
+    coroutine.yield(32, 0)
+end
+return {schemaHashes = boot.schemaHashes, stepLoop = loop}
+)lua";
+    tail.Boot();
+    tail.Step();
+    REQUIRE(tail.Vm.BeginStep(0.01, 2).Status == StepStatus::Faulted);
+    REQUIRE(tail.Vfs.Log.find("Phase=Step at frame end") != std::string::npos);
+    REQUIRE(tail.Vm.GetOutboundView().Data == nullptr);
 }
 
 void WatchdogPhaseBudgets()
@@ -983,6 +1080,7 @@ int main(int argc, char** argv)
         {"Core.EventPayloadSnapshot", EventPayloadSnapshot},
         {"Core.EntityErrorIsolation", EntityErrorIsolation},
         {"Core.WatchdogAndErrorIsolation", WatchdogAndErrorIsolation},
+        {"Core.WatchdogClockSampling", WatchdogClockSampling},
         {"Core.WatchdogPhaseBudgets", WatchdogPhaseBudgets},
         {"Core.WatchdogReloadRollback", WatchdogReloadRollback},
         {"Core.ModuleLoadTiming", ModuleLoadTiming},

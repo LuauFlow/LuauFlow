@@ -196,7 +196,8 @@ int main(int argc, char** argv)
         policy.Limits.MaxExecutionSafepoints = 1000000000;
         REQUIRE(w.Vm.SetPolicy(policy));
     }
-    REQUIRE(arg(10) <= 1 && arg(11) <= 1);
+    if (arg(10)) w.Config.PerformanceConfig.WatchdogClockInterval = arg(10);
+    REQUIRE(arg(11) <= 1);
     w.Boot();
     std::vector<Handle> ids;
     for (unsigned i = 0; i < entities; ++i) ids.push_back(w.Spawn("Echo",i%100));

@@ -76,6 +76,7 @@ void CheckNestedPause(bool overflow)
     World world;
     world.Config.EnableDebugger = true;
     world.Config.WatchdogMs = 1000;
+    world.Config.PerformanceConfig.WatchdogClockInterval = 16;
     world.SetEntry("require('@luauflow/step').onPostStep(require('./nested'))");
     constexpr std::string_view source = R"lua(
 local function descend(depth, info)
@@ -152,6 +153,7 @@ void DebuggerPausedThreadStack()
     World world;
     world.Config.EnableDebugger = true;
     world.Config.WatchdogMs = 1000;
+    world.Config.PerformanceConfig.WatchdogClockInterval = 16;
     world.Config.FirstStepWatchdogMs = 150;
     world.SetEntry(R"lua(
 local LF = require('@luauflow/core')

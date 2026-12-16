@@ -346,6 +346,11 @@ bool Runtime::Boot(const RuntimeConfig& config)
         return false;
     }
 
+    if (!m_Config.PerformanceConfig.IsValid())
+    {
+        Fault("Invalid GC mode or WatchdogClockInterval");
+        return false;
+    }
     const auto& queues = m_Config.QueueConfig;
     if (!queues.IsValid())
     {

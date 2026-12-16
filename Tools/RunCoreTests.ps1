@@ -248,6 +248,7 @@ try {
             'Core.RuntimeQueueConfig'
             'Core.EntityErrorIsolation'
             'Core.WatchdogAndErrorIsolation'
+            'Core.WatchdogClockSampling'
             'Core.WatchdogPhaseBudgets'
             'Core.WatchdogReloadRollback'
             'Core.ModuleLoadTiming'

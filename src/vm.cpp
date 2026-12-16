@@ -467,6 +467,7 @@ void Runtime::BeginWatchdog(WatchdogPhase phase)
         timer.BudgetMs = m_Config.FirstStepWatchdogMs.value_or(m_Config.WatchdogMs);
         break;
     case WatchdogPhase::Step:
+        timer.UntilClock = m_Config.PerformanceConfig.WatchdogClockInterval;
         timer.BudgetMs = m_Config.WatchdogMs;
         break;
     case WatchdogPhase::None:
@@ -610,10 +611,20 @@ void Runtime::Interrupt(lua_State* state, int gc)
     if (!timer.BudgetMs || timer.Paused)
         return;
 
+    // Resource, deterministic and formula budgets above always run at every safepoint.
+    const auto interval = runtime.m_Config.PerformanceConfig.WatchdogClockInterval;
+    if (interval > 1 && timer.Phase == WatchdogPhase::Step && timer.UntilClock != 0)
+    {
+        if (--timer.UntilClock != 0) return;
+        timer.UntilClock = interval;
+    }
     if (runtime.m_TraceFrame) ++runtime.m_TraceFrame->ClockReads;
     const auto now = Clock::now();
     if (now >= timer.Deadline || timer.TimedOutThread == state)
     {
+        // A pcall can catch the first timeout. Sampling again could otherwise
+        // keep landing inside the same protected loop forever, even on Step.
+        timer.UntilClock = 0;
         if (runtime.m_LoadTimings)
         {
             runtime.LoadExpired(now);
@@ -2072,6 +2083,15 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     if (m_ExecutionExceeded || m_DeterministicBudgetExceeded)
         Fault(m_ExecutionExceeded ? "Execution safepoint budget exceeded" : "LuauFlow deterministic instruction budget exceeded",
             FaultKind::ResourceLimit, Resource::Safepoints);
+    if (resumeStatus == LUA_YIELD && m_State != RuntimeState::Faulted &&
+        m_Watchdog.Phase == WatchdogPhase::Step && m_Watchdog.BudgetMs &&
+        m_Config.PerformanceConfig.WatchdogClockInterval > 1)
+    {
+        // A final native query can exhaust the budget between the last sample and yield.
+        if (m_TraceFrame) ++m_TraceFrame->ClockReads;
+        if (Clock::now() >= m_Watchdog.Deadline)
+            Fault("LuauFlow Watchdog exceeded the execution budget Phase=Step at frame end");
+    }
     if (resumeStatus == LUA_BREAK && m_State != RuntimeState::Faulted)
     {
         m_Watchdog.Paused = true;

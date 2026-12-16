@@ -78,6 +78,7 @@ def main():
     p.add_argument("--detail", action="store_true", help="instrumented run, excluded from timing gates")
     p.add_argument("--native", action="store_true")
     p.add_argument("--watchdog", type=int, default=0)
+    p.add_argument("--interval", type=int, choices=(1, 8, 16, 32, 64), default=1)
     p.add_argument("--mode", help="restrict to one fixture")
     args = p.parse_args()
     if args.rounds < 1 or not 0 <= args.watchdog <= 0xffffffff:
@@ -99,8 +100,8 @@ def main():
                 wd = 50 if mode == "watchdog" else args.watchdog
                 path = args.out / ("-".join(map(str, [args.suite, *case, label, k])) + ".csv")
                 program = [directory / EXE, mode, count, entities, warm, n, int(args.native), wd,
-                           chunk[0] if chunk else 0, int(args.detail), 0, 0]
-                if label == "baseline": program.append(directory / "Scripts")
+                           chunk[0] if chunk else 0, int(args.detail), args.interval if label == "current" else 0, 0]
+                if label == "baseline" or (directory / "Scripts").is_dir(): program.append(directory / "Scripts")
                 command = list(map(str, program))
                 with path.open("x", encoding="utf8") as stream:
                     result = subprocess.run(command, stdout=stream, check=False)
