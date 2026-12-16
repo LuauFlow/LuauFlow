@@ -81,7 +81,17 @@ HFSM.register(LF.name("AI.AlertUnit"), Machine)
 
 ### Posting Internal Events
 
-Use `HFSM.post(ctx, "EventName", payload)` to enqueue an internal event for the current entity safely without reentrant state corruption.
+Use `HFSM.post(ctx, "EventName", payload)` to enqueue an internal event for the current entity safely without reentrant state corruption. Each post copies its payload by value. Handlers may use the snapshot for the duration of the callback. A waiter receives a separate copy and should save anything it needs before waiting again. In a deterministic VM supply ordered fields for every dictionary. Use children for named fields and element for dense array items. Ordinary VMs also accept dictionaries without a description. Cycles, buffers and functions are rejected. Reuse descriptions created at module load time.
+
+```luau
+local fields = {"item", "list"}
+local item = {fields = {"value"}}
+local shape = {children = {item = item, list = {element = item}}}
+local function send(ctx, payload)
+    HFSM.post(ctx, "Changed", payload, fields, shape)
+end
+```
+
 
 ---
 

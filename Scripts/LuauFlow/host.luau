@@ -24,6 +24,7 @@ export type Bindings = {
         growOutbound: Grow,
         internName: (string) -> number,
         moduleScope: () -> (string?, boolean),
+        isDenseArray: ((any) -> boolean)?,
         resolveHandleInfo: Resolve,
     },
     query: { [string]: (...any) -> ...any },

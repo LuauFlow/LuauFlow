@@ -87,6 +87,7 @@ export type EntityContext = {
     seed: number,
     _wait: WaitSlot,
     _waitPayload: Payload,
+    _directSnapshot: PayloadCopy,
     _waitWirePayloads: { [number]: Payload },
     _waitPayloadChildren: { [any]: PayloadCopy },
     _nextToken: number,
@@ -157,6 +158,8 @@ local contextMetatable = table.freeze({
             }
         elseif key == "bb" then
             slot = setmetatable({}, defaultBlackboardMetatable)
+        elseif key == "_directSnapshot" then
+            slot = { values = {}, children = {}, keys = {} }
         elseif key == "_waitPayload" or key == "_waitPayloadChildren" or key == "_waitWirePayloads" then
             slot = {}
         elseif key == "_pendingReemitEpoch" then
@@ -281,6 +284,14 @@ function Entity.clearAction(action: PendingActionSlot)
     end
 end
 
+-- A callback may freeze the borrowed table or install a metatable.
+-- Reuse only plain writable storage, including during failure cleanup.
+function Entity.resetPayload(value: Payload): Payload
+    if table.isfrozen(value) or getmetatable(value :: any) ~= nil then return {} end
+    table.clear(value)
+    return value
+end
+
 function Entity.release(ctx: EntityContext)
     entities[ctx.id] = nil
     local active = ctx.active
@@ -316,7 +327,7 @@ function Entity.release(ctx: EntityContext)
         table.clear(children)
     end
     if payload then
-        table.clear(payload)
+        payload = Entity.resetPayload(payload)
     end
     table.clear(ctx)
     -- Retain cleared storage for respawns, including contexts that never needed any slots.

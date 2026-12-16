@@ -1000,6 +1000,96 @@ void RuntimeIsolation()
 
 void RuntimePolicies()
 {
+    World small;
+    small.Config.MaxVMMemoryMB = 1;
+    // Force a real rejected allocation even if the framework shrinks in future.
+    small.SetEntry("local tooLarge = buffer.create(1024 * 1024)");
+    REQUIRE(!small.Vm.Boot(small.Config));
+    const auto& fault = small.Vm.GetFaultInfo();
+    REQUIRE(fault.Kind == FaultKind::ResourceLimit && fault.Limit == Resource::VMBytes);
+    REQUIRE(fault.Phase == FaultPhase::Boot && fault.Usage > 1024 * 1024);
+    REQUIRE(small.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::VMBytes)].Rejections != 0);
+    small.Config.MaxVMMemoryMB = 16;
+    small.Boot();
+    REQUIRE(small.Vm.GetFaultInfo().Kind == FaultKind::None);
+
+    REQUIRE(!small.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::VMBytes)].Rejections);
+    small.SetEntry("local oversized=buffer.create(16*1024*1024)");
+    HotReloadResult candidate;
+    REQUIRE(small.Vm.HotReload({&Entry, 1}, candidate) == HotReloadStatus::Failed);
+    REQUIRE(!candidate.Diagnostics.empty() && small.Vm.GetFaultInfo().Kind == FaultKind::None);
+    small.Step();
+    small.Vm.FaultExternal("unrelated");
+    REQUIRE(small.Vm.GetFaultInfo().Limit == Resource::None && small.Vm.GetFaultInfo().Usage == 0);
+
+    World caught;
+    caught.Config.MaxVMMemoryMB = 8;
+    caught.Vfs.Scripts["@acceptance/oom.luau"] = "return buffer.create(8*1024*1024)";
+    caught.SetEntry("assert(not pcall(require, './oom')) error('unrelated')");
+    REQUIRE(!caught.Vm.Boot(caught.Config));
+    REQUIRE(caught.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::VMBytes)].Rejections);
+    REQUIRE(caught.Vm.GetFaultInfo().Kind == FaultKind::Script && caught.Vm.GetFaultInfo().Usage == 0);
+
+    World prewarm;
+    prewarm.Config.MaxVMMemoryMB = 8;
+    prewarm.Vfs.Scripts[std::string(Entry)] = R"lua(
+local boot = require("@luauflow/boot")
+return {schemaHashes=boot.schemaHashes, stepLoop=function() buffer.create(8*1024*1024) end}
+)lua";
+    REQUIRE(!prewarm.Vm.Boot(prewarm.Config));
+    REQUIRE(prewarm.Vm.GetFaultInfo().Kind == FaultKind::ResourceLimit);
+    REQUIRE(prewarm.Vm.GetFaultInfo().Limit == Resource::VMBytes);
+
+    World recovering;
+    recovering.Config.MaxVMMemoryMB = 8;
+    recovering.SetEntry(R"lua(
+local frame = 0
+require("@luauflow/step").onPostStep(function()
+    frame += 1
+    if frame == 1 then assert(not pcall(buffer.create, 8*1024*1024))
+    else error("unrelated script error") end
+end)
+)lua");
+    recovering.Boot();
+    recovering.Step();
+    REQUIRE(recovering.Vm.GetFaultInfo().Kind == FaultKind::None);
+    REQUIRE(recovering.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::VMBytes)].FirstFrame == 1);
+    REQUIRE(recovering.Vm.BeginStep(0.01, 2).Status == StepStatus::Faulted);
+    REQUIRE(recovering.Vm.GetFaultInfo().Limit == Resource::None);
+
+    World lazy;
+    lazy.Config.MaxVMMemoryMB = 8;
+    lazy.Vfs.Scripts["@acceptance/oom.luau"] = "return buffer.create(8*1024*1024)";
+    lazy.SetEntry("require('@luauflow/step').onPostStep(function() require('./oom') end)");
+    lazy.Boot();
+    REQUIRE(lazy.Vm.BeginStep(0.01, 3).Status == StepStatus::Faulted);
+    REQUIRE(lazy.Vm.GetFaultInfo().Kind == FaultKind::ResourceLimit);
+    REQUIRE(lazy.Vm.GetFaultInfo().Limit == Resource::VMBytes && lazy.Vm.GetFaultInfo().FrameIndex == 3);
+
+    World fatal;
+    fatal.Config.MaxVMMemoryMB = 8;
+    fatal.SetEntry("require('@luauflow/step').onPostStep(function() buffer.create(8*1024*1024) end)");
+    fatal.Boot();
+    REQUIRE(fatal.Vm.BeginStep(0.01, 7).Status == StepStatus::Faulted);
+    REQUIRE(fatal.Vm.GetFaultInfo().Kind == FaultKind::ResourceLimit);
+    REQUIRE(fatal.Vm.GetFaultInfo().Limit == Resource::VMBytes && fatal.Vm.GetFaultInfo().FrameIndex == 7);
+    REQUIRE(fatal.Vm.GetFaultInfo().Usage > 8 * 1024 * 1024);
+
+    World idle;
+    idle.SetEntry("");
+    RuntimePolicy inboundLimit;
+    inboundLimit.Limits.MaxInboundMessagesPerStep = 2;
+    REQUIRE(idle.Vm.SetPolicy(inboundLimit));
+    idle.Boot();
+    const Core::Signal ping{1, 0, {}};
+    idle.Send({}, ping);
+    idle.Send({}, ping);
+    REQUIRE(idle.Vm.WriteInboundRaw(Core::Id::Signal, {}, &ping, ping.WireSize) == BufferStatus::InvalidCapacity);
+    idle.Step();
+    idle.Step();
+    const auto& inbound = idle.Vm.GetResourceStats().Usage[static_cast<unsigned>(Resource::Inbound)];
+    REQUIRE(inbound.Current == 0 && inbound.Peak == 2 && inbound.Rejections == 1 && inbound.FirstFrame == 0);
+
     ActionWorld world(true);
     RuntimePolicy policy;
     policy.RestrictIntents = true;

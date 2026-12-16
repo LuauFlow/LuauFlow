@@ -4,7 +4,7 @@ local Core = require("@luauflow-gen/Core.buffer.gen")
 local Clock = require("@luauflow/clock")
 local Debug = require("@luauflow/debug")
 local Entity = require("@luauflow/entity")
-local Ordered = require("@luauflow/ordered")
+local Snapshot = require("@luauflow/payload_snapshot")
 local Schema = require("@luauflow/schema")
 local Timer = require("@luauflow/timer")
 local Wire = require("@luauflow/wire")
@@ -188,7 +188,7 @@ function Scheduler.waitEvent(ctx: Context, name: string | number, timeout: numbe
         return nil
     end
     checkWait(ctx)
-    table.clear(ctx._waitPayload)
+    ctx._waitPayload = Entity.resetPayload(ctx._waitPayload)
     if timeout ~= nil then
         assert(timeout >= 0, "Invalid event timeout")
         ctx._wait.timer = Timer.schedule(Clock.now + timeout, false, onTimer, ctx)
@@ -197,49 +197,11 @@ function Scheduler.waitEvent(ctx: Context, name: string | number, timeout: numbe
     return coroutine.yield(WAITING)
 end
 
-local function copyPayload(dst: { [any]: any }, children: { [any]: Entity.PayloadCopy },
-    src: { [any]: any }, fields: { any }?, arraysOnly: boolean)
-    if dst == src then
-        return
-    end
-    table.clear(dst)
-    local count = if fields then #fields else #src
-    for i = 1, count do
-        local key = if fields then fields[i] else i
-        local value = src[key]
-        if type(value) == "table" then
-            local child = children[key]
-            if not child then
-                child = { values = {}, children = {}, keys = {} }
-                children[key] = child
-            end
-            local keys = if arraysOnly then nil else Ordered.keys(value, nil, child.keys)
-            copyPayload(child.values, child.children, value, keys, arraysOnly)
-            value = child.values
-        end
-        dst[key] = value
-    end
-end
-
 function Scheduler.event(ctx: Context, name: string, payload: Entity.Payload, nameId: number?,
-    fields: { string }?, wireMeta: Shape.Meta?)
+    fields: { string }?, wireMeta: Shape.Meta?, captured: Entity.PayloadCopy?)
     local wait = rawget(ctx, "_wait")
     if wait and wait.state == "Event" and (wait.event == name or wait.event == nameId) then
-        if wireMeta then
-            local slots = ctx._waitWirePayloads
-            local id = wireMeta.MessageId
-            local snapshot = slots[id]
-            if not snapshot then
-                snapshot = {}
-                slots[id] = snapshot
-            end
-            Shape.copy(wireMeta.Fields, snapshot, payload)
-            wake(ctx, snapshot)
-        else
-            copyPayload(ctx._waitPayload, ctx._waitPayloadChildren, payload, Ordered.keys(payload, fields),
-                not Ordered.hasLegacyEnumeration)
-            wake(ctx, ctx._waitPayload)
-        end
+        wake(ctx, Snapshot.forWait(ctx, payload, fields, wireMeta, captured))
     end
 end
 
@@ -320,7 +282,7 @@ function Scheduler.interrupt(ctx: Context): number
     end
     local payload = rawget(ctx, "_waitPayload")
     if payload then
-        table.clear(payload)
+        ctx._waitPayload = Entity.resetPayload(payload)
     end
     return token
 end

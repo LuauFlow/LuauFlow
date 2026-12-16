@@ -242,6 +242,7 @@ try {
             'Core.DebuggerPausedThreadStack'
             'Core.HandleGenerationAndPayload'
             'Core.GhostTokenAndConcurrentWait'
+            'Core.EventPayloadSnapshot'
             'Core.EntityErrorIsolation'
             'Core.WatchdogAndErrorIsolation'
             'Core.WatchdogPhaseBudgets'

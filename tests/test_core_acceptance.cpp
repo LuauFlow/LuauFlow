@@ -364,6 +364,37 @@ void GhostTokenAndConcurrentWait()
     world.Step();
 }
 
+void EventPayloadSnapshot()
+{
+    for (const bool deterministic : {false, true})
+    {
+        World world;
+        world.SetFixture("snapshots.luau");
+        // Isolate script allocation from GC shrinking dormant coroutine stacks.
+        world.Config.GCStepBudgetKB = 0;
+        if (deterministic) world.EnableDeterministicExecution();
+        world.Boot();
+        world.Spawn("Queue");
+        world.Spawn("Wait");
+        world.Spawn("Wait", 1);
+        world.Spawn("Rejected");
+        world.Begin(2);
+        FrameReader first(world.Vm.GetOutboundView());
+        REQUIRE(Payload<Core::EmitSignal>(first.Next()).Param == 10);
+        REQUIRE(Payload<Core::EmitSignal>(first.Next()).Param == 20);
+        world.Vm.EndStep();
+        world.Begin(2);
+        FrameReader second(world.Vm.GetOutboundView());
+        REQUIRE(Payload<Core::EmitSignal>(second.Next()).Param == 37);
+        REQUIRE(Payload<Core::EmitSignal>(second.Next()).Param == 38);
+        world.Vm.EndStep();
+        for (int frame = 0; frame < 100; ++frame) world.Step();
+        const auto allocated = world.Vm.GetStats().AllocatedBytes;
+        for (int frame = 0; frame < 500; ++frame) world.Step();
+        REQUIRE(world.Vm.GetStats().AllocatedBytes == allocated);
+    }
+}
+
 void EntityErrorIsolation()
 {
     for (bool deterministic : {false, true})
@@ -862,6 +893,7 @@ int main(int argc, char** argv)
         {"Core.DebuggerPausedThreadStack", DebuggerPausedThreadStack},
         {"Core.HandleGenerationAndPayload", HandleGenerationAndPayload},
         {"Core.GhostTokenAndConcurrentWait", GhostTokenAndConcurrentWait},
+        {"Core.EventPayloadSnapshot", EventPayloadSnapshot},
         {"Core.EntityErrorIsolation", EntityErrorIsolation},
         {"Core.WatchdogAndErrorIsolation", WatchdogAndErrorIsolation},
         {"Core.WatchdogPhaseBudgets", WatchdogPhaseBudgets},

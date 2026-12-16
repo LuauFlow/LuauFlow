@@ -206,7 +206,10 @@ bool Runtime::BootNumericFormulas()
         m_InNumericEval = true;
         m_NumericSafepointsRemaining = m_Config.NumericFormulaSafepointBudget;
         m_NumericBudgetExceeded = false;
+        const auto rejected = Usage(Resource::VMBytes).Rejections;
         const int loadStatus = ProtectedCall(m_FormulaThread, LoadFormula, &load);
+        if (loadStatus != LUA_OK && rejected != Usage(Resource::VMBytes).Rejections)
+            RecordVmLimit();
         m_InNumericEval = false;
         if (loadStatus != LUA_OK)
             return false;

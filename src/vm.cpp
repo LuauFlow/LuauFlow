@@ -42,6 +42,31 @@ const char* ErrorText(lua_State* state)
         lua_tostring(state, -1) : "Luau operation failed";
 }
 
+constexpr char ModuleMemoryLimit[] = "LuauFlow VM memory limit exceeded loading a module";
+
+// Only the predicate escapes the VM. Never expose table traversal order.
+int IsDenseArray(lua_State* state)
+{
+    luaL_checktype(state, 1, LUA_TTABLE);
+    const int length = lua_objlen(state, 1);
+    int count = 0;
+    lua_pushnil(state);
+    while (lua_next(state, 1))
+    {
+        lua_pop(state, 1);
+        const double key = lua_type(state, -1) == LUA_TNUMBER ? lua_tonumber(state, -1) : 0;
+        if (key < 1 || key > length || std::trunc(key) != key)
+        {
+            lua_pop(state, 1);
+            lua_pushboolean(state, 0);
+            return 1;
+        }
+        ++count;
+    }
+    lua_pushboolean(state, count == length);
+    return 1;
+}
+
 int DeterministicToString(lua_State* state)
 {
     const auto type = lua_type(state, 1);
@@ -385,6 +410,7 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
     const auto limit = std::uint64_t{config.MaxVMMemoryMB} * 1024 * 1024;
     if (newSize > limit || base > limit - newSize)
     {
+        runtime.m_RejectedVmBytes = newSize > UINT64_MAX - base ? UINT64_MAX : base + newSize;
         auto& memory = runtime.Usage(Resource::VMBytes);
         if (!memory.Rejections++) memory.FirstFrame = runtime.m_FrameIndex;
         ++stats.AllocationFailures;
@@ -393,6 +419,7 @@ void* Runtime::AllocTrampoline(void* context, void* ptr, std::size_t oldSize, st
     void* result = config.Alloc ? config.Alloc(config.UserData, ptr, previous, newSize) : std::realloc(ptr, newSize);
     if (!result)
     {
+        runtime.m_RejectedVmBytes = 0;
         ++stats.AllocationFailures;
         return nullptr;
     }
@@ -559,6 +586,7 @@ int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void
             *error = "Could not reserve stack space for protected Luau call";
         if (logError)
             Log(LogLevel::Error, "Could not reserve stack space for protected Luau call");
+        RecordVmLimit();
         return LUA_ERRMEM;
     }
     const int top = lua_gettop(state);
@@ -566,8 +594,18 @@ int Runtime::ProtectedCall(lua_State* state, void (*fn)(lua_State*, void*), void
     lua_getref(state, m_TrampolineRef);
     lua_pushlightuserdata(state, &operation);
     const int status = lua_pcall(state, 1, 0, 0);
+    // A script may catch require() failures and continue. Propagate a nested
+    // budget rejection only while the same error leaves the importing module.
+    if (fn == ExecuteModule && m_LastLimit == Resource::VMBytes && status != LUA_ERRMEM &&
+        (status == LUA_OK || std::string_view(ErrorText(state)) != ModuleMemoryLimit))
+    {
+        m_LastLimit = Resource::None;
+        m_LastLimitValue = 0;
+    }
     if (status != LUA_OK)
     {
+        if (status == LUA_ERRMEM)
+            RecordVmLimit();
         if (error && error->empty())
             *error = ErrorText(state);
         if (logError)
@@ -582,6 +620,7 @@ bool Runtime::BootVm()
     m_Lua = lua_newstate(AllocTrampoline, this);
     if (!m_Lua)
     {
+        RecordVmLimit();
         Log(LogLevel::Error, "Luau VM allocation failed");
         return false;
     }
@@ -592,6 +631,7 @@ bool Runtime::BootVm()
     m_TrampolineRef = CreateLuauProtectedTrampoline(m_Lua);
     if (m_TrampolineRef <= LUA_REFNIL)
     {
+        RecordVmLimit();
         Log(LogLevel::Error, "Luau protected trampoline allocation failed");
         return false;
     }
@@ -602,6 +642,7 @@ bool Runtime::BootVm()
     if (m_Inbound->FrontStorage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok ||
         m_Outbound->Storage().BindLuauBuffer(m_Lua, m_TrampolineRef) != BufferStatus::Ok)
     {
+        RecordVmLimit();
         Log(LogLevel::Error, "Luau frame buffer allocation failed");
         return false;
     }
@@ -1028,8 +1069,17 @@ void Runtime::ExecuteModule(lua_State* state, void* context)
     lua_setreadonly(state, LUA_GLOBALSINDEX, true);
 
     const char* bytes = load.Compiled ? load.Compiled : reinterpret_cast<const char*>(load.Bytes);
+    // luau_load converts LUA_ERRMEM into a generic loader error on the Lua stack.
+    const auto rejected = load.Owner.Usage(Resource::VMBytes).Rejections;
     if (luau_load(state, load.Script.Path.c_str(), bytes, load.Size, 0) != LUA_OK)
+    {
+        if (rejected != load.Owner.Usage(Resource::VMBytes).Rejections)
+        {
+            load.Owner.RecordVmLimit();
+            lua_pushstring(state, ModuleMemoryLimit);
+        }
         lua_error(state);
+    }
     if (load.Owner.m_Config.EnableDebugger && !load.Owner.m_Config.DeterministicExecution)
     {
         load.Script.DebugClosure = lua_ref(state, -1);
@@ -1108,8 +1158,14 @@ int Runtime::Require(lua_State* state)
     auto& runtime = FromVm(state);
     if (!importer && (runtime.m_Policy.CheckModule || runtime.m_Policy.RestrictModules))
         luaL_error(state, "require must be called with a module origin");
+    const auto rejected = runtime.Usage(Resource::VMBytes).Rejections;
     auto* module = runtime.FindModule(state, {request, length},
         importer ? std::string_view(importer, importerLength) : std::string_view{});
+    if (!module && rejected != runtime.Usage(Resource::VMBytes).Rejections && runtime.m_LastLimit == Resource::VMBytes)
+    {
+        lua_pushstring(state, ModuleMemoryLimit);
+        lua_error(state);
+    }
     if (!module)
         luaL_error(state, "Unable to require module '%s'", request);
     if (runtime.m_ExecutingModule &&
@@ -1178,7 +1234,7 @@ bool OwnsLiveFrameworkState(std::string_view path)
     constexpr std::string_view modules[] = {
         "@luauflow/boot", "@luauflow/step", "@luauflow/core", "@luauflow/entity", "@luauflow/hfsm",
         "@luauflow/actions", "@luauflow/scheduler", "@luauflow/clock", "@luauflow/debug", "@luauflow/host", "@luauflow/inbound",
-        "@luauflow/presentation", "@luauflow/schema", "@luauflow/timer", "@luauflow/wire"
+        "@luauflow/presentation", "@luauflow/payload_snapshot", "@luauflow/schema", "@luauflow/timer", "@luauflow/wire"
     };
     return std::ranges::find(modules, path) != std::end(modules);
 }
@@ -1281,6 +1337,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
         return finish(HotReloadStatus::Ok);
 
     Reload reload{m_Names->CreateCandidate(), result, {}, {}, {}};
+    m_LastLimit = Resource::None;
+    m_LastLimitValue = 0;
+    m_RejectedVmBytes = 0;
     m_Reload = &reload;
     m_Phase = FramePhase::Ending;
     BeginWatchdog(WatchdogPhase::HotReload);
@@ -1404,6 +1463,12 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     m_Phase = FramePhase::Idle;
     if (reload.Failed)
     {
+        if (m_LastLimit != Resource::None)
+        {
+            const auto resource = m_LastLimit == Resource::VMBytes ? "VMBytes" :
+                std::to_string(static_cast<unsigned>(m_LastLimit));
+            result.Diagnostics.push_back("Candidate resource " + resource + " requested " + std::to_string(m_LastLimitValue));
+        }
         result.MigratedEntities = 0;
         result.Diagnostics.push_back(LoadDiagnostic(m_HotReloadTimings));
         if (!reload.Error.empty())
@@ -1411,6 +1476,9 @@ HotReloadStatus Runtime::HotReload(std::span<const std::string_view> changedModu
     }
     Usage(Resource::LoadedModules).Current = m_Modules.size() + (m_Config.EnableNumericEval ? m_NumericFormulaModules.size() : 0);
     Usage(Resource::Names).Current = m_Names->Count();
+    m_LastLimit = Resource::None;
+    m_LastLimitValue = 0;
+    m_RejectedVmBytes = 0;
     if (restart) return finish(HotReloadStatus::RestartRequired);
     return finish(reload.Failed ? HotReloadStatus::Failed : HotReloadStatus::Ok);
 }
@@ -1593,8 +1661,11 @@ void Runtime::CreateStepThread(lua_State* state, void* context)
     if (runtime.ProtectedCall(thread, [](lua_State* step, void*) { luaL_sandboxthread(step); }, nullptr) != LUA_OK)
         luaL_error(state, "Could not sandbox StepThread");
     lua_getref(thread, runtime.m_EntryRef);
-    if (lua_resume(thread, nullptr, 0) != LUA_YIELD)
+    const int status = lua_resume(thread, nullptr, 0);
+    if (status != LUA_YIELD)
     {
+        if (status == LUA_ERRMEM)
+            runtime.RecordVmLimit();
         runtime.Log(LogLevel::Error, ErrorText(thread));
         luaL_error(state, "StepThread did not yield at the prewarm boundary");
     }
@@ -1616,6 +1687,7 @@ std::span<const Runtime::BuiltinBinding> Runtime::BuiltinBindings()
         {{Group::Global, "actionId", "(nameId: number) -> number", true}, ActionId},
         {{Group::Native, "growOutbound", "(cursor: number, required: number) -> (buffer?, number)"}, GrowOutbound},
         {{Group::Native, "internName", "(name: string) -> number"}, InternNameNative},
+        {{Group::Native, "isDenseArray", "(value: any) -> boolean"}, IsDenseArray},
         {{Group::Native, "moduleScope", "() -> (string?, boolean)"}, ModuleScope},
         {{Group::Native, "resolveHandleInfo", "(id: number) -> (any, number)"}, ResolveHandleInfo},
         {{Group::Native, "now", "() -> number", true}, Now},
@@ -1911,7 +1983,15 @@ StepResult Runtime::ResumeFrame(int argumentCount)
     if (resumeStatus != LUA_YIELD)
     {
         Log(LogLevel::Error, ErrorText(thread));
-        Fault("StepThread did not yield at the end of the frame");
+        const bool failedRequire = m_LastLimit == Resource::VMBytes &&
+            std::string_view(ErrorText(thread)) == ModuleMemoryLimit;
+        if (m_RejectedVmBytes && (resumeStatus == LUA_ERRMEM || failedRequire))
+        {
+            RecordVmLimit();
+            Fault("Step exceeded VM memory limit", FaultKind::ResourceLimit, Resource::VMBytes);
+        }
+        else
+            Fault("StepThread did not yield at the end of the frame");
         return DiscardFrame();
     }
 
@@ -2008,6 +2088,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
         m_DeterministicInterrupts = 0;
     }
 
+    m_RejectedVmBytes = 0;
     s_ActiveStep = this;
     m_Phase = FramePhase::Preparing;
     auto status = DrainStaging();
@@ -2032,6 +2113,7 @@ StepResult Runtime::BeginStep(double dt, std::uint32_t frameIndex)
     }
 
     m_NextInboundCount = static_cast<std::uint32_t>(m_Inbound->m_EventEnd - m_Inbound->m_EventHead);
+    Usage(Resource::Inbound).Current = m_NextInboundCount;
     m_ExecutionExceeded = false;
     Usage(Resource::Queries).Current = 0;
     Usage(Resource::Safepoints).Current = 0;

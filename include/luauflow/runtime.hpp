@@ -342,6 +342,9 @@ private:
     std::vector<std::uint16_t> m_AllowedIntents;
     RuntimeResourceStats m_Resources{};
     RuntimeFaultInfo m_FaultInfo{};
+    // Rejections are recoverable until a protected VM boundary reports OOM.
+    std::uint64_t m_RejectedVmBytes = 0;
+    void RecordVmLimit();
     Resource m_LastLimit = Resource::None;
     std::uint64_t m_LastLimitValue = 0;
     void FailLoadBudget(Resource limit, std::uint64_t value);

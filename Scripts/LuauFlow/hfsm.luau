@@ -7,6 +7,7 @@ local Host = require("@luauflow/host")
 local LF = require("@luauflow/core")
 local Ordered = require("@luauflow/ordered")
 local Pool = require("@luauflow/pool")
+local Snapshot = require("@luauflow/payload_snapshot")
 local Scheduler = require("@luauflow/scheduler")
 
 local HFSM = {}
@@ -35,7 +36,7 @@ export type Definition = {
 }
 
 type ExitHook = (Context, number) -> ()
-type Work = { id: number, target: string?, event: string?, payload: Entity.Payload, fields: { string } }
+type Work = { id: number, target: string?, event: string?, snapshot: Entity.PayloadCopy, path: { any } }
 local exitHooks: { ExitHook } = {}
 type Registration = { machine: Machine, owner: string? }
 type Migration = { ctx: Context, machine: Machine }
@@ -45,11 +46,11 @@ local reload: Reload? = nil
 local pendingMigrations: { Migration }? = nil
 local work: { Work } = {}
 local workPool = Pool.new(function(): Work
-    return { id = 0, target = nil, event = nil, payload = {}, fields = {} }
+    return { id = 0, target = nil, event = nil, snapshot = Snapshot.new(), path = {} }
 end, function(item: Work)
     item.target, item.event = nil, nil
-    table.clear(item.payload)
-    table.clear(item.fields)
+    Snapshot.clear(item.snapshot)
+    table.clear(item.path)
 end)
 
 local function compileStates(
@@ -272,8 +273,8 @@ function HFSM.transition(ctx: Context, path: string, eventId: number?)
 end
 
 function HFSM.dispatch(ctx: Context, name: string, payload: Entity.Payload, eventId: number?,
-    fields: { string }?, wireMeta: any?)
-    Scheduler.event(ctx, name, payload, eventId, fields, wireMeta)
+    fields: { string }?, wireMeta: any?, captured: Entity.PayloadCopy?)
+    Scheduler.event(ctx, name, payload, eventId, fields, wireMeta, captured)
     for i = #ctx.active, 1, -1 do
         local handlers = ctx.active[i].on
         local handler = if handlers then handlers[name] else nil
@@ -293,16 +294,14 @@ local function transitionLater(ctx: Context, path: string)
     table.insert(work, item)
 end
 
-function HFSM.post(ctx: Context, name: string, payload: Entity.Payload?, fields: { string }?)
+function HFSM.post(ctx: Context, name: string, payload: Entity.Payload?, fields: { string }?, shape: Snapshot.Description?)
     local item = Pool.acquire(workPool)
     item.id, item.event = ctx.id, name
     if payload then
-        local names = Ordered.keys(payload, fields, item.fields)
-        if fields then
-            table.move(fields, 1, #fields, 1, item.fields)
-        end
-        for _, key in ipairs(names) do
-            item.payload[key] = payload[key]
+        local ok, message = Debug.protect(Snapshot.capture, item.snapshot, item.path, payload, fields, shape)
+        if not ok then
+            Pool.release(workPool, item)
+            error(message, 0)
         end
     end
     table.insert(work, item)
@@ -317,7 +316,7 @@ function HFSM.flushPendingTransitions()
             if target then
                 ok, message = Debug.protect(HFSM.transition, ctx, target)
             else
-                ok, message = Debug.protect(HFSM.dispatch, ctx, event :: string, item.payload, nil, item.fields)
+                ok, message = Debug.protect(HFSM.dispatch, ctx, event :: string, item.snapshot.values, nil, nil, nil, item.snapshot)
             end
             if not ok then
                 HFSM.fault(ctx, message)

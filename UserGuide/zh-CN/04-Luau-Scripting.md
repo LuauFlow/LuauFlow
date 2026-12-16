@@ -81,7 +81,17 @@ HFSM.register(LF.name("AI.AlertUnit"), Machine)
 
 ### 内部事件投递
 
-在状态机回调内部如需异步触发当前实体的事件，使用 `HFSM.post(ctx, "EventName", payload)`，它会在当前帧安全排入处理队列，避免重入破坏状态不变量。
+在状态机回调内部如需异步触发当前实体的事件，使用 `HFSM.post(ctx, "EventName", payload)`，它会在当前帧安全排入处理队列，避免重入破坏状态不变量。每次 post 按值复制数据。处理器只在回调期间使用该快照，waitEvent 收到独立副本，下一次等待前请保存仍需使用的值。确定性脚本需为每层字典给出有序字段。用 children 描述字段，用 element 描述稠密数组的元素。普通模式也接受省略描述的字典。循环引用、buffer 和函数会被拒绝。可在模块加载期创建并复用描述。
+
+```luau
+local fields = {"item", "list"}
+local item = {fields = {"value"}}
+local shape = {children = {item = item, list = {element = item}}}
+local function send(ctx, payload)
+    HFSM.post(ctx, "Changed", payload, fields, shape)
+end
+```
+
 
 ---
 

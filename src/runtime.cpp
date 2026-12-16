@@ -260,7 +260,8 @@ void Runtime::Fault(const char* message, FaultKind kind, Resource limit)
             m_Phase == FramePhase::Preparing ? FaultPhase::Step : m_Phase == FramePhase::Ending ? FaultPhase::EndStep :
             m_Phase == FramePhase::Idle ? FaultPhase::Idle : FaultPhase::Dispatch;
         info.Limit = limit;
-        info.Usage = limit == m_LastLimit ? m_LastLimitValue : Usage(limit).Current;
+        info.Usage = limit == Resource::None ? 0 :
+            limit == m_LastLimit ? m_LastLimitValue : Usage(limit).Current;
         if (m_ExecutingModule)
             std::snprintf(info.Module, sizeof(info.Module), "%s", m_ExecutingModule->Path.c_str());
         std::snprintf(info.Text, sizeof(info.Text), "%s", message);
@@ -268,6 +269,15 @@ void Runtime::Fault(const char* message, FaultKind kind, Resource limit)
     ClearDebugPause();
     m_State = RuntimeState::Faulted;
     Log(LogLevel::Error, message);
+}
+
+void Runtime::RecordVmLimit()
+{
+    if (m_RejectedVmBytes)
+    {
+        m_LastLimit = Resource::VMBytes;
+        m_LastLimitValue = m_RejectedVmBytes;
+    }
 }
 
 void Runtime::RecordBufferFailure(BufferStatus status, const char* message, bool fatal)
@@ -304,6 +314,7 @@ bool Runtime::Boot(const RuntimeConfig& config)
     m_Resources = {};
     m_LastLimit = Resource::None;
     m_LastLimitValue = 0;
+    m_RejectedVmBytes = 0;
     m_FaultInfo = {};
     m_NextInboundCount = 0;
     m_PolicyHash = 0;
@@ -396,9 +407,9 @@ bool Runtime::Boot(const RuntimeConfig& config)
     m_Names.swap(previousNames);
     if (!BootVm() || m_State == RuntimeState::Faulted)
     {
+        Fault("Runtime boot failed", m_LastLimit != Resource::None ? FaultKind::ResourceLimit : FaultKind::Script, m_LastLimit);
         Close();
         m_Names.swap(previousNames);
-        Fault("Runtime boot failed", m_LastLimit != Resource::None ? FaultKind::ResourceLimit : FaultKind::Script, m_LastLimit);
         return false;
     }
     if (m_Config.DeterministicExecution)
