@@ -16,6 +16,8 @@
 #include <time.h>
 #endif
 
+#include "performance_probe.hpp"
+
 namespace
 {
 using namespace acceptance;
@@ -52,6 +54,7 @@ int Processor()
 
 void StampGC(lf::GCTraceStamp& out) noexcept
 {
+    probe::SampleGC();
     out.Stamp = Ns({}, Clock::now());
     out.Cpu = Cpu();
     out.Processor = Processor();
@@ -275,13 +278,18 @@ local function consume(ctx, batch)
     return code;
 }
 
-void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsigned warm)
+void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsigned warm,
+           const std::vector<probe::Frame>& probes, unsigned world, bool detail)
 {
-    std::puts("frame,stamp,wall,cpu,submit,begin,verifyEnd,gc,vm,allocated,core0,core1,staging,seal,resume,validate,tickets,"
+    std::printf("frame,stamp,wall,cpu,submit,begin,verifyEnd,gc,vm,allocated,core0,core1,staging,seal,resume,validate,tickets,"
         "preflight,dispatch,timer,scheduler,hfsm,post,decode,write,interrupts,safepoints,clocks,steps,assists,cycles,heap,freed,"
         "pause,mark,remark,atomic,sweep,assistPause,assistMark,assistRemark,assistAtomic,assistSweep,gcBudgetKB,"
         "gcStart,gcEnd,gcCpu,gcTid,gcCore0,gcCore1,heapBeforeGC,gcWorkKB,gcSegments,gcReason,"
         "gcNewBytes,gcLiveHeap,gcDebtBytes,gcCycleFrames,gcGrowingCycles,peakVM");
+    if (!probes.empty())
+        std::printf(",runtimeId,world,voluntary,involuntary,minor,major,threadNs,rawDelta,"
+                    "gcVoluntary,gcInvoluntary,gcMinor,gcMajor,gcThreadNs,gcRawDelta");
+    std::puts("");
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const auto& s = rows[i];
@@ -294,7 +302,8 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
         if (trace.Capacity)
         {
             REQUIRE(t.Frame == i + warm + 2 && t.RuntimeId != 0 && t.ExplicitGC == s.GC);
-            REQUIRE(t.Safepoints && (t.ScriptMask & 63u) == 63u && t.HeapBytes);
+            REQUIRE(t.Safepoints && t.HeapBytes);
+            REQUIRE(detail ? (t.ScriptMask & 63u) == 63u : !t.ScriptMask);
         }
         for (auto v : {t.Staging,t.Seal,t.Resume,t.Validate,t.Tickets}) emit(v);
         for (auto v : t.Script) emit(v);
@@ -317,17 +326,25 @@ void Print(const std::vector<Sample>& rows, const RuntimeTraceRing& trace, unsig
         emit(t.GCCycleFrames);
         emit(t.GCGrowingCycles);
         emit(s.PeakVM);
+        if (!probes.empty())
+        {
+            emit(t.RuntimeId);
+            emit(world);
+            REQUIRE((probes[i].Samples == 2) == (t.GCSegments != 0));
+            probe::EmitFrame(probes[i]);
+        }
         std::puts("");
     }
 }
 
 // Four live worlds with interleaved Steps, separate frame samples and per-world gates.
-void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
+void MultiPressure(World& source, unsigned warm, unsigned n, bool traceGC, bool detail)
 {
     struct Instance
     {
         std::vector<RuntimeFrameTrace> Frames;
         std::vector<Sample> Samples;
+        std::vector<probe::Frame> Probes;
         RuntimeTraceRing Trace{};
         World W;
     };
@@ -343,12 +360,13 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
         w.Config.EnableNativeCodegen = source.Config.EnableNativeCodegen;
         w.Config.WatchdogMs = source.Config.WatchdogMs;
         instance.Samples.resize(n);
-        if (detail)
+        if (traceGC)
         {
+            instance.Probes.resize(n);
             instance.Frames.resize(n);
             instance.Trace = {instance.Frames.data(), n, 0, StampGC};
             w.Config.Trace = &instance.Trace;
-            Instrument(w);
+            if (detail) Instrument(w);
         }
         w.Boot();
         std::fprintf(stderr, "LF_WORLD %u %u\n", i, chunks[i]);
@@ -361,6 +379,7 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
             auto& w = instances[i].W;
             const auto& stats = w.Vm.GetStats();
             const auto lastAlloc = stats.AllocatedBytes, lastGC = stats.GCNanoseconds;
+            if (traceGC && frame >= warm) probe::Begin(instances[i].Probes[frame-warm]);
             const int core = Processor();
             const auto cpu = Cpu();
             const auto start = Clock::now();
@@ -368,6 +387,7 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
             const auto finish = Clock::now();
             const auto spent = Cpu() - cpu;
             const int to = Processor();
+            if (traceGC && frame >= warm) probe::End();
             REQUIRE(w.Vm.GetState() == RuntimeState::Running && !stats.AllocationFailures);
             if (frame >= warm)
                 instances[i].Samples[frame-warm] = {Ns({},start),Ns(start,finish),spent,0,0,Ns(start,finish),
@@ -375,7 +395,7 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
         }
     }
     for (unsigned i=0; i<4; ++i)
-        Print(instances[i].Samples, instances[i].Trace, warm);
+        Print(instances[i].Samples, instances[i].Trace, warm, instances[i].Probes, i, detail);
 }
 }
 
@@ -386,10 +406,18 @@ int main(int argc, char** argv)
     const std::string_view mode(argv[1]);
     auto arg = [argv](int index) { return static_cast<unsigned>(std::strtoul(argv[index], nullptr, 10)); };
     const auto count = arg(2), entities = arg(3), warm = arg(4), n = arg(5);
-    const bool detail = arg(9) != 0;
+    if (mode == "control" || mode == "calibrate" || mode == "selftest")
+    {
+        probe::Control(n, mode == "calibrate", mode == "selftest");
+        return 0;
+    }
+    REQUIRE(arg(9) <= 2);
+    const bool traceGC = arg(9) != 0, detail = arg(9) == 1;
+    if (traceGC) probe::Identity();
     REQUIRE(n && n <= 1000000 && warm <= 1000000 && count <= 10000 && entities <= 10000 && (entities || !count));
     std::vector<Sample> rows(n);
-    std::vector<RuntimeFrameTrace> buffer(detail ? n : 0);
+    std::vector<probe::Frame> probes(traceGC && mode != "multi" ? n : 0);
+    std::vector<RuntimeFrameTrace> buffer(probes.size());
     RuntimeTraceRing trace{buffer.data(), buffer.size()};
     World w;
     if (argc >= 13)
@@ -411,11 +439,11 @@ int main(int argc, char** argv)
         script.insert(script.find("return table.freeze(M)"),
             "local original = M.write_EmitSignal\nM.write_EmitSignal = function(...) return original(...) end\n");
     }
-    if (detail && mode != "multi")
+    if (traceGC && mode != "multi")
     {
         trace.SampleGC = StampGC;
         w.Config.Trace = &trace;
-        Instrument(w);
+        if (detail) Instrument(w);
     }
     if (count)
         w.Config.MaxBufferBytes = w.Config.InitialInboundBytes = w.Config.InitialOutboundBytes =
@@ -442,12 +470,12 @@ int main(int argc, char** argv)
     if (!multi) w.Boot();
     std::fprintf(stderr, "LF_PERF %s %u %u %u %u %u %u\n", argv[1], unsigned(w.Config.EnableNativeCodegen),
         w.Config.WatchdogMs, w.Config.PerformanceConfig.WatchdogClockInterval,
-        unsigned(w.Config.PerformanceConfig.GarbageCollection == GCMode::Fixed), w.Config.GCStepBudgetKB, unsigned(detail));
+        unsigned(w.Config.PerformanceConfig.GarbageCollection == GCMode::Fixed), w.Config.GCStepBudgetKB, arg(9));
     std::fprintf(stderr, "LF_CASE %u %u %u %u %u\n", count, entities, warm, n, arg(8));
     if (multi)
     {
         REQUIRE(!count && !entities && !w.Config.EnableNativeCodegen);
-        MultiPressure(w, warm, n, detail);
+        MultiPressure(w, warm, n, traceGC, detail);
         return 0;
     }
     if (w.Config.EnableNativeCodegen)
@@ -477,6 +505,7 @@ int main(int argc, char** argv)
             lastGC = w.Vm.GetStats().GCNanoseconds;
             epoch = Clock::now();
         }
+        if (traceGC && frame >= warm) probe::Begin(probes[frame-warm]);
         const int core = Processor();
         const auto cpu = Cpu();
         const auto start = Clock::now();
@@ -527,6 +556,7 @@ int main(int argc, char** argv)
         const auto finish = Clock::now();
         const auto spent = Cpu() - cpu;
         const int to = Processor();
+        if (traceGC && frame >= warm) probe::End();
         REQUIRE(w.Vm.GetState() == RuntimeState::Running && !w.Vm.GetStats().AllocationFailures);
         if (frame >= warm)
         {
@@ -546,7 +576,7 @@ int main(int argc, char** argv)
     std::vector<EntityDebugSnapshot> snapshots;
     REQUIRE(w.Vm.GetEntityDebugSnapshots(targets, snapshots) && snapshots.size() == targets.size());
     for (const auto& s : snapshots) REQUIRE(s.ActivePath && !s.Faulted);
-    Print(rows, trace, warm);
+    Print(rows, trace, warm, probes, 0, detail);
     if (mode == "trace")
     {
         const auto before = trace.Written;
