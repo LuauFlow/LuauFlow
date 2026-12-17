@@ -2,12 +2,14 @@
 """Run serial Release measurements. Exit 1 for test errors and 2 for missed budgets."""
 import argparse
 import csv
+import hashlib
 import json
 import math
 import platform
 import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,6 +162,7 @@ def main():
     print(platform.platform(), platform.processor(), "times in ns, CPU in",
           "cycles" if sys.platform == "win32" else "thread ns", flush=True)
     failures = []
+    sequence = 0
     for k in range(1, args.rounds+1):
         builds = [("current", args.build)]
         if args.reference: builds.insert(0, ("baseline", args.reference))
@@ -185,9 +188,14 @@ def main():
                         program.append(ROOT / "Scripts")
                     program.append(args.gc_kb)
                 command = list(map(str, program))
+                sequence += 1
+                binary_hash = hashlib.sha256(Path(command[0]).read_bytes()).hexdigest()
+                started = time.monotonic_ns()
                 with path.open("x", encoding="utf8") as stream:
                     result = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, check=False)
-                record = dict(command=command, returncode=result.returncode, config=config, warmup=warm, samples=n)
+                record = dict(command=command, returncode=result.returncode, config=config, warmup=warm, samples=n,
+                              sequence=sequence, round=k, startedNs=started, finishedNs=time.monotonic_ns(),
+                              executableSHA256=binary_hash)
                 expected = "LF_PERF " + mode + " " + " ".join(str(int(v)) for v in config.values())
                 record["stderr"] = result.stderr
                 # The archived 7C harness predates the configuration echo and silently
@@ -201,7 +209,7 @@ def main():
                     print(path.stem, record["failures"], expected, result.stderr, file=sys.stderr)
                 elif mode == "multi":
                     for world, workload in split_worlds(path, n):
-                        report = dict(record, workload=workload)
+                        report = dict(record, workload=workload, world=int(world.stem.split("-world")[-1].split("-")[0]))
                         report.update(summarize(world, workload, n, args.detail))
                         world.with_suffix(".json").write_text(json.dumps(report, indent=2), encoding="utf8")
                         print(world.stem, report["data"]["gc"], report["failures"], flush=True)

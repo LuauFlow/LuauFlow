@@ -37,6 +37,8 @@ def test_gc_reference_uses_the_same_configuration(tmp_path, monkeypatch):
     scripts = reference / "Scripts/LuauFlow"
     scripts.mkdir(parents=True)
     (scripts / "step.luau").touch()
+    for folder in (reference, tmp_path):
+        (folder / perf.EXE).write_bytes(b"fixture")
     commands = []
 
     def execute(command, stdout, **kwargs):

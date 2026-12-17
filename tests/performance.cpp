@@ -351,6 +351,7 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool detail)
             Instrument(w);
         }
         w.Boot();
+        std::fprintf(stderr, "LF_WORLD %u %u\n", i, chunks[i]);
         w.Step();
     }
     for (unsigned frame=0; frame<n+warm; ++frame)
@@ -442,6 +443,7 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "LF_PERF %s %u %u %u %u %u %u\n", argv[1], unsigned(w.Config.EnableNativeCodegen),
         w.Config.WatchdogMs, w.Config.PerformanceConfig.WatchdogClockInterval,
         unsigned(w.Config.PerformanceConfig.GarbageCollection == GCMode::Fixed), w.Config.GCStepBudgetKB, unsigned(detail));
+    std::fprintf(stderr, "LF_CASE %u %u %u %u %u\n", count, entities, warm, n, arg(8));
     if (multi)
     {
         REQUIRE(!count && !entities && !w.Config.EnableNativeCodegen);
@@ -537,6 +539,8 @@ int main(int argc, char** argv)
                 std::this_thread::sleep_until(epoch + std::chrono::nanoseconds(1000000000ULL*(frame-warm+1)/60));
         }
     }
+    if (mode == "pace" || mode == "pacealloc")
+        std::fprintf(stderr, "LF_PACED_NS %llu\n", static_cast<unsigned long long>(Ns(epoch, Clock::now())));
     std::vector<U64> targets;
     for (auto id : ids) targets.push_back(id.GetEntityId());
     std::vector<EntityDebugSnapshot> snapshots;

@@ -9,6 +9,7 @@ import sys
 import time
 
 from RunPerformance import EXE, ROOT
+from GCMatrix import PLAN, sha, write_report
 
 
 def main():
@@ -19,9 +20,10 @@ def main():
     if not (args.build / EXE).is_file():
         parser.error("Release performance executable missing")
     args.out.mkdir(parents=True, exist_ok=False)
-    suites = (("Perf.EmptyStep", 3), ("Perf.GCPressure", 3), ("Perf.GCMulti", 3), ("Perf.Paced", 1))
+    suites = [(key, n) for key, (n, _) in PLAN.items()]
+    binary = sha(args.build / EXE)
     report = dict(platform=platform.platform(), uname=list(platform.uname()), started=time.time(),
-                  plan=suites, completed=False, runs=[])
+                  plan=suites, executableSHA256=binary, completed=False, runs=[])
     manifest = args.out / "matrix.json"
     manifest.write_text(json.dumps(report, indent=2), encoding="utf8")
     for suite, rounds in suites:
@@ -53,7 +55,14 @@ def main():
     manifest.write_text(json.dumps(report, indent=2), encoding="utf8")
     if any(not r["valid"] or r["exit"] not in (0, 2) for r in report["runs"]):
         return 1
-    return 2 if any(r["exit"] or r["failures"] for r in report["runs"]) else 0
+    if sha(args.build / EXE) != binary:
+        print("Performance executable changed during run", file=sys.stderr)
+        return 1
+    try:
+        return write_report(args.out, args.out / "audit.json")
+    except (KeyError, OSError, ValueError, TypeError) as err:
+        print(f"Invalid matrix: {err}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
