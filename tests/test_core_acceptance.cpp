@@ -1315,6 +1315,14 @@ int main(int argc, char** argv)
         {"Core.GCAdaptiveMultiRuntime", GCAdaptiveMultiRuntime},
         {"Core.GCAdaptiveLifecycle", GCAdaptiveLifecycle},
         {"Core.GCFixedDeterministicCompatibility", GCFixedDeterministicCompatibility},
+        {"Core.GCLargeLiveHeap", GCLargeLiveHeap},
+        {"Core.GCLargeTableTraversal", GCLargeTableTraversal},
+        {"Core.GCCoroutineStackPressure", GCCoroutineStackPressure},
+        {"Core.GCAtomicPressure", GCAtomicPressure},
+        {"Core.GCSweepPressure", GCSweepPressure},
+        {"Core.GCBurstLifecycle", GCBurstLifecycle},
+        {"Core.GCAssistTransfer", GCAssistTransfer},
+        {"Core.GCMultiRuntimeIsolation", GCMultiRuntimeIsolation},
         {"Core.Soak10MinGC", Soak10MinGC},
     };
     if (argc == 2)
