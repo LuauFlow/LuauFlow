@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 BINARY = "LuauFlowPerf.exe" if WINDOWS else "LuauFlowPerf"
 LIBRARY = "luauflow.dll" if WINDOWS else "libluauflow.so"
-FILES = ("GCMatrix.py", "RunPerformance.py", "RunGCMatrix.py", "GCEnvironment.py", "RunGCDiagnostics.py")
+FILES = ("GCMatrix.py", "GCRelease.py", "RunPerformance.py", "RunGCMatrix.py", "GCEnvironment.py", "RunGCDiagnostics.py")
 
 
 def files(root):

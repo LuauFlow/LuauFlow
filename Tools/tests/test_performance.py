@@ -51,10 +51,10 @@ def test_gc_reference_uses_the_same_configuration(tmp_path, monkeypatch):
     monkeypatch.setattr(perf.platform, "platform", lambda: "test")
     monkeypatch.setattr(perf.platform, "processor", lambda: "test")
     monkeypatch.setattr(sys, "argv", ["runner", "Perf.MessageBatch", "--mode", "echo", "--rounds", "1",
-                                     "--out", str(tmp_path), "--reference", str(reference),
+                                     "--build", str(tmp_path), "--out", str(tmp_path), "--reference", str(reference),
                                      "--watchdog", "50", "--interval", "32"])
     assert perf.main() == 0
-    assert len(commands) == 2
+    assert [cmd[0] for cmd in commands] == [str(reference / perf.EXE), str(tmp_path / perf.EXE)]
     assert commands[0][6:12] == commands[1][6:12] == ["0", "50", "0", "0", "32", "0"]
 
 

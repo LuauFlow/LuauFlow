@@ -113,7 +113,8 @@ def verify_allocation(case, frame, new):
             check(new < case[3], f"unexpected burst at {frame}")
 
 
-def scan(path, run, world, case, platform, raw=None):
+def scan(path, run, world, case, platform, raw=None, release=False):
+    peak = 0
     stamps, wall, gc, vm, alloc = [], [], [], [], []
     counts, events = Counter(), []
     with path.open("rb") as stream:
@@ -121,6 +122,10 @@ def scan(path, run, world, case, platform, raw=None):
         columns = header.decode().strip().split(",")
         check(columns[:12] == "frame stamp wall cpu submit begin verifyEnd gc vm allocated core0 core1".split(),
               "CSV header")
+        if release:
+            check(columns[-1] == "peakVM" and len(set(columns)) == len(columns) and "gcTid" in columns,
+                  "formal header")
+            zeros = b"".join(b"-1," if k in ("gcCore0", "gcCore1") else b"0," for k in columns[12:-1])
         if raw is not None:
             check(header == raw.readline(), "world header")
         end = -1
@@ -128,7 +133,13 @@ def scan(path, run, world, case, platform, raw=None):
             if raw is not None:
                 check(line == raw.readline(), "world trace differs from original")
             check(line.count(b",") == len(columns) - 1, "truncated CSV")
-            frame, stamp, duration, cpu, _, _, _, elapsed, size, new, first, last = map(int, line.split(b",", 12)[:12])
+            values = line.split(b",", 12)
+            frame, stamp, duration, cpu, _, _, _, elapsed, size, new, first, last = map(int, values[:12])
+            if release:
+                check(values[12].startswith(zeros), "instrumented trace in release samples")
+                high = int(values[12][len(zeros):])
+                check(high >= size > 0 and high >= peak, "invalid VM high water mark")
+                peak = high
             check(frame == run.warm + 2 + index and stamp > 0 and stamp >= end, "frame or stamp")
             check(0 <= elapsed <= duration and duration > 0 and min(size, new, cpu, first, last) >= 0, "counters")
             verify_allocation(case, frame, new)
@@ -180,6 +191,9 @@ def scan(path, run, world, case, platform, raw=None):
         if all(a < b for a, b in zip(means, means[1:])) and means[-1] > means[0] + 65536:
             failures.append("sustained VM growth")
     metrics = dict(gc=max(gc), wall=max(wall), activeGC=len(live), gcMean=statistics.mean(gc))
+    metrics.update(gc95=percentile(gc, 95), gc99=percentile(gc, 99), executed95=percentile(live, 95),
+                   executed99=percentile(live, 99), wall95=percentile(wall, 95), wall99=percentile(wall, 99),
+                   allocated=statistics.mean(alloc), peakVM=peak if release else None)
     return metrics, failures, counts, events, stamps, wall
 
 
@@ -261,11 +275,16 @@ def audit(root, legacy=False):
                             else:
                                 check((first, last) == (row["startedNs"], row["finishedNs"]), "world provenance")
                         metrics, failures, stats, anomalies, stamps, wall = scan(
-                            directory / (name + ".csv"), run, world, case, platform, raw)
+                            directory / (name + ".csv"), run, world, case, platform, raw, release=not legacy)
+                        if not legacy:
+                            check(row["startedNs"] <= stamps[0] and stamps[-1] + wall[-1] <= row["finishedNs"],
+                                  "sample outside measured process lifetime")
                         data = row["data"]
                         check(metrics["gc"] == data["gc"]["maximum"] and metrics["wall"] == data["wall"]["maximum"]
                               and metrics["activeGC"] == data["activeGC"]["n"]
                               and metrics["gcMean"] == data["gc"]["mean"], "CSV summary mismatch")
+                        if not legacy:
+                            check(data["peakVM"]["maximum"] == metrics["peakVM"], "allocator high water mark")
                         check(sorted(row["failures"]) == sorted(failures), "gate mismatch")
                         group.append((stamps, wall))
                         counts.update(stats)
