@@ -199,6 +199,33 @@ def timeline(directory, run, events):
     return sorted(output, key=lambda row: row["stamp"])
 
 
+def provenance(root, manifest, system):
+    bundle = root / "bundle.json"
+    env = root / "environment.json"
+    check(sha(bundle) == manifest["bundle"] == manifest["endBundle"], "bundle integrity")
+    inventory = json.loads(bundle.read_text(encoding="utf8"))
+    exe = "LuauFlowPerf.exe" if system == "windows" else "LuauFlowPerf"
+    library = "luauflow.dll" if system == "windows" else "libluauflow.so"
+    check(inventory[exe] == manifest["executableSHA256"] and inventory[library] and
+          all(any(k.startswith(p) for k in inventory) for p in ("Protocols/", "Scripts/", "Tools/")), "packaging")
+    check(sha(env) == manifest["environmentSHA256"], "environment integrity")
+    record = json.loads(env.read_text(encoding="utf8"))
+    samples = record["samples"]
+    first, last = samples[0], samples[-1]
+    check(last[0] - first[0] >= 60 and all(0 < b[0] - a[0] <= 5 for a, b in zip(samples, samples[1:])),
+          "short or interrupted idle observation")
+    idle, total = last[1] - first[1], last[2] - first[2]
+    check(total > 0 and .90 * total < idle <= total and record["quiet"] and not record["conflicts"]
+          and record["cpuBusy"] == (total - idle) / total, "load before release")
+    before, after = record["machine"], manifest["endEnvironment"]
+    check(before["uname"] == manifest["uname"] == after["uname"] and
+          before["defaultScheduling"] and after["defaultScheduling"] and
+          before["affinity"] == after["affinity"], "execution environment")
+    check(0 <= manifest["started"] - record["endUTC"] < 15, "stale preflight")
+    if before.get("hypervisor") == "WSL2":
+        check(manifest["filesystems"] == ["ext2/ext3"] * 2, "non-local WSL filesystem")
+
+
 def audit(root, legacy=False):
     root = Path(root)
     manifest = json.loads((root / "matrix.json").read_text(encoding="utf8"))
@@ -206,6 +233,8 @@ def audit(root, legacy=False):
     check(platform in ("windows", "linux") and manifest["completed"], "incomplete matrix")
     check(manifest["plan"] == [[s, n] for s, (n, _) in PLAN.items()], "matrix plan")
     check([s["suite"] for s in manifest["runs"]] == list(PLAN), "suite order")
+    if not legacy:
+        provenance(root, manifest, platform)
     counts, rows, events, windows = Counter(), [], [], {}
     last, binary = 0, manifest.get("executableSHA256")
     for suite_info in manifest["runs"]:
@@ -224,6 +253,8 @@ def audit(root, legacy=False):
                     try:
                         identity(row, run, world, name, case, binary, legacy)
                         if not legacy:
+                            check(row["command"][0] == manifest["program"] and
+                                  row["command"][12:] == [manifest["scripts"]], "bundle paths")
                             if world in (None, 0):
                                 check(last <= row["startedNs"] < row["finishedNs"], "run order")
                                 first, last = row["startedNs"], row["finishedNs"]

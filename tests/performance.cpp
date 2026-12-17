@@ -346,7 +346,7 @@ void MultiPressure(World& source, unsigned warm, unsigned n, bool traceGC, bool 
         std::vector<Sample> Samples;
         std::vector<probe::Frame> Probes;
         RuntimeTraceRing Trace{};
-        World W;
+        World W{false, false}; // Copy the selected scripts from the parent, never open the source tree.
     };
     auto instances = std::make_unique<Instance[]>(4);
     const unsigned chunks[] = {0,1024,8192,65536};
@@ -419,13 +419,12 @@ int main(int argc, char** argv)
     std::vector<probe::Frame> probes(traceGC && mode != "multi" ? n : 0);
     std::vector<RuntimeFrameTrace> buffer(probes.size());
     RuntimeTraceRing trace{buffer.data(), buffer.size()};
-    World w;
+    World w(false, argc < 13);
     if (argc >= 13)
     {
         REQUIRE(std::filesystem::is_directory(argv[12]));
         // A saved executable must use the matching framework revision.
         const std::filesystem::path path(argv[12]);
-        w.Vfs.Scripts.clear();
         for (const auto& file : std::filesystem::directory_iterator(path / "LuauFlow"))
             if (file.path().extension() == ".luau")
                 w.Vfs.Scripts.emplace("@luauflow/" + file.path().filename().string(), ReadTextFile(file.path()));

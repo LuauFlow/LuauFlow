@@ -28,10 +28,11 @@ struct World
     std::uint32_t Frame = 0;
     double LogicDt = 1.0 / 60.0;
 
-    explicit World(bool optional = false)
+    explicit World(bool optional = false, bool loadFramework = true)
     {
         Core::RegisterSchema(Vm.GetSchemaRegistry());
-        LoadFrameworkScripts(Vfs, optional);
+        if (loadFramework)
+            LoadFrameworkScripts(Vfs, optional);
         REQUIRE(Vm.RegisterScriptRoot("acceptance", "."));
         Config.EntryModule = "@acceptance/entry";
     }
